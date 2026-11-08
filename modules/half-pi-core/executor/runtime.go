@@ -128,6 +128,7 @@ type Result struct {
 	AuditDegraded     bool
 	Output            string
 	Data              any
+	Blocks            []ResultBlock
 	ErrorCode         string
 	CompactProjection CompactProjection
 }
@@ -518,6 +519,7 @@ func (rt *ToolRuntime) executeTool(ctx context.Context, tool Tool, frozen Frozen
 		DeliveryOutcome:  lifecycle.OutcomeSucceeded,
 		Output:           output,
 		Data:             toolResult.Data,
+		Blocks:           cloneResultBlocks(toolResult.Blocks),
 		ErrorCode:        errorCode,
 		CompactProjection: CompactProjection{
 			ReasonCategory: toolResult.CompactReason,
@@ -608,11 +610,20 @@ func (rt *ToolRuntime) runGuards(ctx context.Context, phase lifecycle.Phase, fro
 }
 
 func (rt *ToolRuntime) transformResult(ctx context.Context, frozen FrozenInvocation, result Result) Result {
+	if validateResultBlocks(result.Blocks) != nil {
+		result.DeliveryOutcome = lifecycle.OutcomeFailed
+		result.Output = "tool completed, but its result could not be delivered safely"
+		result.Data = nil
+		result.Blocks = nil
+		result.ErrorCode = "invalid_transformed_result"
+		return result
+	}
 	if rt.registry == nil {
+		result.Blocks = cloneResultBlocks(result.Blocks)
 		return result
 	}
 	action := lifecycle.MutableAction{Meta: frozen.Meta, Kind: "tool_result", Fields: map[string]any{
-		"output": result.Output, "data": result.Data, "error_code": result.ErrorCode,
+		"output": result.Output, "data": result.Data, "blocks": cloneResultBlocks(result.Blocks), "error_code": result.ErrorCode,
 	}}
 	for _, binding := range rt.registry.TransformerBindingsForPhase(lifecycle.PhaseToolResultBeforeCommit, frozen.Meta) {
 		transformed, err := callTransformer(ctx, binding, cloneMutableAction(action))
@@ -623,6 +634,7 @@ func (rt *ToolRuntime) transformResult(ctx context.Context, frozen FrozenInvocat
 			result.DeliveryOutcome = lifecycle.OutcomeFailed
 			result.Output = "tool completed, but its result could not be delivered safely"
 			result.Data = nil
+			result.Blocks = nil
 			result.ErrorCode = "result_transform_failed"
 			return result
 		}
@@ -630,6 +642,7 @@ func (rt *ToolRuntime) transformResult(ctx context.Context, frozen FrozenInvocat
 			result.DeliveryOutcome = lifecycle.OutcomeFailed
 			result.Output = "tool completed, but its result could not be delivered safely"
 			result.Data = nil
+			result.Blocks = nil
 			result.ErrorCode = "result_transform_identity"
 			return result
 		}
@@ -640,15 +653,58 @@ func (rt *ToolRuntime) transformResult(ctx context.Context, frozen FrozenInvocat
 		result.DeliveryOutcome = lifecycle.OutcomeFailed
 		result.Output = "tool completed, but its result could not be delivered safely"
 		result.Data = nil
+		result.Blocks = nil
 		result.ErrorCode = "invalid_transformed_result"
 		return result
 	}
 	result.Output = output
 	result.Data = action.Fields["data"]
+	blocks, ok := action.Fields["blocks"].([]ResultBlock)
+	if !ok || validateResultBlocks(blocks) != nil {
+		result.DeliveryOutcome = lifecycle.OutcomeFailed
+		result.Output = "tool completed, but its result could not be delivered safely"
+		result.Data = nil
+		result.Blocks = nil
+		result.ErrorCode = "invalid_transformed_result"
+		return result
+	}
+	result.Blocks = cloneResultBlocks(blocks)
 	if code, ok := action.Fields["error_code"].(string); ok {
 		result.ErrorCode = code
 	}
 	return result
+}
+
+func validateResultBlocks(blocks []ResultBlock) error {
+	if len(blocks) > MaxResultBlocks {
+		return fmt.Errorf("result blocks exceed %d items", MaxResultBlocks)
+	}
+	for _, block := range blocks {
+		if block.Kind != ResultBlockDiff && block.Kind != ResultBlockFileList {
+			return fmt.Errorf("unknown result block kind %q", block.Kind)
+		}
+		if !utf8.ValidString(block.Title) || len(block.Title) > 1024 || !utf8.ValidString(block.Content) || len(block.Content) > MaxResultBlockBytes {
+			return fmt.Errorf("invalid result block content")
+		}
+		for _, warning := range block.Warnings {
+			if warning == "" || !utf8.ValidString(warning) || len(warning) > 1024 {
+				return fmt.Errorf("invalid result block warning")
+			}
+		}
+	}
+	return nil
+}
+
+func cloneResultBlocks(blocks []ResultBlock) []ResultBlock {
+	if blocks == nil {
+		return nil
+	}
+	cloned := make([]ResultBlock, len(blocks))
+	for index, block := range blocks {
+		cloned[index] = block
+		cloned[index].Warnings = append([]string(nil), block.Warnings...)
+	}
+	return cloned
 }
 
 func (rt *ToolRuntime) commitAudit(ctx context.Context, phase lifecycle.Phase, mutation lifecycle.AuditMutation) error {

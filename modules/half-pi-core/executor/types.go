@@ -10,15 +10,41 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
-// ToolResult 是工具执行结果。Output 是 LLM 可读的文本，Data 是供 Face 渲染的结构化数据。
+// ToolResult 是工具执行结果。Output 是 LLM 可读的文本，Blocks 是经过安全交付链的语义展示块。
 type ToolResult struct {
 	Success           bool
 	Output            string
 	Data              any // 结构化输出，用于 Face 渲染（JSON 序列化）
+	Blocks            []ResultBlock
 	Error             string
 	CompactReason     string
 	CompactFacts      []CompactFact
 	CompactProjection CompactProjection
+}
+
+// ResultBlockKind 是工具语义展示块的稳定类型。
+type ResultBlockKind string
+
+const (
+	// ResultBlockDiff 表示可直接渲染的 unified diff 文本。
+	ResultBlockDiff ResultBlockKind = "diff"
+	// ResultBlockFileList 表示严格 JSON 编码的目录候选数组。
+	ResultBlockFileList ResultBlockKind = "file_list"
+)
+
+// MaxResultBlockBytes 限制单个工具语义展示块的 UTF-8 字节数。
+const MaxResultBlockBytes = 1 << 20
+
+// MaxResultBlocks 限制单次工具结果携带的语义块数量。
+const MaxResultBlocks = 8
+
+// ResultBlock 是工具在执行侧生成、并参与结果 Transformer 的语义展示内容。
+type ResultBlock struct {
+	Kind      ResultBlockKind `json:"kind"`
+	Title     string          `json:"title,omitempty"`
+	Content   string          `json:"content"`
+	Truncated bool            `json:"truncated,omitempty"`
+	Warnings  []string        `json:"warnings,omitempty"`
 }
 
 // CompactFact 是工具可提交给中央 Compact projector 的强类型候选事实。

@@ -51,14 +51,25 @@ type DisplayArgs struct {
 
 // DisplayOutput 是工具终态输出展示投影。
 type DisplayOutput struct {
-	Stdout      string   `json:"stdout,omitempty"`
-	Stderr      string   `json:"stderr,omitempty"`
-	StdoutBytes int      `json:"stdout_bytes"`
-	StderrBytes int      `json:"stderr_bytes"`
-	OutputBytes int      `json:"output_bytes"`
-	Digest      string   `json:"digest"`
-	Truncated   bool     `json:"truncated"`
-	Warnings    []string `json:"warnings"`
+	Stdout      string               `json:"stdout,omitempty"`
+	Stderr      string               `json:"stderr,omitempty"`
+	StdoutBytes int                  `json:"stdout_bytes"`
+	StderrBytes int                  `json:"stderr_bytes"`
+	OutputBytes int                  `json:"output_bytes"`
+	Digest      string               `json:"digest"`
+	Truncated   bool                 `json:"truncated"`
+	Warnings    []string             `json:"warnings"`
+	Blocks      []DisplayResultBlock `json:"blocks,omitempty"`
+}
+
+// DisplayResultBlock 是经过终态展示投影的有界语义块。
+type DisplayResultBlock struct {
+	Kind      ResultBlockKind `json:"kind"`
+	Title     string          `json:"title,omitempty"`
+	Content   string          `json:"content"`
+	Bytes     int             `json:"bytes"`
+	Truncated bool            `json:"truncated,omitempty"`
+	Warnings  []string        `json:"warnings,omitempty"`
 }
 
 var secretPattern = regexp.MustCompile(`(?i)(?:password|passwd|token|secret|api[_-]?key|private[_-]?key)\s*[:=]`)
@@ -208,9 +219,24 @@ func sortedMapKeys[T any](values map[string]T) []string {
 
 // ProjectDisplayOutput 生成有界 stdout/stderr 终态投影。
 func ProjectDisplayOutput(stdout, stderr string) DisplayOutput {
+	return ProjectDisplayOutputWithBlocks(stdout, stderr, nil)
+}
+
+// ProjectDisplayOutputWithBlocks 生成包含语义块的有界终态投影。
+func ProjectDisplayOutputWithBlocks(stdout, stderr string, blocks []ResultBlock) DisplayOutput {
 	result := DisplayOutput{StdoutBytes: len(stdout), StderrBytes: len(stderr), Warnings: []string{}}
-	result.OutputBytes = result.StdoutBytes + result.StderrBytes
-	result.Digest = digest(stdout + stderr)
+	blockBytes := 0
+	var digestInput strings.Builder
+	digestInput.WriteString(stdout)
+	digestInput.WriteString(stderr)
+	for _, block := range blocks {
+		blockBytes += len(block.Content)
+		digestInput.WriteString(string(block.Kind))
+		digestInput.WriteString(block.Title)
+		digestInput.WriteString(block.Content)
+	}
+	result.OutputBytes = result.StdoutBytes + result.StderrBytes + blockBytes
+	result.Digest = digest(digestInput.String())
 	if scanDisplayValue(stdout) || scanDisplayValue(stderr) {
 		result.Warnings = append(result.Warnings, "possible_secret_in_output")
 	}
@@ -229,6 +255,32 @@ func ProjectDisplayOutput(stdout, stderr string) DisplayOutput {
 		result.Stderr, result.Truncated = prefixUTF8(safeStderr, remaining), true
 	} else {
 		result.Stderr = safeStderr
+	}
+	remaining -= len(result.Stderr)
+	for _, block := range blocks {
+		projected := DisplayResultBlock{
+			Kind: block.Kind, Title: strings.ToValidUTF8(block.Title, "\uFFFD"),
+			Bytes: len(block.Content), Warnings: append([]string(nil), block.Warnings...), Truncated: block.Truncated,
+		}
+		content := strings.ToValidUTF8(block.Content, "\uFFFD")
+		if scanDisplayValue(content) {
+			projected.Warnings = append(projected.Warnings, "possible_secret_in_block")
+		}
+		if remaining <= 0 {
+			projected.Truncated = true
+			projected.Warnings = append(projected.Warnings, "display_limit_reached")
+		} else if len(content) > remaining {
+			projected.Content = prefixUTF8(content, remaining)
+			projected.Truncated = true
+			remaining = 0
+		} else {
+			projected.Content = content
+			remaining -= len(content)
+		}
+		result.Blocks = append(result.Blocks, projected)
+		if projected.Truncated {
+			result.Truncated = true
+		}
 	}
 	return result
 }

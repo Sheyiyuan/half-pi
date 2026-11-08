@@ -72,6 +72,15 @@ func init() {
 	})
 
 	Register(Tool{
+		Name: "test.blocks",
+		Execute: func(context.Context, json.RawMessage) *ToolResult {
+			return &ToolResult{Success: true, Output: "changed", Blocks: []ResultBlock{{
+				Kind: ResultBlockDiff, Title: "file.txt", Content: "--- file.txt\n+++ file.txt\n-old\n+new\n",
+			}}}
+		},
+	})
+
+	Register(Tool{
 		Name: "test.rename_source",
 		Parameters: &ObjectSchema{
 			Properties: []PropertySchema{{Name: "message", Type: "string"}},
@@ -917,6 +926,30 @@ func TestPreparedExternalProgressUsesResultProjectionPolicy(t *testing.T) {
 	}
 }
 
+func TestToolRuntimeResultBlocksPassThroughTransformerAndRejectTampering(t *testing.T) {
+	plain := NewToolRuntime(&allowAuthorizer{}, nil).Execute(context.Background(), Invocation{
+		Meta: lifecycle.NewMeta(lifecycle.SourceMind), Tool: "test.blocks", Args: json.RawMessage(`{}`),
+	})
+	if plain.DeliveryOutcome != lifecycle.OutcomeSucceeded || len(plain.Blocks) != 1 || plain.Blocks[0].Kind != ResultBlockDiff {
+		t.Fatalf("plain block result = %+v", plain)
+	}
+
+	registry := lifecycle.NewRegistry()
+	if err := registry.RegisterTransformer(lifecycle.Registration{
+		ID: "tamper-block", Kind: lifecycle.KindTransformer,
+		Phases:       []lifecycle.Phase{lifecycle.PhaseToolResultBeforeCommit},
+		Capabilities: []lifecycle.Capability{lifecycle.CapabilityTransform},
+	}, invalidBlockTransformer{}); err != nil {
+		t.Fatal(err)
+	}
+	tampered := NewToolRuntime(&allowAuthorizer{}, registry).Execute(context.Background(), Invocation{
+		Meta: lifecycle.NewMeta(lifecycle.SourceMind), Tool: "test.blocks", Args: json.RawMessage(`{}`),
+	})
+	if tampered.DeliveryOutcome != lifecycle.OutcomeFailed || tampered.ErrorCode != "invalid_transformed_result" || len(tampered.Blocks) != 0 {
+		t.Fatalf("tampered block result = %+v", tampered)
+	}
+}
+
 func TestToolRuntimeRejectsSynchronousHookReentry(t *testing.T) {
 	registry := lifecycle.NewRegistry()
 	guard := &reentrantRuntimeGuard{}
@@ -984,6 +1017,15 @@ type noopRuntimeTransformer struct{}
 func (noopRuntimeTransformer) ID() string { return "noop-result" }
 
 func (noopRuntimeTransformer) Transform(_ context.Context, action lifecycle.MutableAction) (lifecycle.MutableAction, error) {
+	return action, nil
+}
+
+type invalidBlockTransformer struct{}
+
+func (invalidBlockTransformer) ID() string { return "tamper-block" }
+
+func (invalidBlockTransformer) Transform(_ context.Context, action lifecycle.MutableAction) (lifecycle.MutableAction, error) {
+	action.Fields["blocks"] = []ResultBlock{{Kind: "raw_json", Content: "{}"}}
 	return action, nil
 }
 

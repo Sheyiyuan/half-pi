@@ -34,19 +34,54 @@ func init() {
 				return &executor.ToolResult{Error: "path cannot be empty"}
 			}
 
-			if err := os.WriteFile(p.Path, []byte(p.Content), 0644); err != nil {
+			before, existed, diffErr := readBeforeWrite(p.Path)
+			after := []byte(p.Content)
+			if err := os.WriteFile(p.Path, after, 0644); err != nil {
 				return &executor.ToolResult{Error: fmt.Sprintf("failed to write: %v", err)}
+			}
+			var blocks []executor.ResultBlock
+			if diffErr != nil {
+				blocks = append(blocks, unavailableDiffBlock(p.Path))
+			} else if block, changed := buildFileDiff(p.Path, before, after, existed); changed {
+				blocks = append(blocks, block)
+			}
+			action := "created"
+			if existed {
+				action = "overwritten"
 			}
 
 			return &executor.ToolResult{
 				Success: true,
 				Output:  fmt.Sprintf("已写入: %s (%d 字节)", p.Path, len(p.Content)),
+				Blocks:  blocks,
 				Data: map[string]any{
 					"path":   p.Path,
 					"bytes":  len(p.Content),
-					"action": "created",
+					"action": action,
 				},
 			}
 		},
 	})
+}
+
+// readBeforeWrite 读取覆盖前的文件内容；超过 diff 输入上限时不读取，避免大文件占用内存。
+func readBeforeWrite(path string) ([]byte, bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if info.IsDir() {
+		return nil, true, fmt.Errorf("path is a directory")
+	}
+	if info.Size() > maxDiffInputBytes {
+		return nil, true, fmt.Errorf("file exceeds the %d byte diff input limit", maxDiffInputBytes)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, true, err
+	}
+	return data, true, nil
 }
