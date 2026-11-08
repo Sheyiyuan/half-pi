@@ -30,6 +30,8 @@ var (
 	ErrConflictingDuplicate = errors.New("task_id is already bound to another request")
 	// ErrTaskQuota 表示持久化任务数量已达到上限。
 	ErrTaskQuota = errors.New("retained task quota exceeded")
+	// ErrResultUnavailable 表示任务详情已清理或结构化结果无法读取。
+	ErrResultUnavailable = errors.New("task result is unavailable")
 )
 
 // Config 配置任务数据库、日志和执行配额。
@@ -158,7 +160,9 @@ func (m *Manager) migrate() error {
 		error TEXT NOT NULL DEFAULT '',
 		log_error TEXT NOT NULL DEFAULT '',
 		details_retained INTEGER NOT NULL DEFAULT 1,
-		cleanup_error TEXT NOT NULL DEFAULT ''
+		cleanup_error TEXT NOT NULL DEFAULT '',
+		result_blocks BLOB NOT NULL DEFAULT '[]',
+		result_error TEXT NOT NULL DEFAULT ''
 	)`)
 	if err != nil {
 		return fmt.Errorf("migrate task database: %w", err)
@@ -167,6 +171,8 @@ func (m *Manager) migrate() error {
 		`ALTER TABLE tasks ADD COLUMN log_error TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE tasks ADD COLUMN details_retained INTEGER NOT NULL DEFAULT 1`,
 		`ALTER TABLE tasks ADD COLUMN cleanup_error TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE tasks ADD COLUMN result_blocks BLOB NOT NULL DEFAULT '[]'`,
+		`ALTER TABLE tasks ADD COLUMN result_error TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := m.db.Exec(statement); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return fmt.Errorf("migrate task database column: %w", err)
@@ -338,6 +344,9 @@ func (m *Manager) run(id, tool string, runtime time.Duration, execute ExecuteFun
 		if !result.Success {
 			status, errMsg = protocol.TaskFailed, "tool execution failed"
 		}
+	}
+	if result != nil {
+		_ = m.storeResult(id, result.Blocks)
 	}
 	m.finish(id, status, errMsg)
 	m.removeRunning(id, running)
@@ -660,7 +669,7 @@ func (m *Manager) pruneDetails(id string) error {
 		_, _ = m.db.Exec(`UPDATE tasks SET cleanup_error = ? WHERE id = ?`, err.Error(), id)
 		return err
 	}
-	_, err := m.db.Exec(`UPDATE tasks SET approval_source = '', approval_mode = '', approval_approver = '', log_bytes = 0, truncated = 1, error = '', log_error = '', details_retained = 0, cleanup_error = '' WHERE id = ?`, id)
+	_, err := m.db.Exec(`UPDATE tasks SET approval_source = '', approval_mode = '', approval_approver = '', log_bytes = 0, truncated = 1, error = '', log_error = '', result_blocks = '[]', result_error = '', details_retained = 0, cleanup_error = '' WHERE id = ?`, id)
 	return err
 }
 

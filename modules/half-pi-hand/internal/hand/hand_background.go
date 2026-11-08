@@ -2,10 +2,12 @@ package hand
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
 )
 
 func (h *Hand) handleTaskStatus(env protocol.Envelope) {
@@ -38,6 +40,25 @@ func (h *Hand) handleTaskLog(env protocol.Envelope) {
 	h.sendTaskResponse(req.ID, protocol.TypeTaskLogResp, protocol.TaskLogResp{
 		ID: req.ID, TaskID: req.TaskID, Offset: req.Offset, NextOffset: next,
 		Data: data, EOF: eof, Truncated: truncated,
+	})
+}
+
+func (h *Hand) handleTaskResult(env protocol.Envelope) {
+	req, err := protocol.DecodePayload[protocol.TaskResultReq](&env)
+	if err != nil || protocol.ValidateTaskResultReq(req) != nil || h.taskManager == nil {
+		return
+	}
+	blocks, err := h.taskManager.ResultBlocks(req.TaskID)
+	if err != nil {
+		code := "unknown_task"
+		if errors.Is(err, taskmanager.ErrResultUnavailable) {
+			code = "result_unavailable"
+		}
+		h.sendTaskError(env.MsgID, code, err)
+		return
+	}
+	h.sendTaskResponse(req.ID, protocol.TypeTaskResultResp, protocol.TaskResultResp{
+		ID: req.ID, TaskID: req.TaskID, Blocks: blocks,
 	})
 }
 
@@ -77,7 +98,7 @@ func (h *Hand) sendTaskResponse(id, typ string, payload any) {
 }
 
 func (h *Hand) sendTaskError(msgID, code string, err error) {
-	if !isUnknownTask(err) {
+	if code != "result_unavailable" && !isUnknownTask(err) {
 		code = "internal_error"
 	}
 	h.sendTaskMessage(protocol.TypeError, protocol.ErrorMsg{MsgID: msgID, Code: code, Message: err.Error()})

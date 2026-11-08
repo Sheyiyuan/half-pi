@@ -88,7 +88,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 			h.finishTask(rpc.RunID, taskCancelled)
 			return
 		}
-		if sendErr := h.sendRPCReply(rpc.RunID, false, "", err.Error(), false); sendErr != nil {
+		if sendErr := h.sendRPCReply(rpc.RunID, false, "", err.Error(), false, nil); sendErr != nil {
 			fmt.Fprintf(os.Stderr, "send expired rpc result failed: %v\n", sendErr)
 		}
 		h.finishTask(rpc.RunID, taskDone)
@@ -122,7 +122,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 
-	if err := h.sendRPCReply(rpc.RunID, success, output, errMsg, truncated); err != nil {
+	if err := h.sendRPCReply(rpc.RunID, success, output, errMsg, truncated, protocolResultBlocks(runtimeResult.Blocks)); err != nil {
 		fmt.Fprintf(os.Stderr, "send rpc result failed: %v\n", err)
 	}
 	h.finishTask(rpc.RunID, taskDone)
@@ -167,7 +167,7 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 			ctx = executor.WithProgress(ctx, progress)
 		}
 		result := prepared.Execute(ctx)
-		toolResult := &executor.ToolResult{Data: result.Data}
+		toolResult := &executor.ToolResult{Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...)}
 		if result.ExecutionOutcome == executor.ExecutionSucceeded && result.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
 			toolResult.Success, toolResult.Output = true, result.Output
 		} else {
@@ -202,6 +202,20 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "send background rpc result failed: %v\n", err)
 	}
+}
+
+func protocolResultBlocks(blocks []executor.ResultBlock) []protocol.ToolResultBlock {
+	if blocks == nil {
+		return nil
+	}
+	result := make([]protocol.ToolResultBlock, 0, len(blocks))
+	for _, block := range blocks {
+		result = append(result, protocol.ToolResultBlock{
+			Kind: protocol.ToolResultBlockKind(block.Kind), Title: block.Title, Content: block.Content,
+			Bytes: len(block.Content), Truncated: block.Truncated, Warnings: append([]string(nil), block.Warnings...),
+		})
+	}
+	return result
 }
 
 func supportsProgress(tool string) bool {

@@ -96,6 +96,8 @@ func (h *Hand) Serve(ctx context.Context) error {
 			go h.handleTaskStatus(env)
 		case protocol.TypeTaskLogReq:
 			go h.handleTaskLog(env)
+		case protocol.TypeTaskResultReq:
+			go h.handleTaskResult(env)
 		case protocol.TypeTaskCancel:
 			go h.handleTaskCancel(env)
 		case protocol.TypeHandInfoReq:
@@ -134,13 +136,14 @@ func (h *Hand) maxProgressSize() int64 {
 	return min(h.maxOutputSize(), int64(protocol.MaxRPCProgressBytes))
 }
 
-func (h *Hand) sendRPCReply(runID string, success bool, output, errMsg string, truncated bool) error {
+func (h *Hand) sendRPCReply(runID string, success bool, output, errMsg string, truncated bool, blocks []protocol.ToolResultBlock) error {
 	reply := protocol.RPCResult{
 		RunID:     runID,
 		Success:   success,
 		Output:    output,
 		Error:     errMsg,
 		Truncated: truncated,
+		Blocks:    blocks,
 	}
 	return h.sendRPCMessage(protocol.TypeRPCResult, reply)
 }

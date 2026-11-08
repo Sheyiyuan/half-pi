@@ -86,6 +86,49 @@ func TestManagerPersistsMetadataWithoutRawArgs(t *testing.T) {
 	}
 }
 
+func TestManagerPersistsAndPrunesStructuredResultBlocks(t *testing.T) {
+	dir := t.TempDir()
+	m, err := New(testConfig(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rpc := backgroundRPC("0f0f0f0f0f0f0f0f")
+	want := executor.ResultBlock{
+		Kind: executor.ResultBlockDiff, Title: "file.txt", Content: "--- file.txt\n+++ file.txt\n-old\n+new\n",
+	}
+	if _, _, err := m.Start(rpc, "digest", func(context.Context, executor.ProgressFunc) *executor.ToolResult {
+		return &executor.ToolResult{Success: true, Blocks: []executor.ResultBlock{want}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitTerminal(t, m, rpc.RunID)
+	blocks, err := m.ResultBlocks(rpc.RunID)
+	if err != nil || len(blocks) != 1 || blocks[0].Kind != protocol.ToolResultBlockDiff || blocks[0].Content != want.Content {
+		t.Fatalf("stored result blocks = %+v, %v", blocks, err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(testConfig(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	blocks, err = reopened.ResultBlocks(rpc.RunID)
+	if err != nil || len(blocks) != 1 || blocks[0].Title != "file.txt" {
+		t.Fatalf("reopened result blocks = %+v, %v", blocks, err)
+	}
+	if _, err := reopened.db.Exec(`UPDATE tasks SET finished_at = ? WHERE id = ?`, time.Now().Add(-8*24*time.Hour).UnixMilli(), rpc.RunID); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.prune(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reopened.ResultBlocks(rpc.RunID); !errors.Is(err, ErrResultUnavailable) {
+		t.Fatalf("pruned result error = %v", err)
+	}
+}
+
 func TestManagerLogCapPagingAndPathSafety(t *testing.T) {
 	cfg := testConfig(t.TempDir())
 	cfg.MaxLogBytes = 5
