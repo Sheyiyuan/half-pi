@@ -37,6 +37,9 @@ func TestResponsiveLayouts(t *testing.T) {
 		if layout.Chat.W < 40 {
 			t.Fatalf("layout %dx%d chat width = %d", test.width, test.height, layout.Chat.W)
 		}
+		if layout.Chat.X != 0 || layout.Chat.W != test.width {
+			t.Fatalf("layout %dx%d chat is not full width: %+v", test.width, test.height, layout.Chat)
+		}
 	}
 }
 

@@ -17,6 +17,11 @@ type Completion struct {
 	Label       string
 	Description string
 	Insert      string
+	Kind        completionKind
+	TokenStart  int
+	TokenEnd    int
+	Path        *protocol.PathCandidate
+	Skill       *protocol.SkillSummary
 }
 
 // ArgumentSpec 描述命令参数及其动态补全来源。

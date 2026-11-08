@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/atotto/clipboard"
 	"github.com/charmbracelet/bubbles/textarea"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
@@ -26,11 +28,17 @@ func NewModel(connector client.Connector) *Model {
 	_ = composer.Focus()
 	view := viewport.New(76, 12)
 	view.MouseWheelEnabled = false
+	activityView := viewport.New(32, 12)
+	activityView.MouseWheelEnabled = false
 	local := newConversation("")
 	local.Summary.Name = "New chat"
+	draftID, err := randomID()
+	if err != nil {
+		draftID = fmt.Sprintf("draft-%d", time.Now().UnixNano())
+	}
 	return &Model{
 		ctx: context.Background(), connector: connector, generation: 1, state: stateConnecting,
-		focus: focusComposer, composer: composer, chatViewport: view,
+		focus: focusComposer, composer: composer, chatViewport: view, activityViewport: activityView,
 		conversations: make(map[string]*conversationState), localDraft: local,
 		hands: make(map[string]protocol.HandSummary), pending: make(map[string]pendingRequest),
 		outgoingChats: make(map[string]*sendFlow), features: make(map[protocol.FaceFeature]struct{}),
@@ -40,6 +48,8 @@ func NewModel(connector client.Connector) *Model {
 			MaxChatContentBytes: protocol.MaxFaceChatContentBytes, MaxMessageListLimit: protocol.MaxFaceMessageListLimit,
 		},
 		commands: NewCommandRegistry(), idSource: randomID,
+		draftID: draftID, pathCache: make(map[string]cachedPathCompletion),
+		skillCache: make(map[string]protocol.SkillSummary), clipboardWrite: clipboard.WriteAll,
 	}
 }
 
@@ -134,6 +144,18 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 			return m, nil
 		}
 		return m, m.startConnection()
+	case completionDebounceMsg:
+		if msg.generation != m.generation || msg.serial != m.completionQuery.Serial || m.completionQuery.Kind != completionPath {
+			return m, nil
+		}
+		cmd, err := m.requestPathCompletion(m.completionQuery)
+		m.setCommandError(err)
+		return m, cmd
+	case exitArmExpiredMsg:
+		if msg.serial == m.exitArmSerial {
+			m.exitArmedUntil = time.Time{}
+		}
+		return m, nil
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case tea.MouseMsg:
@@ -202,13 +224,8 @@ func (m *Model) resize(width, height int) {
 		result.Composer.Y -= delta
 		result.Composer.H += delta
 		result.Chat.H -= delta
-		result.Conversations.H -= delta
-		if result.Mode == layoutWide {
-			result.Activity.H -= delta
-		} else {
-			result.Overlay.H -= delta
-			result.Activity.H -= delta
-		}
+		result.Overlay.H -= delta
+		result.Activity.H -= delta
 		result.Send.Y = result.Composer.Y + 1
 	}
 	m.layout = result
@@ -219,11 +236,20 @@ func (m *Model) resize(width, height int) {
 	m.composer.SetHeight(max(1, result.Composer.H-3))
 	m.chatViewport.Width = max(1, result.Chat.W-4)
 	m.chatViewport.Height = max(1, result.Chat.H-3)
+	m.activityViewport.Width = max(1, result.Activity.W-4)
+	m.activityViewport.Height = max(1, result.Activity.H-7)
+	if m.overlay == overlayActivity {
+		m.activityViewport.Width = max(1, result.Overlay.W-4)
+		m.activityViewport.Height = max(1, result.Overlay.H-7)
+	}
 	m.refreshViewport(false)
 }
 
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 	key := msg.String()
+	if key != "ctrl+c" {
+		m.disarmExit()
+	}
 	if key == "ctrl+l" && m.state == stateOffline {
 		m.permanentError = false
 		return m, m.startConnection()
@@ -248,8 +274,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocycl
 			m.completionIndex = (m.completionIndex + 1) % len(m.completion)
 			return m, nil
 		case "tab":
-			m.acceptCompletion()
-			return m, nil
+			return m, m.acceptCompletion()
+		case "enter":
+			completion := m.completion[m.completionIndex]
+			if completion.Kind != completionCommand {
+				return m, m.acceptCompletion()
+			}
+			if _, err := m.commands.Parse(m.composer.Value()); err != nil {
+				return m, m.acceptCompletion()
+			}
 		case "esc":
 			m.completion = nil
 			return m, nil
@@ -257,12 +290,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocycl
 	}
 	switch key {
 	case "ctrl+c":
-		if m.hasActiveChat() {
-			cmd, err := m.cancelChat("")
-			m.setCommandError(err)
-			return m, cmd
-		}
-		m.overlay, m.focus = overlayExit, focusOverlay
+		return m.handleCtrlC()
+	case "ctrl+z":
+		m.restoreClearedDraft()
 		return m, nil
 	case "ctrl+n":
 		m.newDraftConversation()
@@ -280,11 +310,21 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocycl
 		return m, nil
 	case "ctrl+o":
 		m.overlay, m.focus = overlayActivity, focusOverlay
+		m.activityDetail = false
 		m.normalizeActivityTab()
 		return m, nil
-	case "tab", "shift+tab":
-		m.cycleFocus(key == "shift+tab")
+	case "ctrl+t":
+		m.setFocus(focusChat)
+		m.completion = nil
 		return m, nil
+	case "tab", "f6":
+		cmd, err := m.cycleHand(1)
+		m.setCommandError(err)
+		return m, cmd
+	case "shift+tab", "shift+f6", "f18":
+		cmd, err := m.cycleHand(-1)
+		m.setCommandError(err)
+		return m, cmd
 	case "pgup":
 		m.chatViewport.PageUp()
 		m.markScrollState()
@@ -294,8 +334,18 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocycl
 		m.markScrollState()
 		return m, nil
 	case "esc":
-		m.overlay, m.completion = overlayNone, nil
-		m.focus = focusComposer
+		if m.focus == focusChat {
+			m.setFocus(focusComposer)
+			return m, nil
+		}
+		if m.hasActiveChat() {
+			cmd, err := m.cancelChat("")
+			m.setCommandError(err)
+			if err == nil {
+				m.status = "Cancelling..."
+			}
+			return m, cmd
+		}
 		return m, nil
 	case "alt+enter", "shift+enter":
 		m.composer.InsertString("\n")
@@ -308,6 +358,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocycl
 			m.resize(m.width, m.height)
 			m.refreshViewport(true)
 			return m, cmd
+		}
+		if m.focus == focusChat {
+			keys := m.activeToolKeys()
+			if len(keys) > 0 {
+				m.selectedTimeline = min(m.selectedTimeline, len(keys)-1)
+				m.toggleTool(keys[m.selectedTimeline])
+			}
+			return m, nil
 		}
 	case "up":
 		if m.focus == focusComposer && m.composer.Line() == 0 {
@@ -328,6 +386,23 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) { //nolint:gocycl
 		return m.updateComposer(msg)
 	}
 	if m.focus == focusChat {
+		if key == "y" {
+			m.copySelection()
+			return m, nil
+		}
+		if msg.Type == tea.KeyRunes {
+			m.setFocus(focusComposer)
+			return m.updateComposer(msg)
+		}
+		keys := m.activeToolKeys()
+		if len(keys) > 0 && (key == "up" || key == "down") {
+			if key == "up" {
+				m.selectedTimeline = max(0, m.selectedTimeline-1)
+			} else {
+				m.selectedTimeline = min(len(keys)-1, m.selectedTimeline+1)
+			}
+			return m, nil
+		}
 		updated, cmd := m.chatViewport.Update(msg)
 		m.chatViewport = updated
 		m.markScrollState()
@@ -353,13 +428,16 @@ func (m *Model) updateComposer(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.composer.SetValue(value)
 	}
 	if before != m.composer.Value() {
+		m.selection = nil
+		m.exitArmedUntil = time.Time{}
+		m.clearUndo = false
 		if conversation := m.activeConversation(); conversation != nil {
 			conversation.History.edit()
 			conversation.Draft = m.composer.Value()
 		}
-		m.completion = m.commands.Complete(m, m.composer.Value())
-		m.completionIndex = 0
+		completionCmd := m.refreshComposerCompletion()
 		m.resize(m.width, m.height)
+		return m, tea.Batch(cmd, completionCmd)
 	}
 	return m, cmd
 }
@@ -393,19 +471,36 @@ func (m *Model) handleModalKey(key string) (tea.Model, tea.Cmd) {
 
 func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //nolint:gocyclo
 	key := msg.String()
-	if m.overlay == overlayExit {
-		switch key {
-		case "enter", "y":
-			return m, tea.Quit, true
-		case "esc", "n":
-			m.overlay, m.focus = overlayNone, focusComposer
-			return m, nil, true
-		default:
+	if key == "esc" {
+		if m.overlay == overlayActivity && m.activityDetail {
+			m.activityDetail = false
+			m.selection = nil
 			return m, nil, true
 		}
-	}
-	if key == "esc" {
 		m.closeOverlay(true)
+		return m, nil, true
+	}
+	if m.overlay == overlayHands {
+		ids := m.onlineHandIDs()
+		switch key {
+		case "up":
+			if len(ids) > 0 {
+				m.selectedHand = (m.selectedHand - 1 + len(ids)) % len(ids)
+			}
+		case "down":
+			if len(ids) > 0 {
+				m.selectedHand = (m.selectedHand + 1) % len(ids)
+			}
+		case "enter":
+			if len(ids) > 0 {
+				cmd, err := m.selectHand(ids[m.selectedHand])
+				m.setCommandError(err)
+				if err == nil {
+					m.closeOverlay(false)
+				}
+				return m, cmd, true
+			}
+		}
 		return m, nil, true
 	}
 	if m.overlay == overlayPalette {
@@ -454,12 +549,32 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 		m.setCommandError(err)
 		return m, cmd, true
 	}
+	if m.overlay == overlayActivity && m.activityDetail {
+		switch key {
+		case "enter":
+			m.activityDetail = false
+		case "up":
+			m.activityViewport.LineUp(1)
+		case "down":
+			m.activityViewport.LineDown(1)
+		case "pgup":
+			m.activityViewport.PageUp()
+		case "pgdown":
+			m.activityViewport.PageDown()
+		case "y":
+			m.copySelection()
+		default:
+			return m, nil, true
+		}
+		return m, nil, true
+	}
 	items := m.overlayItemCount()
 	switch key {
 	case "up":
 		if items > 0 {
 			if m.overlay == overlayActivity {
 				m.selectedActivity = (m.selectedActivity - 1 + items) % items
+				m.activityViewport.GotoTop()
 			} else {
 				m.selectedOverlay = (m.selectedOverlay - 1 + items) % items
 			}
@@ -469,6 +584,7 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 		if items > 0 {
 			if m.overlay == overlayActivity {
 				m.selectedActivity = (m.selectedActivity + 1) % items
+				m.activityViewport.GotoTop()
 			} else {
 				m.selectedOverlay = (m.selectedOverlay + 1) % items
 			}
@@ -492,6 +608,8 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 			}
 			return m, nil, true
 		case overlayActivity:
+			m.activityDetail = true
+			m.activityViewport.GotoTop()
 			cmd, err := m.activateActivitySelection()
 			m.setCommandError(err)
 			return m, cmd, true
@@ -501,20 +619,6 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 }
 
 func (m *Model) handleFocusedListKey(key string) (tea.Model, tea.Cmd) {
-	if m.focus == focusConversations {
-		items := len(m.conversationOrder) + 1
-		switch key {
-		case "up":
-			m.selectedConversation = (m.selectedConversation - 1 + items) % items
-		case "down":
-			m.selectedConversation = (m.selectedConversation + 1) % items
-		case "enter":
-			m.selectedOverlay = m.selectedConversation
-			cmd, err := m.selectConversationOverlay()
-			m.setCommandError(err)
-			return m, cmd
-		}
-	}
 	if m.focus == focusActivity {
 		switch key {
 		case "left", "right":
@@ -539,17 +643,29 @@ func (m *Model) handleFocusedListKey(key string) (tea.Model, tea.Cmd) {
 func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	event := tea.MouseEvent(msg)
 	activityArea := m.layout.Activity
-	conversationArea := m.layout.Conversations
+	conversationArea := rect{}
 	if m.overlay == overlayActivity {
 		activityArea = m.layout.Overlay
 	}
 	if m.overlay == overlayConversations {
 		conversationArea = m.layout.Overlay
 	}
-	if event.Shift || m.layout.TooSmall {
+	if m.layout.TooSmall {
+		return m, nil
+	}
+	if m.handleSelectionMouse(event) {
 		return m, nil
 	}
 	if event.IsWheel() {
+		if m.layout.Chat.contains(event.X, event.Y) {
+			delta := 3
+			if event.Button == tea.MouseButtonWheelUp {
+				delta = -3
+			}
+			if m.scrollExpandedTool(event.Y-m.layout.Chat.Y-2, delta) {
+				return m, nil
+			}
+		}
 		if m.overlay == overlayConversations {
 			if event.Button == tea.MouseButtonWheelUp {
 				m.selectedOverlay = max(0, m.selectedOverlay-1)
@@ -566,7 +682,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if m.layout.Chat.contains(event.X, event.Y) || !m.layout.Conversations.contains(event.X, event.Y) && !m.layout.Activity.contains(event.X, event.Y) {
+		if m.layout.Chat.contains(event.X, event.Y) {
 			if event.Button == tea.MouseButtonWheelUp {
 				m.chatViewport.LineUp(3)
 			} else if event.Button == tea.MouseButtonWheelDown {
@@ -575,14 +691,7 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.markScrollState()
 			return m, m.maybePageHistory()
 		}
-		if conversationArea.contains(event.X, event.Y) {
-			if event.Button == tea.MouseButtonWheelUp {
-				m.selectedConversation = max(0, m.selectedConversation-1)
-			} else {
-				m.selectedConversation = min(len(m.conversationOrder), m.selectedConversation+1)
-			}
-		}
-		if activityArea.contains(event.X, event.Y) {
+		if m.overlay == overlayActivity && activityArea.contains(event.X, event.Y) {
 			if event.Button == tea.MouseButtonWheelUp {
 				m.selectedActivity = max(0, m.selectedActivity-1)
 			} else {
@@ -592,6 +701,10 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if event.Action != tea.MouseActionPress || event.Button != tea.MouseButtonLeft {
+		return m, nil
+	}
+	if m.layout.Header.contains(event.X, event.Y) && event.X >= m.width/2 {
+		m.openHandPicker()
 		return m, nil
 	}
 	if m.modal != nil {
@@ -622,21 +735,16 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		m.setFocus(focusComposer)
 		return m, nil
 	}
-	if conversationArea.contains(event.X, event.Y) && (m.layout.Mode != layoutCompact || m.overlay == overlayConversations) {
-		rowOffset := 2
-		if m.overlay == overlayConversations {
-			rowOffset = 4
-		}
-		row := event.Y - conversationArea.Y - rowOffset
+	if m.overlay == overlayConversations && conversationArea.contains(event.X, event.Y) {
+		row := event.Y - conversationArea.Y - 4
 		if row >= 0 && row <= len(m.filteredConversationIDs()) {
 			m.selectedOverlay = row
 			cmd, err := m.selectConversationOverlay()
 			m.setCommandError(err)
 			return m, cmd
 		}
-		m.setFocus(focusConversations)
 	}
-	if activityArea.contains(event.X, event.Y) && (m.layout.Mode == layoutWide || m.overlay == overlayActivity) {
+	if m.overlay == overlayActivity && activityArea.contains(event.X, event.Y) {
 		m.setFocus(focusActivity)
 		row := event.Y - activityArea.Y - 4
 		if row >= 0 && row < m.activityItemCount() {
@@ -660,26 +768,6 @@ func (m *Model) setFocus(target focusTarget) {
 	} else {
 		m.composer.Blur()
 	}
-}
-
-func (m *Model) cycleFocus(reverse bool) {
-	visible := []focusTarget{focusConversations, focusChat, focusComposer}
-	if m.layout.Mode == layoutWide && m.activityTabAvailable(m.activityTab) {
-		visible = []focusTarget{focusConversations, focusChat, focusActivity, focusComposer}
-	}
-	index := 0
-	for i, target := range visible {
-		if target == m.focus {
-			index = i
-			break
-		}
-	}
-	if reverse {
-		index = (index - 1 + len(visible)) % len(visible)
-	} else {
-		index = (index + 1) % len(visible)
-	}
-	m.setFocus(visible[index])
 }
 
 func (m *Model) hasActiveChat() bool {
@@ -754,26 +842,78 @@ func (m *Model) filterHistory() {
 	}
 }
 
-func (m *Model) acceptCompletion() {
+func (m *Model) acceptCompletion() tea.Cmd {
 	if m.completionIndex < 0 || m.completionIndex >= len(m.completion) {
-		return
+		return nil
 	}
 	completion := m.completion[m.completionIndex]
 	value := m.composer.Value()
-	if strings.Count(value, " ") == 0 || m.overlay == overlayPalette {
-		m.composer.SetValue(completion.Insert)
-	} else {
-		index := strings.LastIndexAny(value, " \t\n")
-		m.composer.SetValue(value[:index+1] + completion.Insert)
-	}
-	m.completion = nil
 	if m.overlay == overlayPalette {
+		m.composer.SetValue(completion.Insert)
 		m.overlayDraft = ""
 		m.overlay, m.focus = overlayNone, focusComposer
 		if conversation := m.activeConversation(); conversation != nil {
 			conversation.Draft = m.composer.Value()
 		}
+		m.completion = nil
+		return nil
 	}
+	start, end := completion.TokenStart, completion.TokenEnd
+	if start < 0 || end < start || end > len(value) {
+		return nil
+	}
+	insert := completion.Insert
+	conversation := m.activeConversation()
+	switch completion.Kind {
+	case completionPath:
+		if completion.Path == nil || conversation == nil || !safeRemoteReference(completion.Path.Path) {
+			return nil
+		}
+		pathValue := completion.Path.Path
+		if completion.Path.IsDir {
+			pathValue = strings.TrimSuffix(pathValue, "/") + "/"
+		}
+		insert = "@" + quoteReference(pathValue)
+		conversation.PathReferences[insert] = protocol.FacePathReference{
+			Token: insert, HandID: m.completionQuery.HandID, Path: strings.TrimSuffix(completion.Path.Path, "/"),
+		}
+	case completionSkill:
+		if completion.Skill == nil || conversation == nil {
+			return nil
+		}
+		insert = "$" + quoteReference(completion.Skill.Name)
+		conversation.SkillReferences[completion.Skill.Name] = protocol.FaceSkillReference{
+			Name: completion.Skill.Name, Revision: completion.Skill.Revision, Digest: completion.Skill.Digest,
+		}
+	case completionCommand:
+		insert = completion.Insert
+	}
+	m.composer.SetValue(value[:start] + insert + value[end:])
+	m.setComposerCursorByteOffset(start + len(insert))
+	if conversation != nil {
+		conversation.Draft = m.composer.Value()
+	}
+	m.completion = nil
+	if completion.Kind == completionPath && completion.Path != nil && completion.Path.IsDir {
+		return m.refreshComposerCompletion()
+	}
+	return nil
+}
+
+func (m *Model) setComposerCursorByteOffset(offset int) {
+	value := m.composer.Value()
+	offset = min(max(0, offset), len(value))
+	for offset > 0 && !utf8.ValidString(value[:offset]) {
+		offset--
+	}
+	prefix := value[:offset]
+	targetLine := strings.Count(prefix, "\n")
+	currentLine := strings.Count(value, "\n")
+	for line := currentLine; line > targetLine; line-- {
+		m.composer.CursorUp()
+	}
+	columnStart := strings.LastIndex(prefix, "\n") + 1
+	m.composer.SetCursor(utf8.RuneCountInString(prefix[columnStart:]))
 }
 
 func (m *Model) overlayItemCount() int {
@@ -784,6 +924,8 @@ func (m *Model) overlayItemCount() int {
 		return len(m.completion)
 	case overlayActivity:
 		return m.activityItemCount()
+	case overlayHands:
+		return len(m.onlineHandIDs())
 	default:
 		return 0
 	}

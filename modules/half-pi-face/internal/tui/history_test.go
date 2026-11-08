@@ -32,7 +32,7 @@ func TestConversationDraftsRemainIsolated(t *testing.T) {
 	model.conversations["first"] = first
 	model.conversationOrder = []string{"first"}
 	cmd, err := model.openConversation("first")
-	if err != nil || cmd == nil || model.composer.Value() != "persisted" || model.localDraft != nil {
+	if err != nil || cmd == nil || model.composer.Value() != "persisted" || model.localDraft == nil || model.localDraft.Draft != "local" {
 		t.Fatalf("open state = value %q local=%v err=%v", model.composer.Value(), model.localDraft, err)
 	}
 	model.composer.SetValue("changed")

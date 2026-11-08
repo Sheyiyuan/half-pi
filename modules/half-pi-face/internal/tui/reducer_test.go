@@ -98,6 +98,7 @@ func TestSnapshotToolHistoryReplacesToolMessageInSequence(t *testing.T) {
 		ArgsDigest: "sha256:args", Result: &protocol.ToolOutputView{Stdout: "projected result"}, Success: true, Complete: true,
 	}}
 	model.applySnapshotResponse(protocol.FaceSnapshot{RequestID: "snapshot-request", Snapshot: snapshot})
+	model.conversations[conversationID].ExpandedTool = requestID + ":1"
 	content := ansi.Strip(model.renderChatContent(model.conversations[conversationID], model.chatViewport.Width))
 	toolIndex, answerIndex := strings.Index(content, "projected result"), strings.Index(content, "final answer")
 	if toolIndex < 0 || answerIndex < 0 || toolIndex >= answerIndex || strings.Contains(content, "raw result") {

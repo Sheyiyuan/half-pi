@@ -27,8 +27,7 @@ const (
 type focusTarget int
 
 const (
-	focusConversations focusTarget = iota
-	focusChat
+	focusChat focusTarget = iota
 	focusActivity
 	focusComposer
 	focusOverlay
@@ -43,7 +42,7 @@ const (
 	overlayActivity
 	overlayPalette
 	overlayHistory
-	overlayExit
+	overlayHands
 )
 
 type activityTab int
@@ -52,7 +51,6 @@ const (
 	tabApprovals activityTab = iota
 	tabRuns
 	tabTasks
-	tabHands
 )
 
 type responseState struct {
@@ -65,6 +63,7 @@ type responseState struct {
 }
 
 type toolActivity struct {
+	Key           string
 	Ordinal       int64
 	Tool          string
 	ArgsDigest    string
@@ -107,6 +106,17 @@ type taskLog struct {
 	Loading   bool
 }
 
+type taskResult struct {
+	Blocks  []protocol.ToolResultBlock
+	Loading bool
+	Loaded  bool
+}
+
+type toolViewportState struct {
+	ArgsOffset   int
+	ResultOffset int
+}
+
 type conversationState struct {
 	Summary          protocol.ConversationSummary
 	Messages         map[int]protocol.FaceMessage
@@ -117,7 +127,12 @@ type conversationState struct {
 	RunOutput        map[string]*runOutput
 	Tasks            map[string]protocol.TaskSummary
 	TaskLogs         map[string]*taskLog
+	TaskResults      map[string]*taskResult
 	RenderedMessages map[int]renderedMessage
+	ExpandedTool     string
+	ToolViewports    map[string]toolViewportState
+	PathReferences   map[string]protocol.FacePathReference
+	SkillReferences  map[string]protocol.FaceSkillReference
 	Draft            string
 	History          inputHistory
 	HasMore          bool
@@ -137,7 +152,9 @@ func newConversation(id string) *conversationState {
 		Messages: make(map[int]protocol.FaceMessage), Chats: make(map[string]*chatState),
 		Approvals: make(map[string]protocol.ApprovalSummary), Runs: make(map[string]protocol.RemoteRunSummary),
 		RunOutput: make(map[string]*runOutput), Tasks: make(map[string]protocol.TaskSummary),
-		TaskLogs: make(map[string]*taskLog), RenderedMessages: make(map[int]renderedMessage),
+		TaskLogs: make(map[string]*taskLog), TaskResults: make(map[string]*taskResult),
+		RenderedMessages: make(map[int]renderedMessage), ToolViewports: make(map[string]toolViewportState),
+		PathReferences: make(map[string]protocol.FacePathReference), SkillReferences: make(map[string]protocol.FaceSkillReference),
 		History: newInputHistory(), AtBottom: true,
 	}
 }
@@ -163,12 +180,71 @@ type pendingRequest struct {
 	TargetID       string
 	Mutation       bool
 	Sent           bool
+	Serial         uint64
 }
 
 type sendFlow struct {
-	Text           string
-	ChatRequestID  string
+	Text            string
+	ChatRequestID   string
+	ConversationID  string
+	PathReferences  []protocol.FacePathReference
+	SkillReferences []protocol.FaceSkillReference
+}
+
+type completionKind int
+
+const (
+	completionCommand completionKind = iota
+	completionPath
+	completionSkill
+)
+
+type completionQuery struct {
+	Kind           completionKind
+	Serial         uint64
+	TokenStart     int
+	TokenEnd       int
+	Token          string
+	Directory      string
+	Prefix         string
+	HandID         string
 	ConversationID string
+	DraftID        string
+}
+
+type cachedPathCompletion struct {
+	Result    protocol.PathCompleteResult
+	ExpiresAt time.Time
+}
+
+type selectionPanel int
+
+const (
+	selectionNone selectionPanel = iota
+	selectionTimeline
+	selectionActivity
+)
+
+type selectionPoint struct {
+	X int
+	Y int
+}
+
+type textSelection struct {
+	Panel    selectionPanel
+	Anchor   selectionPoint
+	Cursor   selectionPoint
+	Lines    []string
+	Dragging bool
+}
+
+type toolRow struct {
+	Key         string
+	Line        int
+	ArgsStart   int
+	ArgsEnd     int
+	ResultStart int
+	ResultEnd   int
 }
 
 type approvalModal struct {
@@ -189,20 +265,23 @@ type Model struct {
 	retryAt        time.Time
 	status         string
 
-	width                int
-	height               int
-	layout               layout
-	focus                focusTarget
-	overlay              overlayKind
-	overlayDraft         string
-	modal                *approvalModal
-	activityTab          activityTab
-	selectedConversation int
-	selectedOverlay      int
-	selectedActivity     int
+	width            int
+	height           int
+	layout           layout
+	focus            focusTarget
+	overlay          overlayKind
+	overlayDraft     string
+	modal            *approvalModal
+	activityTab      activityTab
+	selectedOverlay  int
+	selectedActivity int
+	activityDetail   bool
+	selectedTimeline int
+	selectedHand     int
 
 	composer          textarea.Model
 	chatViewport      viewport.Model
+	activityViewport  viewport.Model
 	conversations     map[string]*conversationState
 	conversationOrder []string
 	activeID          string
@@ -223,12 +302,24 @@ type Model struct {
 	syncConversations  bool
 	compactRequests    map[string]protocol.FaceConversationCompact
 
-	completion      []Completion
-	completionIndex int
-	historyQuery    string
-	pickerQuery     string
-	commands        *CommandRegistry
-	idSource        func() (string, error)
+	completion       []Completion
+	completionIndex  int
+	completionQuery  completionQuery
+	completionSerial uint64
+	pathCache        map[string]cachedPathCompletion
+	skillCache       map[string]protocol.SkillSummary
+	draftID          string
+	exitArmedUntil   time.Time
+	exitArmSerial    uint64
+	clearedDraft     string
+	clearUndo        bool
+	selection        *textSelection
+	clipboardWrite   func(string) error
+	toolRows         []toolRow
+	historyQuery     string
+	pickerQuery      string
+	commands         *CommandRegistry
+	idSource         func() (string, error)
 }
 
 func randomID() (string, error) {

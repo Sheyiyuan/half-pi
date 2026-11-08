@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -53,7 +54,12 @@ func (m *Model) requestCapabilities() (tea.Cmd, error) {
 	}
 	return m.sendRequest(requestID, protocol.TypeFaceCapabilitiesGet,
 		protocol.FaceCapabilitiesGet{RequestID: requestID, AcceptFeatures: []string{
+			string(protocol.FaceFeatureChatStream), string(protocol.FaceFeatureChatStreamResume),
+			string(protocol.FaceFeatureRunProgress), string(protocol.FaceFeatureMessagePaging),
 			string(protocol.FaceFeatureContextCompaction), string(protocol.FaceFeatureToolVisibility),
+			string(protocol.FaceFeatureHandSelection), string(protocol.FaceFeaturePathCompletion),
+			string(protocol.FaceFeatureSkillReferences), string(protocol.FaceFeatureToolResultBlocks),
+			string(protocol.FaceFeatureTaskResults),
 		}},
 		pendingRequest{Operation: protocol.FaceOperationCapabilitiesGet})
 }
@@ -102,7 +108,7 @@ func (m *Model) createDraftConversation(flow *sendFlow) (tea.Cmd, error) {
 	}
 	m.flow = flow
 	return m.sendRequest(requestID, protocol.TypeFaceConversationCreate,
-		protocol.FaceConversationCreate{RequestID: requestID},
+		protocol.FaceConversationCreate{RequestID: requestID, ActiveHandID: m.activeConversation().Summary.ActiveHand},
 		pendingRequest{Operation: protocol.FaceOperationConversationCreate, Mutation: true, TargetID: "draft"})
 }
 
@@ -121,9 +127,16 @@ func (m *Model) openConversation(value string) (tea.Cmd, error) {
 	}
 	m.saveActiveDraft()
 	m.activeID = conversationID
-	m.localDraft = nil
 	m.installComposerDraft()
 	m.overlay = overlayNone
+	// 切换 conversation 使 Ctrl+Z 撤销、选区、退出武装和旧审批弹窗全部失效。
+	m.modal = nil
+	m.selection = nil
+	m.completion = nil
+	m.completionQuery = completionQuery{}
+	m.clearUndo = false
+	m.clearedDraft = ""
+	m.exitArmedUntil = time.Time{}
 	return m.requestSubscribe(conversationID, "open")
 }
 
@@ -279,7 +292,7 @@ func (m *Model) submitComposer() (tea.Cmd, error) {
 	if strings.TrimSpace(raw) == "" {
 		return nil, nil
 	}
-	if strings.HasPrefix(strings.TrimLeft(raw, " \t\n"), "/") {
+	if strings.HasPrefix(raw, "/") {
 		parsed, err := m.commands.Parse(raw)
 		if err != nil {
 			return nil, err
@@ -313,11 +326,18 @@ func (m *Model) submitComposer() (tea.Cmd, error) {
 	if m.hasActiveChat() {
 		return nil, fmt.Errorf("the current conversation already has an active Chat")
 	}
+	pathReferences, skillReferences, err := m.collectChatReferences(raw)
+	if err != nil {
+		return nil, err
+	}
 	chatRequestID, err := m.nextRequestID()
 	if err != nil {
 		return nil, err
 	}
-	flow := &sendFlow{Text: raw, ChatRequestID: chatRequestID, ConversationID: m.activeID}
+	flow := &sendFlow{
+		Text: raw, ChatRequestID: chatRequestID, ConversationID: m.activeID,
+		PathReferences: pathReferences, SkillReferences: skillReferences,
+	}
 	conversation := m.activeConversation()
 	if conversation == nil {
 		return nil, fmt.Errorf("conversation state is unavailable")
@@ -331,6 +351,8 @@ func (m *Model) submitComposer() (tea.Cmd, error) {
 	m.outgoingChats[chatRequestID] = flow
 	m.clearComposer()
 	m.completion = nil
+	m.clearUndo = false
+	m.exitArmedUntil = time.Time{}
 	if m.activeID == "" {
 		return m.createDraftConversation(flow)
 	}
@@ -350,6 +372,7 @@ func (m *Model) sendChat(flow *sendFlow) (tea.Cmd, error) {
 	}
 	return m.sendRequest(flow.ChatRequestID, protocol.TypeFaceChat, protocol.FaceChat{
 		RequestID: flow.ChatRequestID, ConversationID: flow.ConversationID, Content: flow.Text,
+		PathReferences: flow.PathReferences, SkillReferences: flow.SkillReferences,
 	}, pendingRequest{Operation: protocol.FaceOperationChat, ConversationID: flow.ConversationID})
 }
 
@@ -456,6 +479,67 @@ func (m *Model) requestHand(id string) (tea.Cmd, error) {
 		pendingRequest{Operation: protocol.FaceOperationHandGet, TargetID: id})
 }
 
+func (m *Model) selectHand(id string) (tea.Cmd, error) {
+	hand, ok := m.hands[id]
+	if !ok || !hand.Connected {
+		return nil, fmt.Errorf("Hand is not online")
+	}
+	if m.hasActiveChat() {
+		return nil, fmt.Errorf("Hand cannot be changed while Chat is running")
+	}
+	if !m.hasFeature(protocol.FaceFeatureHandSelection) || !m.hasScope(protocol.FaceScopeHandsRead) || !m.hasScope(protocol.FaceScopeSessionsWrite) {
+		return nil, fmt.Errorf("Hand selection is unavailable")
+	}
+	if m.activeID == "" {
+		m.localDraft.Summary.ActiveHand = id
+		m.status = "Draft Hand: " + hand.Hostname
+		return nil, nil
+	}
+	requestID, err := m.nextRequestID()
+	if err != nil {
+		return nil, err
+	}
+	return m.sendRequest(requestID, protocol.TypeFaceHandSelect, protocol.FaceHandSelect{
+		RequestID: requestID, ConversationID: m.activeID, HandID: id,
+	}, pendingRequest{Operation: protocol.FaceOperationHandSelect, ConversationID: m.activeID, TargetID: id, Mutation: true})
+}
+
+func (m *Model) requestPathCompletion(query completionQuery) (tea.Cmd, error) {
+	if !m.hasFeature(protocol.FaceFeaturePathCompletion) || !m.hasScope(protocol.FaceScopePathsComplete) ||
+		!m.hasScope(protocol.FaceScopeHandsRead) || !m.hasScope(protocol.FaceScopeSessionsRead) {
+		return nil, fmt.Errorf("path completion is unavailable")
+	}
+	requestID, err := m.nextRequestID()
+	if err != nil {
+		return nil, err
+	}
+	request := protocol.FacePathComplete{
+		RequestID: requestID, ConversationID: query.ConversationID, DraftID: query.DraftID,
+		HandID: query.HandID, Directory: query.Directory, Prefix: query.Prefix,
+	}
+	return m.sendRequest(requestID, protocol.TypeFacePathComplete, request,
+		pendingRequest{Operation: protocol.FaceOperationPathComplete, ConversationID: query.ConversationID, TargetID: query.Token, Serial: query.Serial})
+}
+
+func (m *Model) requestSkillList(query completionQuery) (tea.Cmd, error) {
+	if !m.hasFeature(protocol.FaceFeatureSkillReferences) ||
+		!m.hasScope(protocol.FaceScopeSkillsUse) || !m.hasScope(protocol.FaceScopeSessionsRead) {
+		return nil, fmt.Errorf("Skill completion is unavailable")
+	}
+	requestID, err := m.nextRequestID()
+	if err != nil {
+		return nil, err
+	}
+	request := protocol.FaceSkillList{RequestID: requestID, Prefix: query.Prefix}
+	if m.activeID == "" {
+		request.DraftID = m.draftID
+	} else {
+		request.ConversationID = m.activeID
+	}
+	return m.sendRequest(requestID, protocol.TypeFaceSkillList, request,
+		pendingRequest{Operation: protocol.FaceOperationSkillList, ConversationID: m.activeID, TargetID: query.Token, Serial: query.Serial})
+}
+
 func (m *Model) requestRun(id string) (tea.Cmd, error) {
 	if m.activeID == "" || !m.hasScope(protocol.FaceScopeRunsRead) {
 		return nil, fmt.Errorf("run read permission is required")
@@ -528,6 +612,30 @@ func (m *Model) requestTaskLog(id string, offset int64, limit int) (tea.Cmd, err
 		pendingRequest{Operation: protocol.FaceOperationTaskLog, ConversationID: m.activeID, TargetID: id})
 }
 
+func (m *Model) requestTaskResult(id string) (tea.Cmd, error) {
+	if m.activeID == "" || !m.hasScope(protocol.FaceScopeTasksRead) ||
+		!m.hasFeature(protocol.FaceFeatureTaskResults) || m.detailMode != protocol.FaceDetailModeTransparent {
+		return nil, fmt.Errorf("task result is unavailable")
+	}
+	conversation := m.activeConversation()
+	result := conversation.TaskResults[id]
+	if result == nil {
+		result = &taskResult{}
+		conversation.TaskResults[id] = result
+	}
+	if result.Loading || result.Loaded {
+		return nil, nil
+	}
+	requestID, err := m.nextRequestID()
+	if err != nil {
+		return nil, err
+	}
+	result.Loading = true
+	return m.sendRequest(requestID, protocol.TypeFaceTaskResult, protocol.FaceTaskResult{
+		RequestID: requestID, ConversationID: m.activeID, TaskID: id,
+	}, pendingRequest{Operation: protocol.FaceOperationTaskResult, ConversationID: m.activeID, TargetID: id})
+}
+
 func (m *Model) cancelTask(id string) (tea.Cmd, error) {
 	if m.activeID == "" || !m.hasScope(protocol.FaceScopeTasksRead) || !m.hasScope(protocol.FaceScopeTasksCancel) {
 		return nil, fmt.Errorf("task read and cancel permissions are required")
@@ -566,9 +674,15 @@ func (m *Model) newDraftConversation() {
 	m.activeID = ""
 	m.localDraft = newConversation("")
 	m.localDraft.Summary.Name = "New chat"
+	if id, err := randomID(); err == nil {
+		m.draftID = id
+	}
 	m.composer.SetValue("")
 	m.overlay = overlayNone
 	m.modal = nil
+	m.selection = nil
+	m.clearUndo = false
+	m.exitArmedUntil = time.Time{}
 	m.focus = focusComposer
 	_ = m.composer.Focus()
 }

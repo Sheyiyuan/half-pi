@@ -303,7 +303,7 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 		t.Fatalf("scroll TUI history: %v", err)
 	}
 	awaitOutputContains(t, tui, simpleAnswer)
-	if _, err := fmt.Fprint(tui.stdin, "\x03\r"); err != nil {
+	if _, err := fmt.Fprint(tui.stdin, "\x03\x03"); err != nil {
 		t.Fatalf("request TUI exit: %v", err)
 	}
 	if err := tui.wait(processWaitTimeout); err != nil {

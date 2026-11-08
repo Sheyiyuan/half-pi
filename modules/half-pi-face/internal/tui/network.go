@@ -45,6 +45,13 @@ type sendDoneMsg struct {
 
 type retryMsg struct{ generation uint64 }
 
+type completionDebounceMsg struct {
+	generation uint64
+	serial     uint64
+}
+
+type exitArmExpiredMsg struct{ serial uint64 }
+
 func connectCmd(ctx context.Context, connector client.Connector, generation uint64) tea.Cmd {
 	return func() tea.Msg {
 		if connector == nil {

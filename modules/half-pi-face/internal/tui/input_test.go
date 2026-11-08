@@ -34,12 +34,11 @@ func TestResizePreservesFocusDraftSelectionAndScroll(t *testing.T) {
 	model.localDraft.Draft = "draft"
 	model.composer.SetValue("draft")
 	model.focus = focusChat
-	model.selectedConversation = 2
 	model.localDraft.ScrollOffset = 3
 	model.resize(160, 45)
 	model.resize(50, 16)
-	if model.focus != focusChat || model.composer.Value() != "draft" || model.selectedConversation != 2 {
-		t.Fatalf("resize lost state: focus=%v draft=%q selected=%d", model.focus, model.composer.Value(), model.selectedConversation)
+	if model.focus != focusChat || model.composer.Value() != "draft" {
+		t.Fatalf("resize lost state: focus=%v draft=%q", model.focus, model.composer.Value())
 	}
 	if model.layout.Mode != layoutCompact || !model.layout.Short {
 		t.Fatalf("compact short layout = %+v", model.layout)

@@ -46,13 +46,16 @@ func readyModel(t *testing.T) (*Model, *fakeConnection) {
 		protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeSessionsWrite,
 		protocol.FaceScopeApprove, protocol.FaceScopeRunsRead, protocol.FaceScopeRunsCancel,
 		protocol.FaceScopeRunsOutput, protocol.FaceScopeHandsRead, protocol.FaceScopeTasksRead,
-		protocol.FaceScopeTasksCancel,
+		protocol.FaceScopeTasksCancel, protocol.FaceScopePathsComplete, protocol.FaceScopeSkillsUse,
 	} {
 		model.scopes[scope] = struct{}{}
 	}
 	for _, feature := range []protocol.FaceFeature{
 		protocol.FaceFeatureChatStream, protocol.FaceFeatureChatStreamResume,
 		protocol.FaceFeatureRunProgress, protocol.FaceFeatureMessagePaging,
+		protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
+		protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks,
+		protocol.FaceFeatureTaskResults,
 	} {
 		model.features[feature] = struct{}{}
 	}

@@ -50,6 +50,20 @@ func (m *Model) renderHeader() string {
 	if m.state == stateReady {
 		right = lipgloss.NewStyle().Foreground(colorSuccess).Render("ready")
 	}
+	if conversation := m.activeConversation(); conversation != nil {
+		mode := conversation.Summary.Mode
+		if mode == "" {
+			mode = "normal"
+		}
+		hand := conversation.Summary.ActiveHand
+		if hand == "" {
+			hand = "none"
+		} else if summary, ok := m.hands[hand]; ok && summary.Hostname != "" {
+			hand = summary.Hostname
+		}
+		activity := len(conversation.Approvals) + len(conversation.Runs) + len(conversation.Tasks)
+		right = mode + "  Hand:" + hand + fmt.Sprintf("  Activity:%d  ", activity) + right
+	}
 	space := max(1, m.width-ansi.StringWidth(left)-ansi.StringWidth(right)-2)
 	return fitLine(left+strings.Repeat(" ", space)+right, m.width)
 }
@@ -61,32 +75,33 @@ func (m *Model) renderContent() string {
 	if m.overlay != overlayNone {
 		switch m.overlay {
 		case overlayConversations:
-			return renderPanel("Conversations", m.renderConversations(true), m.layout.Overlay, true)
+			return renderPanel("Conversations", m.renderConversations(), m.layout.Overlay, true)
 		case overlayActivity:
 			return renderPanel("Activity", m.renderActivity(), m.layout.Overlay, true)
 		case overlayPalette:
 			return renderPanel("Command palette", m.renderCompletions(), m.layout.Overlay, true)
 		case overlayHistory:
 			return renderPanel("Input history", m.renderHistorySearch(), m.layout.Overlay, true)
-		case overlayExit:
-			return renderPanel("Exit Face", "Exit the full-screen Face?\n\n  Yes     No", m.layout.Overlay, true)
+		case overlayHands:
+			return renderPanel("Select Hand", m.renderHands(), m.layout.Overlay, true)
 		}
 	}
-	if len(m.completion) > 0 {
-		if m.layout.Mode == layoutCompact {
-			return renderPanel("Completions", m.renderCompletions(), m.layout.Chat, true)
-		}
-	}
-	chat := renderPanel("Chat", m.chatViewport.View(), m.layout.Chat, m.focus == focusChat || m.focus == focusComposer)
-	if m.layout.Mode == layoutCompact {
+	chat := renderPanel("Chat", m.renderSelected(selectionTimeline, m.chatViewport.View()), m.layout.Chat, m.focus == focusChat || m.focus == focusComposer)
+	chat = m.overlayComposerCompletions(chat)
+	return chat
+}
+
+func (m *Model) overlayComposerCompletions(chat string) string {
+	if len(m.completion) == 0 || m.overlay != overlayNone {
 		return chat
 	}
-	conversations := renderPanel("Conversations", m.renderConversations(false), m.layout.Conversations, m.focus == focusConversations)
-	if m.layout.Mode == layoutStandard {
-		return lipgloss.JoinHorizontal(lipgloss.Top, conversations, chat)
-	}
-	activity := renderPanel("Activity", m.renderActivity(), m.layout.Activity, m.focus == focusActivity)
-	return lipgloss.JoinHorizontal(lipgloss.Top, conversations, chat, activity)
+	height := min(len(m.completion)+3, max(4, m.layout.Chat.H-2))
+	panel := renderPanel("Completions", m.renderCompletions(), rect{W: m.layout.Chat.W, H: height}, true)
+	chatLines := strings.Split(chat, "\n")
+	panelLines := strings.Split(panel, "\n")
+	start := max(0, len(chatLines)-len(panelLines))
+	copy(chatLines[start:], panelLines[max(0, len(panelLines)-len(chatLines)):])
+	return strings.Join(chatLines, "\n")
 }
 
 func (m *Model) renderComposer() string {
@@ -98,7 +113,7 @@ func (m *Model) renderComposer() string {
 	} else if m.state != stateReady {
 		action = "Waiting"
 		actionStyle = actionStyle.Foreground(colorMuted)
-	} else if strings.HasPrefix(strings.TrimLeft(m.composer.Value(), " \t\n"), "/") {
+	} else if strings.HasPrefix(m.composer.Value(), "/") {
 		action = "Run"
 	} else if !m.hasScope(protocol.FaceScopeChat) ||
 		m.activeID == "" && (!m.hasScope(protocol.FaceScopeSessionsRead) || !m.hasScope(protocol.FaceScopeSessionsWrite)) {
@@ -123,36 +138,21 @@ func (m *Model) renderFooter() string {
 		status = conversation.Notice
 	}
 	left := status
-	right := "normal"
-	if conversation != nil {
-		if conversation.Summary.Mode != "" {
-			right = conversation.Summary.Mode
-		}
-		if conversation.Summary.ActiveHand != "" {
-			right += "  Hand: " + conversation.Summary.ActiveHand
-		}
-		if conversation.NewContent {
-			right += "  New content"
-		}
+	right := "Ctrl+P conversations  Ctrl+O activity  Ctrl+T timeline"
+	if conversation != nil && conversation.NewContent {
+		right = "New content  " + right
 	}
 	space := max(1, m.width-ansi.StringWidth(left)-ansi.StringWidth(right)-2)
 	return lipgloss.NewStyle().Foreground(colorMuted).Render(fitLine(left+strings.Repeat(" ", space)+right, m.width))
 }
 
-func (m *Model) renderConversations(overlay bool) string {
+func (m *Model) renderConversations() string {
 	if m.capabilitiesKnown && !m.hasScope("face:sessions:read") {
 		return "Conversation access is unavailable."
 	}
-	selected := m.selectedConversation
-	if overlay {
-		selected = m.selectedOverlay
-	}
-	lines := make([]string, 0)
-	ids := m.conversationOrder
-	if overlay {
-		lines = append(lines, "Search: "+m.pickerQuery, "")
-		ids = m.filteredConversationIDs()
-	}
+	selected := m.selectedOverlay
+	lines := []string{"Search: " + m.pickerQuery, ""}
+	ids := m.filteredConversationIDs()
 	lines = append(lines, selectableLine("+ New chat", selected == 0))
 	for index, id := range ids {
 		conversation := m.conversations[id]
@@ -218,13 +218,6 @@ func (m *Model) renderActivity() string {
 			if task.Truncated {
 				line += "  [truncated]"
 			}
-		case tabHands:
-			hand := m.hands[id]
-			state := "offline"
-			if hand.Connected {
-				state = "online"
-			}
-			line = state + "  " + hand.Hostname
 		}
 		lines = append(lines, selectableLine(line, index == m.selectedActivity))
 	}
@@ -232,7 +225,12 @@ func (m *Model) renderActivity() string {
 		lines = append(lines, "No items")
 	}
 	if len(ids) > 0 && m.selectedActivity < len(ids) {
-		lines = append(lines, "", m.renderActivityDetail(ids[m.selectedActivity]))
+		m.refreshActivityViewport()
+		focus := "list"
+		if m.activityDetail {
+			focus = "detail"
+		}
+		lines = append(lines, "", "["+focus+"]", m.renderSelected(selectionActivity, m.activityViewport.View()))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -258,23 +256,58 @@ func (m *Model) renderActivityDetail(id string) string {
 		return strings.Join(lines, "\n")
 	case tabTasks:
 		log := conversation.TaskLogs[id]
+		var lines []string
 		if log == nil {
-			return "Output not loaded"
+			lines = append(lines, "Log not loaded")
+		} else {
+			if log.Truncated {
+				lines = append(lines, "[log truncated]")
+			}
+			if log.EOF {
+				lines = append(lines, "[log terminal]")
+			}
+			lines = append(lines, "log:")
+			lines = append(lines, strings.Split(log.Data, "\n")...)
 		}
-		markers := ""
-		if log.Truncated {
-			markers += "[truncated] "
+		result := conversation.TaskResults[id]
+		if result == nil || result.Loading {
+			lines = append(lines, "result: loading...")
+		} else if result.Loaded {
+			lines = append(lines, "result:")
+			for _, block := range result.Blocks {
+				lines = append(lines, renderResultBlock(block)...)
+			}
 		}
-		if log.EOF {
-			markers += "[terminal]"
-		}
-		return strings.TrimSpace(markers + "\n" + log.Data)
-	case tabHands:
-		hand := m.hands[id]
-		return fmt.Sprintf("%s/%s\nTools: %d", hand.OS, hand.Arch, len(hand.Tools))
+		return strings.Join(lines, "\n")
 	default:
 		return ""
 	}
+}
+
+func (m *Model) refreshActivityViewport() {
+	ids := m.activityIDs()
+	if len(ids) == 0 {
+		m.activityViewport.SetContent("")
+		return
+	}
+	m.selectedActivity = min(max(0, m.selectedActivity), len(ids)-1)
+	offset := m.activityViewport.YOffset
+	m.activityViewport.SetContent(m.renderActivityDetail(ids[m.selectedActivity]))
+	m.activityViewport.SetYOffset(offset)
+}
+
+func (m *Model) renderHands() string {
+	ids := m.onlineHandIDs()
+	if len(ids) == 0 {
+		return "No online Hands"
+	}
+	lines := make([]string, 0, len(ids))
+	for index, id := range ids {
+		hand := m.hands[id]
+		label := fmt.Sprintf("%s  %s/%s  %s", hand.Hostname, hand.OS, hand.Arch, id)
+		lines = append(lines, selectableLine(label, index == m.selectedHand))
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (m *Model) renderApprovalModal() string {
@@ -289,9 +322,7 @@ func (m *Model) renderApprovalModal() string {
 	}
 	arguments := approval.ArgsDigest
 	if approval.Args != nil {
-		if encoded, err := json.MarshalIndent(approval.Args.Fields, "", "  "); err == nil {
-			arguments = sanitizeRemoteText(string(encoded))
-		}
+		arguments = strings.Join(renderToolArgs(approval.Args), "\n")
 	}
 	return fmt.Sprintf("Tool: %s\nReason: %s\nArguments: %s\nDigest: %s\nExpires: %s\n\n%s%s",
 		approval.Tool, approval.Reason, arguments, approval.ArgsDigest,
@@ -302,8 +333,11 @@ func (m *Model) renderCompletions() string {
 	if len(m.completion) == 0 {
 		return "No matching commands"
 	}
-	lines := make([]string, 0, len(m.completion))
-	for index, completion := range m.completion {
+	start := max(0, m.completionIndex-maxVisibleCompletions+1)
+	end := min(len(m.completion), start+maxVisibleCompletions)
+	lines := make([]string, 0, end-start)
+	for index := start; index < end; index++ {
+		completion := m.completion[index]
 		line := completion.Label
 		if completion.Description != "" {
 			line += "  " + lipgloss.NewStyle().Foreground(colorMuted).Render(completion.Description)
@@ -346,13 +380,40 @@ func (m *Model) refreshViewport(newContent bool) {
 
 func (m *Model) renderChatContent(conversation *conversationState, width int) string {
 	var sections []string
+	m.toolRows = nil
+	line := 0
+	appendSection := func(content, toolKey string) {
+		if len(sections) > 0 {
+			// sections 之间用一个空行连接：跳过该空行即下一段的起始行。
+			line++
+		}
+		if toolKey != "" {
+			row := toolRow{Key: toolKey, Line: line, ArgsStart: -1, ResultStart: -1}
+			for index, current := range strings.Split(ansi.Strip(content), "\n") {
+				switch {
+				case strings.HasPrefix(strings.TrimSpace(current), "[arguments "):
+					row.ArgsStart, row.ArgsEnd = line+index, line+index
+				case row.ArgsStart >= 0 && row.ResultStart < 0 && !strings.HasPrefix(strings.TrimSpace(current), "[result "):
+					row.ArgsEnd = line + index
+				case strings.HasPrefix(strings.TrimSpace(current), "[result "):
+					row.ResultStart, row.ResultEnd = line+index, line+index
+				case row.ResultStart >= 0:
+					row.ResultEnd = line + index
+				}
+			}
+			m.toolRows = append(m.toolRows, row)
+		}
+		sections = append(sections, content)
+		line += strings.Count(content, "\n") + 1
+	}
 	persistedTools := make(map[string]int)
 	for _, message := range conversation.sortedMessages() {
 		if message.Role == "tool" && message.RequestID != "" {
 			if chat := conversation.Chats[message.RequestID]; chat != nil {
 				index := persistedTools[message.RequestID]
 				if index < len(chat.Tools) {
-					sections = append(sections, renderTool(chat.Tools[index]))
+					key := toolKey(message.RequestID, &chat.Tools[index], index)
+					appendSection(m.renderTool(conversation, &chat.Tools[index], key), key)
 					persistedTools[message.RequestID] = index + 1
 					continue
 				}
@@ -365,7 +426,7 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 		} else {
 			content = ansi.Wrap(content, width, " \t-")
 		}
-		sections = append(sections, roleLabel(label)+"\n"+content)
+		appendSection(roleLabel(label)+"\n"+content, "")
 	}
 	seen := make(map[string]struct{}, len(conversation.ChatOrder))
 	for _, requestID := range conversation.ChatOrder {
@@ -382,7 +443,7 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			if chat.Sending {
 				state = "  sending"
 			}
-			sections = append(sections, roleLabel("YOU")+state+"\n"+ansi.Wrap(chat.UserText, width, " \t-"))
+			appendSection(roleLabel("YOU")+state+"\n"+ansi.Wrap(chat.UserText, width, " \t-"), "")
 		}
 		indexes := make([]int, 0, len(chat.Responses))
 		for index := range chat.Responses {
@@ -397,13 +458,14 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			} else {
 				content = ansi.Wrap(content, width, " \t-")
 			}
-			sections = append(sections, roleLabel("HALF-PI")+"\n"+content)
+			appendSection(roleLabel("HALF-PI")+"\n"+content, "")
 			for toolIndex, tool := range chat.Tools {
 				if toolIndex < persistedTools[requestID] {
 					continue
 				}
 				if tool.AfterResponse == index {
-					sections = append(sections, renderTool(tool))
+					key := toolKey(requestID, &chat.Tools[toolIndex], toolIndex)
+					appendSection(m.renderTool(conversation, &chat.Tools[toolIndex], key), key)
 				}
 			}
 		}
@@ -412,18 +474,19 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 				continue
 			}
 			if tool.AfterResponse == 0 {
-				sections = append(sections, renderTool(tool))
+				key := toolKey(requestID, &chat.Tools[toolIndex], toolIndex)
+				appendSection(m.renderTool(conversation, &chat.Tools[toolIndex], key), key)
 			}
 		}
 		if chat.Recovering {
-			sections = append(sections, lipgloss.NewStyle().Foreground(colorWarning).Render("Recovering response..."))
+			appendSection(lipgloss.NewStyle().Foreground(colorWarning).Render("Recovering response..."), "")
 		}
 		if chat.Error != "" {
-			sections = append(sections, lipgloss.NewStyle().Foreground(colorDanger).Render(chat.Error))
+			appendSection(lipgloss.NewStyle().Foreground(colorDanger).Render(chat.Error), "")
 		}
 	}
 	if conversation.Notice != "" {
-		sections = append(sections, lipgloss.NewStyle().Foreground(colorWarning).Render(conversation.Notice))
+		appendSection(lipgloss.NewStyle().Foreground(colorWarning).Render(conversation.Notice), "")
 	}
 	if len(sections) == 0 {
 		return lipgloss.NewStyle().Foreground(colorMuted).Render("New conversation")
@@ -462,7 +525,7 @@ func renderMarkdown(content string, width int) string {
 	return strings.TrimRight(result, "\n")
 }
 
-func renderTool(tool toolActivity) string {
+func (m *Model) renderTool(conversation *conversationState, tool *toolActivity, key string) string {
 	state := "running"
 	style := lipgloss.NewStyle().Foreground(colorWarning)
 	if tool.Complete && tool.Success {
@@ -472,24 +535,192 @@ func renderTool(tool toolActivity) string {
 		state = "failed"
 		style = style.Foreground(colorDanger)
 	}
-	lines := []string{roleLabel("TOOL") + "  " + tool.Tool + "  " + style.Render(state)}
-	if tool.Args != nil {
-		if encoded, err := json.MarshalIndent(tool.Args.Fields, "", "  "); err == nil {
-			lines = append(lines, sanitizeRemoteText(string(encoded)))
-		}
+	expanded := conversation != nil && conversation.ExpandedTool == key
+	marker := ">"
+	if expanded {
+		marker = "v"
 	}
-	if tool.Progress != "" && !tool.Complete {
-		lines = append(lines, sanitizeRemoteText(tool.Progress))
-	}
-	if tool.Result != nil {
-		if tool.Result.Stdout != "" {
-			lines = append(lines, sanitizeRemoteText(tool.Result.Stdout))
+	lines := []string{marker + " " + tool.Tool + "  " + style.Render(state)}
+	args := renderToolArgs(tool.Args)
+	if !expanded {
+		if len(args) > 3 {
+			remaining := len(args) - 2
+			args = append(args[:2], fmt.Sprintf("  +%d fields", remaining))
 		}
-		if tool.Result.Stderr != "" {
-			lines = append(lines, sanitizeRemoteText(tool.Result.Stderr))
-		}
+		lines = append(lines, args...)
+		return strings.Join(lines, "\n")
 	}
+	viewportState := conversation.ToolViewports[key]
+	if len(args) > 0 {
+		viewportState.ArgsOffset = clampOffset(viewportState.ArgsOffset, len(args), 6)
+		lines = append(lines, renderViewportLines("arguments", args, viewportState.ArgsOffset, 6)...)
+	}
+	result := renderToolResult(tool)
+	if len(result) > 0 {
+		viewportState.ResultOffset = clampOffset(viewportState.ResultOffset, len(result), 12)
+		lines = append(lines, renderViewportLines("result", result, viewportState.ResultOffset, 12)...)
+	}
+	conversation.ToolViewports[key] = viewportState
 	return strings.Join(lines, "\n")
+}
+
+func renderToolArgs(args *protocol.ToolArgsView) []string {
+	if args == nil {
+		return nil
+	}
+	names := make([]string, 0, len(args.Fields))
+	for name := range args.Fields {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	lines := make([]string, 0, len(names)+len(args.Warnings)+1)
+	for _, name := range names {
+		field := args.Fields[name]
+		value := ""
+		switch field.State {
+		case protocol.ToolDisplayShow:
+			value = formatToolFieldValue(field.Value)
+		case protocol.ToolDisplayMask:
+			value = "masked"
+		case protocol.ToolDisplayHide:
+			value = "hidden"
+		case protocol.ToolDisplayPreview:
+			value = "preview: " + field.Preview
+		default:
+			value = string(field.State)
+		}
+		if field.Truncated {
+			value += " [truncated]"
+		}
+		lines = append(lines, "  "+sanitizeRemoteText(name)+": "+singleLine(sanitizeRemoteText(value)))
+	}
+	if args.Truncated {
+		lines = append(lines, "  [arguments truncated]")
+	}
+	for _, warning := range args.Warnings {
+		lines = append(lines, "  [warning] "+sanitizeRemoteText(warning))
+	}
+	return lines
+}
+
+func formatToolFieldValue(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return "null"
+	case string:
+		return typed
+	case bool:
+		return fmt.Sprintf("%t", typed)
+	case float64:
+		return fmt.Sprintf("%v", typed)
+	case []any:
+		values := make([]string, 0, len(typed))
+		for _, item := range typed {
+			values = append(values, formatToolFieldValue(item))
+		}
+		return "[" + strings.Join(values, ", ") + "]"
+	case map[string]any:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		values := make([]string, 0, len(keys))
+		for _, key := range keys {
+			values = append(values, key+"="+formatToolFieldValue(typed[key]))
+		}
+		return "{" + strings.Join(values, ", ") + "}"
+	default:
+		return fmt.Sprint(typed)
+	}
+}
+
+func renderToolResult(tool *toolActivity) []string {
+	var lines []string
+	if tool.Progress != "" && !tool.Complete {
+		lines = append(lines, strings.Split(sanitizeRemoteText(tool.Progress), "\n")...)
+	}
+	if tool.Result == nil {
+		return lines
+	}
+	if tool.Result.Stdout != "" {
+		lines = append(lines, "stdout:")
+		lines = append(lines, strings.Split(sanitizeRemoteText(tool.Result.Stdout), "\n")...)
+	}
+	if tool.Result.Stderr != "" {
+		lines = append(lines, "stderr:")
+		for _, line := range strings.Split(sanitizeRemoteText(tool.Result.Stderr), "\n") {
+			lines = append(lines, "[stderr] "+line)
+		}
+	}
+	for _, block := range tool.Result.Blocks {
+		lines = append(lines, renderResultBlock(block)...)
+	}
+	if tool.Result.Truncated {
+		lines = append(lines, "[result truncated]")
+	}
+	for _, warning := range tool.Result.Warnings {
+		lines = append(lines, "[warning] "+sanitizeRemoteText(warning))
+	}
+	return lines
+}
+
+func renderResultBlock(block protocol.ToolResultBlock) []string {
+	var lines []string
+	if block.Title != "" {
+		lines = append(lines, sanitizeRemoteText(block.Title))
+	}
+	switch block.Kind {
+	case protocol.ToolResultBlockDiff:
+		for _, line := range strings.Split(sanitizeRemoteText(block.Content), "\n") {
+			style := lipgloss.NewStyle()
+			switch {
+			case strings.HasPrefix(line, "+") && !strings.HasPrefix(line, "+++"):
+				style = style.Foreground(colorSuccess)
+			case strings.HasPrefix(line, "-") && !strings.HasPrefix(line, "---"):
+				style = style.Foreground(colorDanger)
+			case strings.HasPrefix(line, "@@"), strings.HasPrefix(line, "---"), strings.HasPrefix(line, "+++"):
+				style = style.Foreground(colorMuted)
+			}
+			lines = append(lines, style.Render(line))
+		}
+	case protocol.ToolResultBlockFileList:
+		var candidates []protocol.PathCandidate
+		if err := json.Unmarshal([]byte(block.Content), &candidates); err != nil {
+			lines = append(lines, "[file list unavailable]")
+			break
+		}
+		for _, candidate := range candidates {
+			name := sanitizeRemoteText(candidate.Path)
+			if candidate.IsDir {
+				name += "/  directory"
+			} else {
+				name += "  " + formatCandidateSize(candidate)
+			}
+			lines = append(lines, name)
+		}
+	}
+	if block.Truncated {
+		lines = append(lines, "[block truncated]")
+	}
+	for _, warning := range block.Warnings {
+		lines = append(lines, "[warning] "+sanitizeRemoteText(warning))
+	}
+	return lines
+}
+
+func renderViewportLines(label string, lines []string, offset, height int) []string {
+	end := min(len(lines), offset+height)
+	header := fmt.Sprintf("  [%s %d-%d/%d]", label, offset+1, end, len(lines))
+	return append([]string{header}, lines[offset:end]...)
+}
+
+func clampOffset(offset, length, height int) int {
+	return min(max(0, offset), max(0, length-height))
+}
+
+func singleLine(value string) string {
+	return strings.Join(strings.Fields(value), " ")
 }
 
 func roleLabel(value string) string {

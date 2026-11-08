@@ -20,9 +20,6 @@ func (m *Model) availableActivityTabs() []activityTab {
 	if m.hasScope(protocol.FaceScopeTasksRead) {
 		result = append(result, tabTasks)
 	}
-	if m.hasScope(protocol.FaceScopeHandsRead) {
-		result = append(result, tabHands)
-	}
 	return result
 }
 
@@ -101,10 +98,6 @@ func (m *Model) activityIDs() []string {
 				result = append(result, id)
 			}
 		}
-	case tabHands:
-		for id := range m.hands {
-			result = append(result, id)
-		}
 	}
 	sort.Strings(result)
 	return result
@@ -132,15 +125,24 @@ func (m *Model) activateActivitySelection() (tea.Cmd, error) {
 		return m.requestRun(id)
 	case tabTasks:
 		log := conversation.TaskLogs[id]
+		var commands []tea.Cmd
 		if log == nil {
-			return m.requestTaskLog(id, 0, 64<<10)
+			command, err := m.requestTaskLog(id, 0, 64<<10)
+			if err != nil {
+				return nil, err
+			}
+			commands = append(commands, command)
+		} else if !log.Loading && !log.EOF {
+			command, err := m.requestTaskLog(id, log.Offset, 64<<10)
+			if err != nil {
+				return nil, err
+			}
+			commands = append(commands, command)
 		}
-		if log.Loading || log.EOF {
-			return nil, nil
+		if command, err := m.requestTaskResult(id); err == nil && command != nil {
+			commands = append(commands, command)
 		}
-		return m.requestTaskLog(id, log.Offset, 64<<10)
-	case tabHands:
-		return m.requestHand(id)
+		return tea.Batch(commands...), nil
 	default:
 		return nil, fmt.Errorf("activity tab is unavailable")
 	}
@@ -172,8 +174,6 @@ func activityTabName(tab activityTab) string {
 		return "Runs"
 	case tabTasks:
 		return "Tasks"
-	case tabHands:
-		return "Hands"
 	default:
 		return "Activity"
 	}

@@ -176,6 +176,29 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 		}
 		data.Hand.Hostname = sanitizeRemoteText(data.Hand.Hostname)
 		m.hands[data.Hand.HandID] = data.Hand
+	case protocol.FaceOperationHandSelect:
+		data, err := decodeResult[protocol.HandSelectResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
+			conversation.Summary.ActiveHand = data.ActiveHand
+		}
+		m.completion = nil
+		m.completionQuery = completionQuery{}
+		m.status = "Active Hand changed"
+	case protocol.FaceOperationPathComplete:
+		data, err := decodeResult[protocol.PathCompleteResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		m.installPathCompletions(pending, data)
+	case protocol.FaceOperationSkillList:
+		data, err := decodeResult[protocol.SkillListResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		m.installSkillCompletions(pending, data)
 	case protocol.FaceOperationRunGet:
 		data, err := decodeResult[protocol.RunGetResult](value.Data)
 		if err != nil {
@@ -210,6 +233,15 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			return m.disconnect(err)
 		}
 		m.installTaskLog(pending.ConversationID, data)
+	case protocol.FaceOperationTaskResult:
+		data, err := decodeResult[protocol.TaskResultResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
+			conversation.TaskResults[data.TaskID] = &taskResult{Blocks: data.Blocks, Loaded: true}
+			m.refreshActivityViewport()
+		}
 	case protocol.FaceOperationTaskCancel:
 		data, err := decodeResult[protocol.FaceTaskCancelResult](value.Data)
 		if err != nil {
@@ -271,6 +303,11 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 			conversation.TaskLogs[pending.TargetID].Loading = false
 		}
 	}
+	if pending.Operation == protocol.FaceOperationTaskResult {
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskResults[pending.TargetID] != nil {
+			conversation.TaskResults[pending.TargetID].Loading = false
+		}
+	}
 	if pending.Operation == protocol.FaceOperationConversationCreate && pending.TargetID == "draft" {
 		m.flow = nil
 	}
@@ -312,12 +349,31 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 		m.syncConversations = true
 		return m.finishBaseSync()
 	}
+	if pending.Operation == protocol.FaceOperationChat {
+		// admission 失败（例如 Skill 不可见）时，让占位 Chat 明确失败而不是永久 sending。
+		delete(m.outgoingChats, value.RequestID)
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
+			if chat := conversation.Chats[value.RequestID]; chat != nil && !chat.Accepted {
+				chat.Sending, chat.Terminal, chat.Status, chat.Error = false, true, protocol.FaceResultFailed, sanitizeRemoteText(value.Message)
+			}
+		}
+	}
 	if pending.Operation == protocol.FaceOperationChatStreamGet {
 		m.stopRecovering(pending.ConversationID, pending.TargetID)
 	}
 	if pending.Operation == protocol.FaceOperationConversationMessages {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
 			conversation.Paging = false
+		}
+	}
+	if pending.Operation == protocol.FaceOperationTaskLog {
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskLogs[pending.TargetID] != nil {
+			conversation.TaskLogs[pending.TargetID].Loading = false
+		}
+	}
+	if pending.Operation == protocol.FaceOperationTaskResult {
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskResults[pending.TargetID] != nil {
+			conversation.TaskResults[pending.TargetID].Loading = false
 		}
 	}
 	if pending.Operation == protocol.FaceOperationConversationCreate && pending.TargetID == "draft" {
@@ -490,7 +546,6 @@ func (m *Model) installCreatedConversation(summary protocol.ConversationSummary,
 	} else {
 		m.upsertConversationSummary(summary)
 		m.activeID = summary.ConversationID
-		m.localDraft = nil
 	}
 	m.sortConversationOrder()
 	cmd, err := m.requestSubscribe(summary.ConversationID, map[bool]string{true: "flow", false: "open"}[purpose == "draft"])
@@ -586,9 +641,6 @@ func (m *Model) installSnapshot(snapshot protocol.ConversationSnapshot) {
 			Ordinal: projection.Ordinal, Tool: sanitizeRemoteText(projection.Tool), ArgsDigest: projection.ArgsDigest,
 			Args: projection.Args, Result: projection.Result, Success: projection.Success, Complete: projection.Complete,
 		})
-	}
-	if m.activeID == snapshot.ConversationID {
-		m.chooseApprovalModal()
 	}
 }
 
@@ -780,9 +832,6 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 		if err == nil && conversation != nil && m.hasScope(protocol.FaceScopeApprove) {
 			data.Tool, data.Reason = sanitizeRemoteText(data.Tool), sanitizeRemoteText(data.Reason)
 			conversation.Approvals[data.ApprovalID] = data
-			if event.ConversationID == m.activeID {
-				m.chooseApprovalModal()
-			}
 		}
 	case protocol.FaceEventApprovalResolved:
 		data, err := protocol.StrictDecode[protocol.ApprovalResolvedEventData](event.Data)
@@ -950,6 +999,7 @@ func (m *Model) installTaskLog(conversationID string, data protocol.TaskLogResul
 	}
 	log.Data += sanitizeRemoteText(string(data.Data))
 	log.Offset, log.EOF, log.Truncated, log.Loading = data.NextOffset, data.EOF, data.Truncated, false
+	m.refreshActivityViewport()
 }
 
 func sanitizeTask(task protocol.TaskSummary) protocol.TaskSummary {

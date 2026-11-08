@@ -20,19 +20,18 @@ func (r rect) contains(x, y int) bool {
 }
 
 type layout struct {
-	Width         int
-	Height        int
-	Mode          layoutMode
-	Short         bool
-	TooSmall      bool
-	Header        rect
-	Conversations rect
-	Chat          rect
-	Activity      rect
-	Composer      rect
-	Footer        rect
-	Overlay       rect
-	Send          rect
+	Width    int
+	Height   int
+	Mode     layoutMode
+	Short    bool
+	TooSmall bool
+	Header   rect
+	Chat     rect
+	Activity rect
+	Composer rect
+	Footer   rect
+	Overlay  rect
+	Send     rect
 }
 
 func calculateLayout(width, height int) layout {
@@ -53,20 +52,13 @@ func calculateLayout(width, height int) layout {
 	switch {
 	case width >= 132 && height >= 30:
 		result.Mode = layoutWide
-		result.Conversations = rect{X: 0, Y: content.Y, W: 28, H: content.H}
-		result.Activity = rect{X: width - 34, Y: content.Y, W: 34, H: content.H}
-		result.Chat = rect{X: 28, Y: content.Y, W: width - 62, H: content.H}
 	case width >= 88:
 		result.Mode = layoutStandard
-		result.Conversations = rect{X: 0, Y: content.Y, W: 26, H: content.H}
-		result.Chat = rect{X: 26, Y: content.Y, W: width - 26, H: content.H}
-		result.Activity = rect{X: width - 36, Y: content.Y, W: 36, H: content.H}
 	default:
 		result.Mode = layoutCompact
-		result.Chat = content
-		result.Conversations = content
-		result.Activity = content
 	}
+	result.Chat = content
+	result.Activity = content
 	buttonWidth := 10
 	result.Send = rect{X: width - buttonWidth - 2, Y: result.Composer.Y + 1, W: buttonWidth + 2, H: 1}
 	return result
