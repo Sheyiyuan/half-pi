@@ -93,6 +93,10 @@ func (a *eventBusAdapter) Observe(ctx context.Context, event corelifecycle.Redac
 	if a.bus == nil {
 		return
 	}
+	// 补全等辅助执行不是聊天事实，不进入 EventBus 展示流（审计仍由 Auditor 负责）。
+	if requestctx.Auxiliary(ctx) {
+		return
+	}
 	sessionID := a.sessionID
 	if sessionID == "" {
 		sessionID = event.ConversationID

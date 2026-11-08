@@ -1,6 +1,10 @@
 package agentcore
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+)
 
 // ChatToolCall 是一次脱敏的 Chat 工具调用观察数据。
 type ChatToolCall struct {
@@ -15,6 +19,7 @@ type ChatToolResult struct {
 	Success bool
 	Stdout  string
 	Stderr  string
+	Blocks  []executor.ResultBlock
 }
 
 // ChatToolProgress 是工具执行期间的有界 stdout/stderr 增量。

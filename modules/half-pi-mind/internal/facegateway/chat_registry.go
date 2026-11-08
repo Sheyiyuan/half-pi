@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 )
 
@@ -44,6 +45,9 @@ type requestRecord struct {
 	lease           *conversation.OperationLease
 	compactErrors   bool
 	detailMode      protocol.FaceDetailMode
+	resultBlocks    bool
+	skills          []agentcore.ActivatedSkill
+	paths           []agentcore.BoundPath
 	toolProgressSeq atomic.Int64
 	toolProgressLen atomic.Int64
 	toolOrdinal     atomic.Int64
@@ -92,6 +96,17 @@ func faceCommandDigest(operation protocol.FaceOperation, payload any) ([sha256.S
 		return [sha256.Size]byte{}, err
 	}
 	return sha256.Sum256(data), nil
+}
+
+func (r *chatRegistry) replayChat(identity protocol.FaceIdentity, requestID string, digest [sha256.Size]byte) (requestAdmission, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.pruneLocked(time.Now().UTC())
+	existing := r.requests[requestKey{identityID: identity.ID, requestID: requestID}]
+	if existing == nil {
+		return requestAdmission{}, false
+	}
+	return replayRequest(existing, protocol.FaceOperationChat, digest), true
 }
 
 func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protocol.FaceChat, digest [sha256.Size]byte, origin *connection, actor *conversation.Actor, compactErrors bool) requestAdmission {

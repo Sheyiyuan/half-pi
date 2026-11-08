@@ -2,9 +2,23 @@ package agentcore
 
 import (
 	"context"
+	"encoding/json"
 
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 )
+
+// ExecuteAuxiliaryTool 通过当前 conversation 的正式 ToolRuntime 执行非 Chat 辅助工具。
+func (c *Core) ExecuteAuxiliaryTool(ctx context.Context, name string, args json.RawMessage, purpose string) *coreexec.ToolResult {
+	return c.executeToolWithMeta(ctx, name, args, false, purpose, corelifecycle.Meta{})
+}
+
+// SetTransientGroup 为不持久化 history 的辅助 Core 绑定 SessionGroup 安全上下文。
+func (c *Core) SetTransientGroup(groupID string) {
+	c.stateMu.Lock()
+	c.groupID = groupID
+	c.stateMu.Unlock()
+}
 
 // ActiveHand 返回当前会话默认 Hand ID。
 func (c *Core) ActiveHand() string {

@@ -7,6 +7,7 @@ type requestIDKey struct{}
 type principalIDKey struct{}
 type sourceKey struct{}
 type toolDetailModeKey struct{}
+type auxiliaryKey struct{}
 
 // WithRequestID 返回绑定稳定 request ID 的子 context。
 func WithRequestID(ctx context.Context, requestID string) context.Context {
@@ -62,4 +63,16 @@ func WithToolDetailMode(ctx context.Context, mode string) context.Context {
 func ToolDetailMode(ctx context.Context) string {
 	mode, _ := ctx.Value(toolDetailModeKey{}).(string)
 	return mode
+}
+
+// WithAuxiliary 标记一次不面向用户的辅助执行（如补全）。
+// 此类执行不创建会话归属的远程 run，也不投影为 EventBus 展示事件。
+func WithAuxiliary(ctx context.Context) context.Context {
+	return context.WithValue(ctx, auxiliaryKey{}, true)
+}
+
+// Auxiliary 报告当前执行是否为不面向用户的辅助执行。
+func Auxiliary(ctx context.Context) bool {
+	auxiliary, _ := ctx.Value(auxiliaryKey{}).(bool)
+	return auxiliary
 }

@@ -186,6 +186,10 @@ func init() {
 			if bridge.SessionID != nil {
 				sessionID = bridge.SessionID()
 			}
+			// 辅助执行（如路径补全）不归属任何 conversation，避免投影成用户可见 run。
+			if requestctx.Auxiliary(ctx) {
+				sessionID = ""
+			}
 			if bridge.Mode != nil {
 				mode = bridge.Mode()
 			}
@@ -387,9 +391,9 @@ func completeRemoteLifecycle(prepared *executor.PreparedExternal, toolResult *ex
 	}
 	completed := prepared.Complete(context.Background(), executor.Result{
 		ExecutionOutcome: outcome, DeliveryOutcome: corelifecycle.OutcomeSucceeded,
-		Output: output, Data: toolResult.Data, ErrorCode: errorCode,
+		Output: output, Data: toolResult.Data, Blocks: append([]executor.ResultBlock(nil), toolResult.Blocks...), ErrorCode: errorCode,
 	})
-	result := &executor.ToolResult{Data: completed.Data}
+	result := &executor.ToolResult{Data: completed.Data, Blocks: append([]executor.ResultBlock(nil), completed.Blocks...)}
 	if completed.ExecutionOutcome == executor.ExecutionSucceeded && completed.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
 		result.Success, result.Output = true, completed.Output
 		return result
@@ -435,8 +439,9 @@ func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Du
 			Success: result.Success,
 			Output: fmt.Sprintf("[run=%s hand=%s status=%s duration_ms=%d truncated=%t]\n%s",
 				runID, handID, run.Status, view.DurationMs, view.Truncated, result.Output),
-			Error: result.Error,
-			Data:  view,
+			Error:  result.Error,
+			Data:   view,
+			Blocks: executorResultBlocks(result.Blocks),
 		}
 		if toolResult.Error != "" {
 			toolResult.Error = fmt.Sprintf("[run=%s hand=%s status=%s] %s", runID, handID, run.Status, toolResult.Error)
@@ -454,4 +459,18 @@ func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Du
 		return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 连接中断，执行状态未知", runID, handID, run.Status), Data: view}
 	}
 	return &executor.ToolResult{Error: fmt.Sprintf("[%s] 远程执行未进入终态: %s", handID, run.Status), Data: view}
+}
+
+func executorResultBlocks(blocks []protocol.ToolResultBlock) []executor.ResultBlock {
+	if blocks == nil {
+		return nil
+	}
+	result := make([]executor.ResultBlock, 0, len(blocks))
+	for _, block := range blocks {
+		result = append(result, executor.ResultBlock{
+			Kind: executor.ResultBlockKind(block.Kind), Title: block.Title, Content: block.Content,
+			Truncated: block.Truncated, Warnings: append([]string(nil), block.Warnings...),
+		})
+	}
+	return result
 }

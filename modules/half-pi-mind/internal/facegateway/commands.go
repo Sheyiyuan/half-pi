@@ -47,6 +47,12 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleHandList(state, identity, env)
 	case protocol.TypeFaceHandGet:
 		g.handleHandGet(state, identity, env)
+	case protocol.TypeFaceHandSelect:
+		g.handleHandSelect(state, identity, env)
+	case protocol.TypeFacePathComplete:
+		g.handlePathComplete(state, identity, env)
+	case protocol.TypeFaceSkillList:
+		g.handleSkillList(state, identity, env)
 	case protocol.TypeFaceRunGet:
 		g.handleRunGet(state, identity, env)
 	case protocol.TypeFaceRunCancel:
@@ -59,6 +65,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleTaskLog(state, identity, env)
 	case protocol.TypeFaceTaskCancel:
 		g.handleTaskCancel(state, identity, env)
+	case protocol.TypeFaceTaskResult:
+		g.handleTaskResult(state, identity, env)
 	default:
 		meta := decodeMeta(env.Payload)
 		if scope := commandScope(env.Type); scope != "" && !g.requireScope(state, identity, meta, scope) {
@@ -80,7 +88,9 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	}
 	for _, feature := range request.AcceptFeatures {
 		switch protocol.FaceFeature(feature) {
-		case protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility:
+		case protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
+			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
+			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults:
 			state.features[protocol.FaceFeature(feature)] = struct{}{}
 		}
 	}
@@ -95,6 +105,14 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	}
 	if _, ok := state.features[protocol.FaceFeatureToolVisibility]; ok {
 		features = append(features, protocol.FaceFeatureToolVisibility)
+	}
+	for _, feature := range []protocol.FaceFeature{
+		protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
+		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults,
+	} {
+		if _, ok := state.features[feature]; ok {
+			features = append(features, feature)
+		}
 	}
 	state.mu.Unlock()
 	g.sendResult(state, meta, protocol.FaceOperationCapabilitiesGet, protocol.FaceCapabilitiesResult{
@@ -162,10 +180,20 @@ func (g *Gateway) handleConversationCreate(state *connection, identity protocol.
 	if !g.requireScope(state, identity, meta, protocol.FaceScopeSessionsWrite) {
 		return
 	}
+	if request.ActiveHandID != "" {
+		if !g.requireScope(state, identity, meta, protocol.FaceScopeHandsRead) ||
+			!g.requireFeature(state, meta, protocol.FaceFeatureHandSelection) {
+			return
+		}
+		if peer := g.hub.PeerByType(hub.PeerHand, request.ActiveHandID); peer == nil {
+			g.sendError(state, meta, protocol.FaceErrorHandOffline, "Hand is not online", false)
+			return
+		}
+	}
 	if !g.sendAccepted(state, meta, protocol.FaceOperationConversationCreate, 0) {
 		return
 	}
-	actor, err := g.conversations.Create(strings.TrimSpace(request.Name))
+	actor, err := g.conversations.CreateWithActiveHand(strings.TrimSpace(request.Name), request.ActiveHandID)
 	if err != nil {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation creation failed")
 		return
@@ -592,7 +620,15 @@ func commandScope(messageType string) protocol.FaceScope {
 		return protocol.FaceScopeRunsCancel
 	case protocol.TypeFaceHandList, protocol.TypeFaceHandGet:
 		return protocol.FaceScopeHandsRead
+	case protocol.TypeFaceHandSelect:
+		return protocol.FaceScopeSessionsWrite
+	case protocol.TypeFacePathComplete:
+		return protocol.FaceScopePathsComplete
+	case protocol.TypeFaceSkillList:
+		return protocol.FaceScopeSkillsUse
 	case protocol.TypeFaceTaskList, protocol.TypeFaceTaskGet, protocol.TypeFaceTaskLog:
+		return protocol.FaceScopeTasksRead
+	case protocol.TypeFaceTaskResult:
 		return protocol.FaceScopeTasksRead
 	case protocol.TypeFaceTaskCancel:
 		return protocol.FaceScopeTasksCancel

@@ -3,6 +3,7 @@ package conversation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
@@ -10,7 +11,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/events"
+	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
@@ -19,6 +22,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/observer"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/skill"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -169,6 +173,84 @@ func NewManager(config Config) (*Manager, error) {
 // GroupID 返回新 conversation 所属的默认工作区。
 func (m *Manager) GroupID() string { return m.config.GroupID }
 
+// SkillReferences 返回当前 group 可见的 Skill 引用快照。
+func (m *Manager) SkillReferences() []skill.Reference {
+	if m.config.Skills == nil {
+		return nil
+	}
+	return m.config.Skills.ReferencesForGroup(m.config.GroupID)
+}
+
+// ResolveSkillReferences 在 Chat admission 时验证并冻结显式 Skill 引用。
+func (m *Manager) ResolveSkillReferences(requested []protocol.FaceSkillReference) ([]agentcore.ActivatedSkill, error) {
+	if len(requested) == 0 {
+		return nil, nil
+	}
+	available := m.SkillReferences()
+	byName := make(map[string]skill.Reference, len(available))
+	for _, reference := range available {
+		byName[reference.Name] = reference
+	}
+	result := make([]agentcore.ActivatedSkill, 0, len(requested))
+	total := 0
+	for _, wanted := range requested {
+		reference, ok := byName[wanted.Name]
+		if !ok {
+			return nil, fmt.Errorf("Skill %q is not visible", wanted.Name)
+		}
+		// revision/digest 为空表示按名称解析（手工输入的精确名称），否则必须与当前快照一致。
+		if wanted.Revision != 0 && (reference.Revision != wanted.Revision || reference.Digest != wanted.Digest) {
+			return nil, fmt.Errorf("Skill %q changed or is not visible", wanted.Name)
+		}
+		total += len(reference.Content)
+		if len(reference.Content) > protocol.MaxFaceSkillBytes || total > protocol.MaxFaceSkillBytes {
+			return nil, fmt.Errorf("activated Skill content exceeds %d bytes", protocol.MaxFaceSkillBytes)
+		}
+		result = append(result, agentcore.ActivatedSkill{
+			Name: reference.Name, Content: reference.Content, Revision: reference.Revision, Digest: reference.Digest,
+		})
+	}
+	return result, nil
+}
+
+// ExecuteDraftAuxiliary 使用一次性无历史 Core 执行新草稿的正式辅助工具调用。
+func (m *Manager) ExecuteDraftAuxiliary(ctx context.Context, name string, args json.RawMessage, purpose string) (*coreexec.ToolResult, error) {
+	ctx = requestctx.WithAuxiliary(ctx)
+	bridge := &local.RemoteBridge{
+		Hub: m.config.Authority.Hub, Authority: m.config.Authority, Runs: m.config.Authority.Registry,
+		Tasks: m.config.Tasks, PendingCall: m.config.Authority.PendingCall,
+	}
+	exec := local.New(bridge)
+	exec.SetSkills(m.config.Skills)
+	core, err := agentcore.New(m.config.Provider, exec)
+	if err != nil {
+		return nil, fmt.Errorf("create draft auxiliary Core: %w", err)
+	}
+	coordinator, err := mindlifecycle.NewCoordinator(mindlifecycle.Config{
+		Bus: m.config.Bus, Auditor: mindlifecycle.NewStoreAuditor(m.config.Store),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("create draft auxiliary lifecycle: %w", err)
+	}
+	if err := core.SetLifecycleRegistry(coordinator.Registry); err != nil {
+		return nil, fmt.Errorf("install draft auxiliary lifecycle: %w", err)
+	}
+	core.SetTransientGroup(m.config.GroupID)
+	core.SetReviewer(m.config.Reviewer)
+	core.SetSkills(m.config.Skills)
+	core.SetApprover(m.config.Approvals)
+	bridge.ActiveHand = core.ActiveHand
+	bridge.SessionID = core.SessionID
+	bridge.Mode = core.SecurityMode
+	bridge.SetActiveHand = core.SetActiveHand
+	bridge.PrepareRemote = core.PrepareRemoteTool
+	result := core.ExecuteAuxiliaryTool(ctx, name, args, purpose)
+	if closeErr := core.CloseLifecycle(context.Background()); closeErr != nil {
+		return nil, fmt.Errorf("close draft auxiliary lifecycle: %w", closeErr)
+	}
+	return result, nil
+}
+
 // Close 排空并停止所有已缓存 conversation 的生命周期 Observer。
 func (m *Manager) Close(ctx context.Context) error {
 	m.mu.Lock()
@@ -196,12 +278,17 @@ func (m *Manager) Close(ctx context.Context) error {
 
 // Create 创建持久化 conversation 并返回其 Actor。
 func (m *Manager) Create(name string) (*Actor, error) {
+	return m.CreateWithActiveHand(name, "")
+}
+
+// CreateWithActiveHand 原子创建带可选 active Hand 的 conversation。
+func (m *Manager) CreateWithActiveHand(name, activeHand string) (*Actor, error) {
 	conversationID, err := uuid.NewV7()
 	if err != nil {
 		return nil, fmt.Errorf("generate conversation ID: %w", err)
 	}
 	id := conversationID.String()
-	if err := m.config.Store.CreateSessionNamed(m.config.GroupID, id, name); err != nil {
+	if err := m.config.Store.CreateSessionWithActiveHand(m.config.GroupID, id, name, activeHand); err != nil {
 		return nil, err
 	}
 	actor, err := m.Get(id)

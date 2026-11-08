@@ -214,7 +214,10 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				if stdout == stderr {
 					stdout = ""
 				}
-				transport.ToolCompleted(ChatToolResult{Tool: call.Name, Success: result.Success, Stdout: stdout, Stderr: stderr})
+				transport.ToolCompleted(ChatToolResult{
+					Tool: call.Name, Success: result.Success, Stdout: stdout, Stderr: stderr,
+					Blocks: append([]executor.ResultBlock(nil), result.Blocks...),
+				})
 			}
 			output := result.Output
 			if !result.Success {
@@ -413,7 +416,7 @@ type coreModelContextTransformer struct{ core *Core }
 
 func (coreModelContextTransformer) ID() string { return "builtin.agentcore-model-context" }
 
-func (t coreModelContextTransformer) Transform(_ context.Context, action corelifecycle.MutableAction) (corelifecycle.MutableAction, error) {
+func (t coreModelContextTransformer) Transform(ctx context.Context, action corelifecycle.MutableAction) (corelifecycle.MutableAction, error) {
 	if t.core == nil || action.Kind != "model_request" {
 		return corelifecycle.MutableAction{}, fmt.Errorf("invalid model context action")
 	}
@@ -425,6 +428,9 @@ func (t coreModelContextTransformer) Transform(_ context.Context, action corelif
 		if index := skills.IndexForGroup(groupID); index != "" {
 			system += "\n\n" + index
 		}
+	}
+	if explicit := explicitReferencePrompt(ctx); explicit != "" {
+		system += "\n\n" + explicit
 	}
 	action.Fields["system"] = system
 	return action, nil

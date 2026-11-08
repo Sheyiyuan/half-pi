@@ -190,6 +190,9 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	if approver == nil {
 		return denyAuthorization(reason, "approval_unavailable")
 	}
+	if requestctx.Source(ctx) == "face_completion" {
+		return denyAuthorization("completion cannot request user approval", "completion_approval_required")
+	}
 
 	approvalRequest := approval.Request{
 		Meta:           frozen.Meta,

@@ -27,14 +27,19 @@ func (s *Store) CreateSession(groupID, id string) error {
 
 // CreateSessionNamed 创建一个带可选名称的 conversation。
 func (s *Store) CreateSessionNamed(groupID, id, name string) error {
+	return s.CreateSessionWithActiveHand(groupID, id, name, "")
+}
+
+// CreateSessionWithActiveHand 原子创建 conversation 及其可选 active Hand。
+func (s *Store) CreateSessionWithActiveHand(groupID, id, name, activeHand string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin create session: %w", err)
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(
-		`INSERT INTO sessions (id, group_id, name, created_at, updated_at)
-		 VALUES (?, ?, ?, datetime('now'), datetime('now'))`, id, groupID, name,
+		`INSERT INTO sessions (id, group_id, name, active_hand, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`, id, groupID, name, activeHand,
 	); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}

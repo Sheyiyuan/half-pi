@@ -48,6 +48,10 @@ var (
 	ErrTaskNotOwned = fmt.Errorf("task is not owned by current session")
 	// ErrHandOffline 表示任务所属 Hand 当前离线。
 	ErrHandOffline = fmt.Errorf("task Hand is offline")
+	// ErrTaskResultUnavailable 表示任务尚未终结或 Hand 未保留结构化结果。
+	ErrTaskResultUnavailable = fmt.Errorf("task result is unavailable")
+	// ErrTaskResultHidden 表示任务在 summary detail mode 下接纳，不能返回结构化结果。
+	ErrTaskResultHidden = fmt.Errorf("task result is hidden by its admission detail mode")
 )
 
 // TaskService 是进程级后台任务服务。
@@ -280,6 +284,38 @@ func (s *TaskService) ReadLog(ctx context.Context, sessionID, taskID string, off
 	resp, err := protocol.DecodePayload[protocol.TaskLogResp](&env)
 	if err != nil || protocol.ValidateTaskLogResp(resp) != nil || resp.ID != reqID || resp.TaskID != taskID || resp.Offset != offset {
 		return protocol.TaskLogResp{}, fmt.Errorf("invalid task log response")
+	}
+	return resp, nil
+}
+
+// Result 从 Hand 按需读取后台任务权威结构化结果，不在 Mind 持久化正文。
+func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (protocol.TaskResultResp, error) {
+	task, err := s.authorized(taskID, sessionID)
+	if err != nil {
+		return protocol.TaskResultResp{}, err
+	}
+	if task.DetailMode != protocol.FaceDetailModeTransparent {
+		return protocol.TaskResultResp{}, ErrTaskResultHidden
+	}
+	if !protocol.IsTerminalTaskStatus(task.Status) {
+		return protocol.TaskResultResp{}, ErrTaskResultUnavailable
+	}
+	peer, err := s.currentPeer(task.HandID)
+	if err != nil {
+		return protocol.TaskResultResp{}, err
+	}
+	reqID := protocol.MustNewMsgID()
+	req := protocol.TaskResultReq{ID: reqID, TaskID: taskID}
+	env, err := s.call(ctx, peer, reqID, protocol.TypeTaskResultReq, req)
+	if err != nil {
+		return protocol.TaskResultResp{}, err
+	}
+	if env.Type == protocol.TypeError {
+		return protocol.TaskResultResp{}, fmt.Errorf("%w: %v", ErrTaskResultUnavailable, decodeRemoteError(env))
+	}
+	resp, err := protocol.DecodePayload[protocol.TaskResultResp](&env)
+	if err != nil || protocol.ValidateTaskResultResp(resp) != nil || resp.ID != reqID || resp.TaskID != taskID {
+		return protocol.TaskResultResp{}, fmt.Errorf("invalid task result response")
 	}
 	return resp, nil
 }

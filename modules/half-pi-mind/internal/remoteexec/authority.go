@@ -265,6 +265,17 @@ func (a *Authority) HandleHandMessage(peer *hub.Peer, msg protocol.Envelope) {
 			a.deliverPending(peer, responseID, msg)
 		}
 		a.publishError(err)
+	case protocol.TypeTaskResultResp:
+		resp, err := protocol.DecodePayload[protocol.TaskResultResp](&msg)
+		responseID := msg.MsgID
+		if err == nil {
+			responseID = resp.ID
+			err = protocol.ValidateTaskResultResp(resp)
+		}
+		if responseID != "" {
+			a.deliverPending(peer, responseID, msg)
+		}
+		a.publishError(err)
 	case protocol.TypeTaskCancelResult:
 		resp, err := protocol.DecodePayload[protocol.TaskCancelResult](&msg)
 		responseID := msg.MsgID

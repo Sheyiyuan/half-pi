@@ -40,6 +40,15 @@ type SkillSummary struct {
 	Always      bool     `json:"always,omitempty"`
 }
 
+// Reference 是一个 revision 下可安全绑定到 Chat 的 Skill 摘要与正文快照。
+type Reference struct {
+	Name        string
+	Description string
+	Content     string
+	Revision    uint64
+	Digest      string
+}
+
 // Store 管理已加载的技能。
 type Store struct {
 	skills   map[string]*Skill
@@ -267,6 +276,37 @@ func (s *Store) SummariesForGroup(groupID string) []SkillSummary {
 		})
 	}
 	return summaries
+}
+
+// ReferencesForGroup 返回指定 group 可见的 Skill 引用快照，按名称排序。
+func (s *Store) ReferencesForGroup(groupID string) []Reference {
+	snapshot := s.Snapshot()
+	result := make([]Reference, 0, len(snapshot.Skills))
+	for index := range snapshot.Skills {
+		skill := &snapshot.Skills[index]
+		if !skillVisibleToGroup(skill, groupID) {
+			continue
+		}
+		result = append(result, Reference{
+			Name: skill.Name, Description: skill.Description, Content: skill.Content,
+			Revision: snapshot.Revision, Digest: digestSkillReference(*skill),
+		})
+	}
+	sort.Slice(result, func(i, j int) bool { return result[i].Name < result[j].Name })
+	return result
+}
+
+func digestSkillReference(skill Skill) string {
+	encoded, _ := json.Marshal(struct {
+		Name, Description, Version, Author, Content string
+		Tags, Groups                                []string
+		Always                                      bool
+	}{
+		Name: skill.Name, Description: skill.Description, Version: skill.Version,
+		Author: skill.Author, Content: skill.Content, Tags: skill.Tags, Groups: skill.Groups, Always: skill.Always,
+	})
+	digest := sha256.Sum256(append([]byte("half-pi:skill-reference:v1\x00"), encoded...))
+	return fmt.Sprintf("sha256:%x", digest[:])
 }
 
 // visibleToGroup 过滤当前 group 可见技能，按 always 优先、name 次之稳定排序。

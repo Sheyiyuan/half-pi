@@ -21,6 +21,19 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	if !g.requireScope(state, identity, meta, protocol.FaceScopeChat) || !g.requireConversation(state, meta) {
 		return
 	}
+	if len(request.SkillReferences) > 0 {
+		if !g.requireFeature(state, meta, protocol.FaceFeatureSkillReferences) ||
+			!g.requireScope(state, identity, meta, protocol.FaceScopeSkillsUse) {
+			return
+		}
+	}
+	if len(request.PathReferences) > 0 {
+		if !g.requireFeature(state, meta, protocol.FaceFeaturePathCompletion) ||
+			!g.requireScope(state, identity, meta, protocol.FaceScopePathsComplete) ||
+			!g.requireScope(state, identity, meta, protocol.FaceScopeHandsRead) {
+			return
+		}
+	}
 	actor, err := g.conversations.Get(request.ConversationID)
 	if err != nil {
 		g.sendError(state, meta, protocol.FaceErrorInternal, "conversation runtime is unavailable", true)
@@ -31,14 +44,32 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 		g.sendError(state, meta, protocol.FaceErrorInternal, "Chat request registration failed", true)
 		return
 	}
+	if replay, ok := g.chats.replayChat(identity, request.RequestID, digest); ok {
+		g.sendRequestAdmission(state, meta, replay)
+		return
+	}
+	activated, err := g.conversations.ResolveSkillReferences(request.SkillReferences)
+	if err != nil {
+		if replay, ok := g.chats.replayChat(identity, request.RequestID, digest); ok {
+			g.sendRequestAdmission(state, meta, replay)
+			return
+		}
+		g.sendError(state, meta, protocol.FaceErrorInvalidRequest, err.Error(), false)
+		return
+	}
+	paths := make([]agentcore.BoundPath, 0, len(request.PathReferences))
+	for _, reference := range request.PathReferences {
+		paths = append(paths, agentcore.BoundPath{Token: reference.Token, HandID: reference.HandID, Path: reference.Path})
+	}
 	admission := g.chats.beginChat(identity, request, digest, state, actor,
 		g.connectionHasFeature(state, protocol.FaceFeatureContextCompaction))
-	if admission.record != nil {
-		admission.record.detailMode = g.connectionDetailMode(state)
-	}
 	if g.sendRequestAdmission(state, meta, admission) {
 		return
 	}
+	admission.record.detailMode = g.connectionDetailMode(state)
+	admission.record.resultBlocks = g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks)
+	admission.record.skills = append([]agentcore.ActivatedSkill(nil), activated...)
+	admission.record.paths = append([]agentcore.BoundPath(nil), paths...)
 	if !g.sendPayload(state, protocol.TypeFaceAccepted, admission.record.accepted) {
 		g.chats.abortChat(admission.record)
 		return
@@ -55,6 +86,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	ctx = requestctx.WithPrincipalID(ctx, record.key.identityID)
 	ctx = requestctx.WithSource(ctx, "face")
 	ctx = requestctx.WithToolDetailMode(ctx, string(record.detailMode))
+	ctx = agentcore.WithExplicitReferences(ctx, record.skills, record.paths)
 	transport := agentcore.ChatTransport{
 		TextDelta:         stream.Write,
 		ResponseCompleted: stream.Complete,
@@ -98,7 +130,11 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 		},
 		ToolCompleted: func(result agentcore.ChatToolResult) {
 			outputView := (*protocol.ToolOutputView)(nil)
-			view := coreexec.ProjectDisplayOutput(result.Stdout, result.Stderr)
+			blocks := result.Blocks
+			if !record.resultBlocks {
+				blocks = nil
+			}
+			view := coreexec.ProjectDisplayOutputWithBlocks(result.Stdout, result.Stderr, blocks)
 			projectionVersion := ""
 			warnings := view.Warnings
 			if record.detailMode == protocol.FaceDetailModeTransparent {
@@ -266,11 +302,18 @@ func protocolToolArgsView(view coreexec.DisplayArgs) *protocol.ToolArgsView {
 }
 
 func protocolToolOutputView(view coreexec.DisplayOutput) *protocol.ToolOutputView {
-	return &protocol.ToolOutputView{
+	result := &protocol.ToolOutputView{
 		Stdout: view.Stdout, Stderr: view.Stderr, StdoutBytes: view.StdoutBytes, StderrBytes: view.StderrBytes,
 		OutputBytes: view.OutputBytes, Digest: view.Digest, Truncated: view.Truncated,
 		Warnings: append([]string(nil), view.Warnings...),
 	}
+	for _, block := range view.Blocks {
+		result.Blocks = append(result.Blocks, protocol.ToolResultBlock{
+			Kind: protocol.ToolResultBlockKind(block.Kind), Title: block.Title, Content: block.Content,
+			Bytes: block.Bytes, Truncated: block.Truncated, Warnings: append([]string(nil), block.Warnings...),
+		})
+	}
+	return result
 }
 
 func (g *Gateway) publishToolProgress(record *requestRecord, progress agentcore.ChatToolProgress) {

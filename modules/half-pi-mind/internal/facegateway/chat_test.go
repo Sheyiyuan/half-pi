@@ -121,6 +121,47 @@ func TestChatLifecycleIsIdempotentAndRejectsConflicts(t *testing.T) {
 	}
 }
 
+func TestChatReplayUsesFirstSkillAdmissionSnapshot(t *testing.T) {
+	fixture := newGatewayFixture(t, 16)
+	createConversation(t, fixture, "conv-skill-replay")
+	identity := chatIdentity()
+	identity.Scopes = append(identity.Scopes, protocol.FaceScopeSkillsUse)
+	state := newGatewayTestConnection(16, identity)
+	state.features = map[protocol.FaceFeature]struct{}{protocol.FaceFeatureSkillReferences: {}}
+	request := protocol.FaceChat{
+		RequestID: "chat-skill", ConversationID: "conv-skill-replay", Content: "$missing",
+		SkillReferences: []protocol.FaceSkillReference{{
+			Name: "missing", Revision: 1, Digest: "sha256:" + strings.Repeat("0", 64),
+		}},
+	}
+	digest, err := faceCommandDigest(protocol.FaceOperationChat, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := fixture.conversations.Get(request.ConversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admission := fixture.gateway.chats.beginChat(identity, request, digest, state, actor, false)
+	if admission.record == nil {
+		t.Fatalf("seed admission = %+v", admission)
+	}
+	t.Cleanup(func() { fixture.gateway.chats.abortChat(admission.record) })
+
+	fixture.gateway.handleChat(state, identity, commandEnvelope(t, protocol.TypeFaceChat, request))
+	accepted := nextPayload[protocol.FaceAccepted](t, state, protocol.TypeFaceAccepted)
+	if accepted.RequestID != request.RequestID || accepted.Operation != protocol.FaceOperationChat {
+		t.Fatalf("replayed admission = %+v", accepted)
+	}
+
+	request.RequestID = "chat-new-invalid"
+	fixture.gateway.handleChat(state, identity, commandEnvelope(t, protocol.TypeFaceChat, request))
+	faceErr := nextPayload[protocol.FaceError](t, state, protocol.TypeFaceError)
+	if faceErr.Code != protocol.FaceErrorInvalidRequest {
+		t.Fatalf("new invalid Skill admission = %+v", faceErr)
+	}
+}
+
 func TestChatBusyPendingSnapshotAndCrossConversationConcurrency(t *testing.T) {
 	provider := &controlledChatLLM{started: make(chan string, 1), release: make(chan struct{})}
 	fixture := newGatewayFixtureWithProvider(t, 32, provider)

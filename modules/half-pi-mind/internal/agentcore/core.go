@@ -389,7 +389,7 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 		Meta: meta, Tool: name, Args: args, ForceUserApproval: forceApproval, Purpose: purpose,
 	})
 	toolResult := &executor.ToolResult{
-		Data: result.Data, CompactReason: result.CompactProjection.ReasonCategory,
+		Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...), CompactReason: result.CompactProjection.ReasonCategory,
 		CompactFacts:      append([]executor.CompactFact(nil), result.CompactProjection.CandidateFacts...),
 		CompactProjection: result.CompactProjection,
 	}
