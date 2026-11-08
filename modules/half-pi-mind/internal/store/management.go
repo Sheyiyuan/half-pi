@@ -31,6 +31,51 @@ type RemovedCredential struct {
 	Label string
 }
 
+// UpdateFaceTokenAudited 更新 Face 权限并在同一事务写入成功审计。
+func (s *Store) UpdateFaceTokenAudited(selector, value string, scopes []protocol.FaceScope, audit ManagementAudit) (*FaceCredential, error) {
+	_, encoded, err := encodeFaceScopes(scopes)
+	if err != nil {
+		return nil, err
+	}
+	if selector != "id" && selector != "label" {
+		return nil, fmt.Errorf("invalid credential selector")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	target, err := selectCredentialForUpdate(tx, "face_tokens", selector, value)
+	if err != nil {
+		return nil, err
+	}
+	result, err := tx.Exec(`UPDATE face_tokens SET scopes = ? WHERE id = ?`, encoded, target.ID)
+	if err != nil {
+		return nil, fmt.Errorf("update face scopes: %w", err)
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		return nil, fmt.Errorf("read updated face credential count: %w", err)
+	}
+	if count != 1 {
+		return nil, fmt.Errorf("credential not found")
+	}
+	updated, err := faceTokenByLabelTx(tx, target.Label)
+	if err != nil {
+		return nil, fmt.Errorf("read updated face credential: %w", err)
+	}
+	audit.TargetID = strconv.FormatInt(updated.ID, 10)
+	audit.TargetLabel = updated.Label
+	audit.Status = "succeeded"
+	if err := insertManagementAudit(tx, audit); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit face credential update: %w", err)
+	}
+	return updated, nil
+}
+
 // AddManagementAudit 写入一条无秘密管理审计。
 func (s *Store) AddManagementAudit(record ManagementAudit) error {
 	if err := validateManagementAudit(record); err != nil {

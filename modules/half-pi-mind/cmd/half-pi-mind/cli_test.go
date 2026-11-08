@@ -81,6 +81,40 @@ func TestCLIOfflineHandAddListAndRemove(t *testing.T) {
 	}
 }
 
+func TestCLIOfflineFaceUpdatePreservesSecrets(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	var output, logs bytes.Buffer
+	if err := run([]string{"face", "add", "desktop", "--profile", "observer", "--format", "json"}, &output, &logs); err != nil {
+		t.Fatal(err)
+	}
+	var added struct {
+		Result struct {
+			Token          string `json:"token"`
+			ApplicationKey string `json:"application_key"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &added); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	if err := run([]string{"face", "update", "--label", "desktop", "--profile", "operator", "--format", "json"}, &output, &logs); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(output.String(), added.Result.Token) || strings.Contains(output.String(), added.Result.ApplicationKey) {
+		t.Fatalf("update leaked secrets: %s", output.String())
+	}
+	var updated struct {
+		OK     bool                        `json:"ok"`
+		Result management.UpdateFaceResult `json:"result"`
+	}
+	if err := json.Unmarshal(output.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if !updated.OK || updated.Result.Label != "desktop" || len(updated.Result.Scopes) == 0 {
+		t.Fatalf("update result = %+v", updated)
+	}
+}
+
 func TestCLIRemoveRequiresYes(t *testing.T) {
 	var output, logs bytes.Buffer
 	err := runCredentialRemove(

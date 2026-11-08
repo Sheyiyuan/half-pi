@@ -94,6 +94,12 @@ type RemoveResult struct {
 	Disconnected bool   `json:"disconnected"`
 }
 
+// UpdateFaceResult 是 Face 权限更新结果，不包含凭据秘密。
+type UpdateFaceResult struct {
+	CredentialDTO
+	Disconnected bool `json:"disconnected"`
+}
+
 // StatusResult 是 Mind runtime 状态。
 type StatusResult struct {
 	State      string    `json:"state"`
@@ -134,6 +140,8 @@ func ExpandProfile(profile string) ([]protocol.FaceScope, error) {
 			protocol.FaceScopeHandsRead,
 			protocol.FaceScopeTasksRead,
 			protocol.FaceScopeTasksCancel,
+			protocol.FaceScopePathsComplete,
+			protocol.FaceScopeSkillsUse,
 		})
 	default:
 		return nil, errorf("invalid_argument", "unknown profile %q", profile)
@@ -187,6 +195,30 @@ func (s *Service) RemoveHand(meta RequestMeta, selector, value string) (RemoveRe
 // AddFace 创建 Face 凭据。
 func (s *Service) AddFace(meta RequestMeta, label string, scopes []protocol.FaceScope) (SecretCredentialDTO, error) {
 	return s.addFace(meta, label, scopes)
+}
+
+// UpdateFace 更新 Face 权限且不轮换凭据秘密。
+func (s *Service) UpdateFace(meta RequestMeta, selector, value string, scopes []protocol.FaceScope) (UpdateFaceResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	selector = strings.TrimPrefix(selector, "--")
+	audit := s.audit(meta, "face.update", "face", "", value)
+	credential, err := s.store.UpdateFaceTokenAudited(selector, value, scopes, audit)
+	if err != nil {
+		if auditErr := s.auditFailure(audit, codeForMutationError(err), err); auditErr != nil {
+			return UpdateFaceResult{}, wrap("internal", "write failure audit", auditErr)
+		}
+		return UpdateFaceResult{}, wrap(codeForMutationError(err), err.Error(), err)
+	}
+	disconnected := false
+	if s.hub != nil {
+		disconnected = s.hub.PeerByType(hub.PeerFace, credential.Label) != nil
+		s.hub.RemoveByType(hub.PeerFace, credential.Label)
+	}
+	return UpdateFaceResult{
+		CredentialDTO: credentialDTO(credential.Credential, scopeStrings(credential.Scopes)),
+		Disconnected:  disconnected,
+	}, nil
 }
 
 // ListFaces 返回 Face 凭据摘要。

@@ -147,11 +147,74 @@ func runCredentialCLI(kind string, args []string, output, prompt io.Writer) erro
 		return runCredentialAdd(kind, args[1:], output)
 	case "list":
 		return runCredentialList(kind, args[1:], output)
+	case "update":
+		if kind != "face" {
+			return usage("hand does not support update")
+		}
+		return runFaceUpdate(args[1:], output)
 	case "remove":
 		return runCredentialRemove(kind, args[1:], output, os.Stdin, prompt, isInteractiveTerminal(os.Stdin))
 	default:
 		return usage("unknown %s command %q", kind, args[0])
 	}
+}
+
+func runFaceUpdate(args []string, output io.Writer) error {
+	fs := flag.NewFlagSet("face update", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	format := fs.String("format", "text", "text|json")
+	id := fs.Int64("id", 0, "credential id")
+	label := fs.String("label", "", "credential label")
+	scopesText := fs.String("scopes", "", "comma-separated Face scopes")
+	profile := fs.String("profile", "", "observer|operator")
+	if err := fs.Parse(args); err != nil {
+		return usage("%v", err)
+	}
+	if fs.NArg() != 0 {
+		return usage("face update does not accept positional arguments")
+	}
+	if *format != "text" && *format != "json" {
+		return usage("unsupported format %q", *format)
+	}
+	selector, value, err := removeSelector(*id, *label)
+	if err != nil {
+		return cliFromManagement(err)
+	}
+	if (*scopesText == "") == (*profile == "") {
+		return usage("face update requires exactly one of --scopes or --profile")
+	}
+	var rawScopes []string
+	if *scopesText != "" {
+		parsed, err := management.ParseScopes(*scopesText)
+		if err != nil {
+			return cliFromManagement(err)
+		}
+		rawScopes = scopeStrings(parsed)
+	}
+	params := map[string]any{"id": *id, "label": *label, "scopes": rawScopes, "profile": *profile}
+	result, err := callManaged("face.update", params, func(svc *management.Service, meta management.RequestMeta) (any, error) {
+		scopes, err := faceScopesForCLI(*profile, *scopesText)
+		if err != nil {
+			return nil, err
+		}
+		return svc.UpdateFace(meta, selector, value, scopes)
+	})
+	if err != nil {
+		return err
+	}
+	var updated management.UpdateFaceResult
+	if err := decodeResult(result, &updated); err != nil {
+		return cliWrap("internal", 1, "decode result", err)
+	}
+	if *format == "json" {
+		return writeJSONOK(output, updated)
+	}
+	fmt.Fprintf(output, "face credential %q scopes updated", updated.Label)
+	if updated.Disconnected {
+		fmt.Fprint(output, " and disconnected")
+	}
+	fmt.Fprintln(output)
+	return nil
 }
 
 func runCredentialAdd(kind string, args []string, output io.Writer) error {

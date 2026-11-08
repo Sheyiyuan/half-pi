@@ -20,6 +20,13 @@ type removeParams struct {
 	Label string `json:"label,omitempty"`
 }
 
+type updateFaceParams struct {
+	ID      int64    `json:"id,omitempty"`
+	Label   string   `json:"label,omitempty"`
+	Scopes  []string `json:"scopes,omitempty"`
+	Profile string   `json:"profile,omitempty"`
+}
+
 type emptyParams struct{}
 
 func (s *Server) dispatch(req Request) (any, error) {
@@ -71,6 +78,20 @@ func (s *Server) dispatch(req Request) (any, error) {
 			return nil, err
 		}
 		return s.service.ListFaces()
+	case "face.update":
+		params, err := decodeParams[updateFaceParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		selector, value, err := selector(params.ID, params.Label)
+		if err != nil {
+			return nil, err
+		}
+		scopes, err := resolveScopes(params.Profile, params.Scopes)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.UpdateFace(meta, selector, value, scopes)
 	case "face.remove":
 		params, err := decodeParams[removeParams](req.Params)
 		if err != nil {

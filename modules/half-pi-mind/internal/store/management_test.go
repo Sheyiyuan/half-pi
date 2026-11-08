@@ -102,4 +102,27 @@ func TestManagementAuditFaceScopesAndMigrationAreStable(t *testing.T) {
 	if err := db.migrate(); err != nil {
 		t.Fatal(err)
 	}
+	originalToken, originalKey := credential.Token, credential.ApplicationKey
+	updated, err := db.UpdateFaceTokenAudited("label", "desktop", []protocol.FaceScope{
+		protocol.FaceScopeChat, protocol.FaceScopePathsComplete,
+	}, ManagementAudit{
+		RequestID: "req-face-update", Source: "offline_cli", Actor: "uid:test", Operation: "face.update",
+		TargetType: "face", CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Token != originalToken || updated.ApplicationKey != originalKey {
+		t.Fatal("updating Face scopes rotated credential secrets")
+	}
+	if len(updated.Scopes) != 2 || updated.Scopes[1] != protocol.FaceScopePathsComplete {
+		t.Fatalf("updated scopes = %v", updated.Scopes)
+	}
+	var operation, status string
+	if err := db.db.QueryRow(`SELECT operation, status FROM management_audits WHERE request_id = ?`, "req-face-update").Scan(&operation, &status); err != nil {
+		t.Fatal(err)
+	}
+	if operation != "face.update" || status != "succeeded" {
+		t.Fatalf("update audit = %q/%q", operation, status)
+	}
 }

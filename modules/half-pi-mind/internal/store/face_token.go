@@ -21,6 +21,8 @@ var validFaceScopes = map[protocol.FaceScope]struct{}{
 	protocol.FaceScopeHandsRead:     {},
 	protocol.FaceScopeTasksRead:     {},
 	protocol.FaceScopeTasksCancel:   {},
+	protocol.FaceScopePathsComplete: {},
+	protocol.FaceScopeSkillsUse:     {},
 }
 
 // FaceCredential 是带有规范权限集合的 Face 凭据。

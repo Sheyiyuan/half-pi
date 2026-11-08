@@ -76,6 +76,23 @@ func TestServiceCredentialCRUDHidesSecretsOnList(t *testing.T) {
 	if len(faces) != 1 || faces[0].Label != "desktop" || len(faces[0].Scopes) != 2 {
 		t.Fatalf("ListFaces = %+v", faces)
 	}
+	updated, err := service.UpdateFace(
+		RequestMeta{RequestID: "req-update", Source: SourceOfflineCLI, Actor: "test"},
+		"label", "desktop", []protocol.FaceScope{protocol.FaceScopePathsComplete, protocol.FaceScopeSkillsUse},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.Label != "desktop" || updated.Disconnected || len(updated.Scopes) != 2 {
+		t.Fatalf("UpdateFace = %+v", updated)
+	}
+	stored, err := service.store.AuthenticateFaceToken("desktop", created.Token)
+	if err != nil {
+		t.Fatalf("old token no longer authenticates: %v", err)
+	}
+	if stored.ApplicationKey != created.ApplicationKey || len(stored.Scopes) != 2 {
+		t.Fatalf("updated stored credential = %+v", stored)
+	}
 	removed, err := service.RemoveFace(RequestMeta{RequestID: "req-2", Source: SourceOfflineCLI, Actor: "test"}, "label", "desktop")
 	if err != nil {
 		t.Fatal(err)
