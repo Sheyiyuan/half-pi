@@ -55,7 +55,7 @@ half-pi/
 ```
 
 **依赖规则：** cross-module import 只能导入路径匹配 `github.com/Sheyiyuan/half-pi/modules/<module>` 的包。
-- `half-pi-core` 零外部依赖，提供纯类型和工具基础设施
+- `half-pi-core` 原则上零外部依赖，提供纯类型和工具基础设施；目前唯一例外是生成 unified diff 的纯 Go 库 `github.com/hexops/gotextdiff`（见 `docs/face-tui-redesign.md` §9），升级该依赖必须单独审查，不得借此放宽一般依赖规则
 - `half-pi-mind` 依赖 gateway-core + half-pi-core
 - `half-pi-hand` 依赖 gateway-core + half-pi-core
 - 所有本地模块通过 `replace` 指令指向本地路径
