@@ -7,7 +7,7 @@ import (
 
 const (
 	// FaceProtocolRevision 是注册后 Face 应用协议的当前修订号。
-	FaceProtocolRevision = 3
+	FaceProtocolRevision = 4
 	// FaceToolDisplayProjectionVersion 是工具参数与结果展示投影的当前版本。
 	FaceToolDisplayProjectionVersion = "tool-display.v1"
 	// DefaultFaceMessageListLimit 是会话消息分页的默认大小。
@@ -38,6 +38,16 @@ const (
 	DefaultFaceTaskHistoryLimit = 50
 	// MaxFaceTaskHistoryLimit 是快照可包含的终态任务硬上限。
 	MaxFaceTaskHistoryLimit = 500
+	// MaxFacePathReferences 限制单次 Chat 的唯一 Hand 路径引用数量。
+	MaxFacePathReferences = 32
+	// MaxFaceSkillReferences 限制单次 Chat 显式激活的唯一 Skill 数量。
+	MaxFaceSkillReferences = 4
+	// MaxFaceSkillBytes 限制单次 Chat 激活的 Skill 正文总量。
+	MaxFaceSkillBytes = 256 << 10
+	// MaxFacePathCandidates 限制一次路径补全返回的候选数。
+	MaxFacePathCandidates = 50
+	// MaxFaceResultBlocks 限制单个工具结果携带的语义块数量。
+	MaxFaceResultBlocks = 8
 )
 
 const (
@@ -58,10 +68,14 @@ const (
 	TypeFaceRunCancel            = "face.run.cancel"
 	TypeFaceHandList             = "face.hand.list"
 	TypeFaceHandGet              = "face.hand.get"
+	TypeFaceHandSelect           = "face.hand.select"
+	TypeFacePathComplete         = "face.path.complete"
+	TypeFaceSkillList            = "face.skill.list"
 	TypeFaceTaskList             = "face.task.list"
 	TypeFaceTaskGet              = "face.task.get"
 	TypeFaceTaskLog              = "face.task.log"
 	TypeFaceTaskCancel           = "face.task.cancel"
+	TypeFaceTaskResult           = "face.task.result"
 
 	TypeFaceAccepted = "face.accepted"
 	TypeFaceResult   = "face.result"
@@ -89,6 +103,8 @@ const (
 	FaceScopeHandsRead     FaceScope = "face:hands:read"
 	FaceScopeTasksRead     FaceScope = "face:tasks:read"
 	FaceScopeTasksCancel   FaceScope = "face:tasks:cancel"
+	FaceScopePathsComplete FaceScope = "face:paths:complete"
+	FaceScopeSkillsUse     FaceScope = "face:skills:use"
 )
 
 // FaceFeature 是 Mind 声明支持的可选 Face 应用能力。
@@ -101,6 +117,11 @@ const (
 	FaceFeatureMessagePaging     FaceFeature = "message_pagination.v1"
 	FaceFeatureContextCompaction FaceFeature = "context_compaction.v1"
 	FaceFeatureToolVisibility    FaceFeature = "tool_visibility.v1"
+	FaceFeatureHandSelection     FaceFeature = "hand_selection.v1"
+	FaceFeaturePathCompletion    FaceFeature = "path_completion.v1"
+	FaceFeatureSkillReferences   FaceFeature = "skill_refs.v1"
+	FaceFeatureToolResultBlocks  FaceFeature = "tool_result_blocks.v1"
+	FaceFeatureTaskResults       FaceFeature = "task_results.v1"
 )
 
 // FaceProfile 是凭据的用户角色。observer 永远不能请求透明工具详情。
@@ -262,10 +283,14 @@ const (
 	FaceOperationRunCancel            FaceOperation = "run.cancel"
 	FaceOperationHandList             FaceOperation = "hand.list"
 	FaceOperationHandGet              FaceOperation = "hand.get"
+	FaceOperationHandSelect           FaceOperation = "hand.select"
+	FaceOperationPathComplete         FaceOperation = "path.complete"
+	FaceOperationSkillList            FaceOperation = "skill.list"
 	FaceOperationTaskList             FaceOperation = "task.list"
 	FaceOperationTaskGet              FaceOperation = "task.get"
 	FaceOperationTaskLog              FaceOperation = "task.log"
 	FaceOperationTaskCancel           FaceOperation = "task.cancel"
+	FaceOperationTaskResult           FaceOperation = "task.result"
 	FaceOperationConversationCompact  FaceOperation = "conversation.compact"
 	FaceOperationCompactStatus        FaceOperation = "conversation.compact.status"
 )
@@ -305,9 +330,25 @@ type FaceCommandMeta struct {
 
 // FaceChat 请求在指定对话中发起一轮 Chat。
 type FaceChat struct {
-	RequestID      string `json:"request_id"`
-	ConversationID string `json:"conversation_id"`
-	Content        string `json:"content"`
+	RequestID       string               `json:"request_id"`
+	ConversationID  string               `json:"conversation_id"`
+	Content         string               `json:"content"`
+	PathReferences  []FacePathReference  `json:"path_references,omitempty"`
+	SkillReferences []FaceSkillReference `json:"skill_references,omitempty"`
+}
+
+// FacePathReference 把用户消息中的路径 token 绑定到一个 Hand 工作区相对路径。
+type FacePathReference struct {
+	Token  string `json:"token"`
+	HandID string `json:"hand_id"`
+	Path   string `json:"path"`
+}
+
+// FaceSkillReference 是 Face 请求在本轮 Chat 显式激活的 Skill 身份。
+type FaceSkillReference struct {
+	Name     string `json:"name"`
+	Revision uint64 `json:"revision"`
+	Digest   string `json:"digest"`
 }
 
 // FaceChatCancel 请求取消指定 Chat。
@@ -338,8 +379,9 @@ type FaceConversationList struct {
 
 // FaceConversationCreate 请求创建对话。
 type FaceConversationCreate struct {
-	RequestID string `json:"request_id"`
-	Name      string `json:"name,omitempty"`
+	RequestID    string `json:"request_id"`
+	Name         string `json:"name,omitempty"`
+	ActiveHandID string `json:"active_hand_id,omitempty"`
 }
 
 // FaceConversationSnapshot 请求指定对话的权威快照。
@@ -426,6 +468,32 @@ type FaceHandGet struct {
 	HandID    string `json:"hand_id"`
 }
 
+// FaceHandSelect 请求原子更新 conversation 的 active Hand。
+type FaceHandSelect struct {
+	RequestID      string `json:"request_id"`
+	ConversationID string `json:"conversation_id"`
+	HandID         string `json:"hand_id"`
+}
+
+// FacePathComplete 请求枚举 Hand WorkDir 内一层路径候选。
+type FacePathComplete struct {
+	RequestID      string `json:"request_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	DraftID        string `json:"draft_id,omitempty"`
+	HandID         string `json:"hand_id"`
+	Directory      string `json:"directory,omitempty"`
+	Prefix         string `json:"prefix,omitempty"`
+}
+
+// FaceSkillList 请求列出当前 conversation group 可激活的 Skill 摘要。
+// 新草稿没有 conversation，使用 draft_id 表明 Skill 可见性来自默认 SessionGroup。
+type FaceSkillList struct {
+	RequestID      string `json:"request_id"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	DraftID        string `json:"draft_id,omitempty"`
+	Prefix         string `json:"prefix,omitempty"`
+}
+
 // FaceTaskList 请求分页列出指定对话的后台任务。
 type FaceTaskList struct {
 	RequestID      string       `json:"request_id"`
@@ -458,6 +526,13 @@ type FaceTaskCancel struct {
 	ConversationID string `json:"conversation_id"`
 	TaskID         string `json:"task_id"`
 	Reason         string `json:"reason,omitempty"`
+}
+
+// FaceTaskResult 请求按需读取 Hand 保存的后台任务结构化结果。
+type FaceTaskResult struct {
+	RequestID      string `json:"request_id"`
+	ConversationID string `json:"conversation_id"`
+	TaskID         string `json:"task_id"`
 }
 
 // FaceAccepted 表示 command 已进入处理流程。
@@ -804,6 +879,41 @@ type HandGetResult struct {
 	Hand HandSummary `json:"hand"`
 }
 
+// HandSelectResult 是 hand.select 的权威结果。
+type HandSelectResult struct {
+	ConversationID string `json:"conversation_id"`
+	ActiveHand     string `json:"active_hand"`
+}
+
+// PathCandidate 是 active Hand WorkDir 内的一个补全候选。
+type PathCandidate struct {
+	Path  string `json:"path"`
+	Name  string `json:"name"`
+	IsDir bool   `json:"is_dir"`
+	Size  int64  `json:"size,omitempty"`
+}
+
+// PathCompleteResult 是 path.complete 的有界候选结果。
+type PathCompleteResult struct {
+	HandID     string          `json:"hand_id"`
+	Directory  string          `json:"directory"`
+	Candidates []PathCandidate `json:"candidates"`
+	Truncated  bool            `json:"truncated"`
+}
+
+// SkillSummary 是 Face 可见且不含正文的 Skill 补全项。
+type SkillSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Revision    uint64 `json:"revision"`
+	Digest      string `json:"digest"`
+}
+
+// SkillListResult 是 skill.list 的可激活 Skill 摘要。
+type SkillListResult struct {
+	Skills []SkillSummary `json:"skills"`
+}
+
 // RunGetResult 是 run.get 的结构化结果。
 type RunGetResult struct {
 	Run RemoteRunSummary `json:"run"`
@@ -831,6 +941,12 @@ type TaskLogResult struct {
 	Digest     string `json:"digest,omitempty"`
 	EOF        bool   `json:"eof"`
 	Truncated  bool   `json:"truncated"`
+}
+
+// TaskResultResult 是 task.result 的按需结构化结果。
+type TaskResultResult struct {
+	TaskID string            `json:"task_id"`
+	Blocks []ToolResultBlock `json:"blocks"`
 }
 
 // FaceTaskCancelResult 是 task.cancel 的结构化结果。
@@ -890,14 +1006,35 @@ type ToolArgsView struct {
 
 // ToolOutputView 是版本化的结构化工具终态输出投影。
 type ToolOutputView struct {
-	Stdout      string   `json:"stdout,omitempty"`
-	Stderr      string   `json:"stderr,omitempty"`
-	StdoutBytes int      `json:"stdout_bytes"`
-	StderrBytes int      `json:"stderr_bytes"`
-	OutputBytes int      `json:"output_bytes"`
-	Digest      string   `json:"digest"`
-	Truncated   bool     `json:"truncated"`
-	Warnings    []string `json:"warnings"`
+	Stdout      string            `json:"stdout,omitempty"`
+	Stderr      string            `json:"stderr,omitempty"`
+	StdoutBytes int               `json:"stdout_bytes"`
+	StderrBytes int               `json:"stderr_bytes"`
+	OutputBytes int               `json:"output_bytes"`
+	Digest      string            `json:"digest"`
+	Truncated   bool              `json:"truncated"`
+	Warnings    []string          `json:"warnings"`
+	Blocks      []ToolResultBlock `json:"blocks,omitempty"`
+}
+
+// ToolResultBlockKind 是协议中可渲染的工具语义结果类型。
+type ToolResultBlockKind string
+
+const (
+	// ToolResultBlockDiff 表示 unified diff 文本。
+	ToolResultBlockDiff ToolResultBlockKind = "diff"
+	// ToolResultBlockFileList 表示严格 JSON 编码的目录候选数组。
+	ToolResultBlockFileList ToolResultBlockKind = "file_list"
+)
+
+// ToolResultBlock 是经过 ToolRuntime Transformer 和展示投影的语义结果块。
+type ToolResultBlock struct {
+	Kind      ToolResultBlockKind `json:"kind"`
+	Title     string              `json:"title,omitempty"`
+	Content   string              `json:"content"`
+	Bytes     int                 `json:"bytes"`
+	Truncated bool                `json:"truncated,omitempty"`
+	Warnings  []string            `json:"warnings,omitempty"`
 }
 
 // FaceChatToolProgress 是允许丢失的工具 stdout/stderr 增量。

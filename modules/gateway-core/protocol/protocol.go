@@ -28,6 +28,8 @@ const (
 	TypeTaskStatusResp    = "task_status_resp"
 	TypeTaskLogReq        = "task_log_req"
 	TypeTaskLogResp       = "task_log_resp"
+	TypeTaskResultReq     = "task_result_req"
+	TypeTaskResultResp    = "task_result_resp"
 	TypeTaskCancel        = "task_cancel"
 	TypeTaskCancelResult  = "task_cancel_result"
 	TypePing              = "ping"

@@ -108,13 +108,14 @@ type RPCProgress struct {
 
 // RPCResult 是 Hand 执行工具后的最终返回。
 type RPCResult struct {
-	RunID      string     `json:"run_id"`
-	Success    bool       `json:"success"`
-	Output     string     `json:"output,omitempty"`
-	Error      string     `json:"error,omitempty"`
-	Truncated  bool       `json:"truncated,omitempty"`
-	TaskID     string     `json:"task_id,omitempty"`
-	TaskStatus TaskStatus `json:"task_status,omitempty"`
+	RunID      string            `json:"run_id"`
+	Success    bool              `json:"success"`
+	Output     string            `json:"output,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Truncated  bool              `json:"truncated,omitempty"`
+	TaskID     string            `json:"task_id,omitempty"`
+	TaskStatus TaskStatus        `json:"task_status,omitempty"`
+	Blocks     []ToolResultBlock `json:"blocks,omitempty"`
 }
 
 // RPCCancel 请求 Hand 取消指定 run。
@@ -306,6 +307,9 @@ func ValidateRPCResult(msg RPCResult) error {
 		if !validTaskStatus(msg.TaskStatus) {
 			return fmt.Errorf("unknown task status %q", msg.TaskStatus)
 		}
+	}
+	if err := validateToolResultBlocks(msg.Blocks); err != nil {
+		return fmt.Errorf("blocks: %w", err)
 	}
 	return nil
 }

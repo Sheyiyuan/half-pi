@@ -16,7 +16,8 @@ func TestIsFaceMessageType(t *testing.T) {
 		TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
-		TypeFaceTaskList, TypeFaceTaskGet, TypeFaceTaskLog, TypeFaceTaskCancel,
+		TypeFaceHandSelect, TypeFacePathComplete, TypeFaceSkillList,
+		TypeFaceTaskList, TypeFaceTaskGet, TypeFaceTaskLog, TypeFaceTaskCancel, TypeFaceTaskResult,
 	}
 	serverMessages := []string{
 		TypeFaceAccepted, TypeFaceResult, TypeFaceError, TypeFaceSnapshot, TypeFaceEvent,
@@ -44,8 +45,9 @@ func TestFaceProtocolEnumValues(t *testing.T) {
 		FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead,
 		FaceScopeRunsCancel, FaceScopeRunsOutput, FaceScopeApprove, FaceScopeHandsRead,
 		FaceScopeTasksRead, FaceScopeTasksCancel,
+		FaceScopePathsComplete, FaceScopeSkillsUse,
 	}
-	if got, want := strings.Join(faceScopeStrings(scopes), ","), "face:chat,face:sessions:read,face:sessions:write,face:runs:read,face:runs:cancel,face:runs:output,face:approve,face:hands:read,face:tasks:read,face:tasks:cancel"; got != want {
+	if got, want := strings.Join(faceScopeStrings(scopes), ","), "face:chat,face:sessions:read,face:sessions:write,face:runs:read,face:runs:cancel,face:runs:output,face:approve,face:hands:read,face:tasks:read,face:tasks:cancel,face:paths:complete,face:skills:use"; got != want {
 		t.Fatalf("scope values = %q, want %q", got, want)
 	}
 
@@ -114,6 +116,10 @@ func TestFacePayloadsRoundTripAndValidate(t *testing.T) {
 		{TypeFaceRunCancel, FaceRunCancel{RequestID: "req-10", ConversationID: "conv-1", RunID: "run-1", Reason: "user"}},
 		{TypeFaceHandList, FaceHandList{RequestID: "req-11"}},
 		{TypeFaceHandGet, FaceHandGet{RequestID: "req-12", HandID: "hand-1"}},
+		{TypeFaceHandSelect, FaceHandSelect{RequestID: "req-13", ConversationID: "conv-1", HandID: "hand-1"}},
+		{TypeFacePathComplete, FacePathComplete{RequestID: "req-14", ConversationID: "conv-1", HandID: "hand-1", Directory: "src", Prefix: "app"}},
+		{TypeFaceSkillList, FaceSkillList{RequestID: "req-15", ConversationID: "conv-1", Prefix: "go"}},
+		{TypeFaceTaskResult, FaceTaskResult{RequestID: "req-16", ConversationID: "conv-1", TaskID: "task-1"}},
 		{TypeFaceAccepted, FaceAccepted{RequestID: "req-1", ConversationID: "conv-1", Operation: FaceOperationChat, SnapshotVersion: 4}},
 		{TypeFaceResult, FaceResult{RequestID: "req-1", ConversationID: "conv-1", Status: FaceResultSucceeded, Content: "done", Data: json.RawMessage(`{"run_id":"run-1"}`)}},
 		{TypeFaceResult, FaceResult{RequestID: "req-list", Status: FaceResultSucceeded, Data: json.RawMessage(`{"conversations":[]}`)}},
@@ -490,6 +496,8 @@ func TestFaceDTOsDoNotDeclareSessionID(t *testing.T) {
 		reflect.TypeOf(FaceSubscribe{}), reflect.TypeOf(FaceApprovalResolve{}),
 		reflect.TypeOf(FaceRunGet{}), reflect.TypeOf(FaceRunCancel{}),
 		reflect.TypeOf(FaceHandList{}), reflect.TypeOf(FaceHandGet{}),
+		reflect.TypeOf(FaceHandSelect{}), reflect.TypeOf(FacePathComplete{}), reflect.TypeOf(FaceSkillList{}),
+		reflect.TypeOf(FaceTaskResult{}), reflect.TypeOf(FacePathReference{}), reflect.TypeOf(FaceSkillReference{}),
 		reflect.TypeOf(FaceAccepted{}), reflect.TypeOf(FaceResult{}), reflect.TypeOf(FaceError{}),
 		reflect.TypeOf(FaceSnapshot{}), reflect.TypeOf(FaceEvent{}),
 		reflect.TypeOf(FaceChatDelta{}), reflect.TypeOf(FaceChatStreamEnd{}), reflect.TypeOf(FaceRunProgress{}),
@@ -501,6 +509,8 @@ func TestFaceDTOsDoNotDeclareSessionID(t *testing.T) {
 		reflect.TypeOf(FaceCapabilitiesResult{}), reflect.TypeOf(ChatStreamGetResult{}),
 		reflect.TypeOf(ConversationMessagesResult{}),
 		reflect.TypeOf(HandListResult{}), reflect.TypeOf(HandGetResult{}), reflect.TypeOf(RunGetResult{}),
+		reflect.TypeOf(HandSelectResult{}), reflect.TypeOf(PathCompleteResult{}), reflect.TypeOf(SkillListResult{}),
+		reflect.TypeOf(TaskResultResult{}), reflect.TypeOf(ToolResultBlock{}),
 		reflect.TypeOf(ChatStartedEventData{}),
 		reflect.TypeOf(ChatToolCalledEventData{}), reflect.TypeOf(ChatToolCompletedEventData{}),
 		reflect.TypeOf(ChatCompletedEventData{}), reflect.TypeOf(ChatFailedEventData{}),

@@ -75,6 +75,19 @@ type TaskLogResp struct {
 	Truncated  bool   `json:"truncated,omitempty"`
 }
 
+// TaskResultReq 请求读取 Hand 保留的后台任务结构化结果。
+type TaskResultReq struct {
+	ID     string `json:"id"`
+	TaskID string `json:"task_id"`
+}
+
+// TaskResultResp 返回 Hand 保留的后台任务结构化结果。
+type TaskResultResp struct {
+	ID     string            `json:"id"`
+	TaskID string            `json:"task_id"`
+	Blocks []ToolResultBlock `json:"blocks"`
+}
+
 // TaskCancel 请求 Hand 取消后台任务。
 type TaskCancel struct {
 	ID     string `json:"id"`
@@ -162,6 +175,22 @@ func ValidateTaskLogResp(msg TaskLogResp) error {
 		return fmt.Errorf("next_offset must equal offset plus data length")
 	}
 	return nil
+}
+
+// ValidateTaskResultReq 校验任务结构化结果请求。
+func ValidateTaskResultReq(msg TaskResultReq) error {
+	return validateTaskRequest(msg.ID, msg.TaskID)
+}
+
+// ValidateTaskResultResp 校验任务结构化结果响应。
+func ValidateTaskResultResp(msg TaskResultResp) error {
+	if err := validateTaskRequest(msg.ID, msg.TaskID); err != nil {
+		return err
+	}
+	if msg.Blocks == nil {
+		return fmt.Errorf("blocks is required")
+	}
+	return validateToolResultBlocks(msg.Blocks)
 }
 
 // ValidateTaskCancel 校验后台任务取消请求。

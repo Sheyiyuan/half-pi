@@ -18,6 +18,7 @@ func TestFaceTaskCommandsStrictValidation(t *testing.T) {
 		{TypeFaceTaskGet, FaceTaskGet{RequestID: "req-2", ConversationID: "conv-1", TaskID: "task-1"}},
 		{TypeFaceTaskLog, FaceTaskLog{RequestID: "req-3", ConversationID: "conv-1", TaskID: "task-1", Offset: 7, Limit: MaxTaskLogResponseBytes}},
 		{TypeFaceTaskCancel, FaceTaskCancel{RequestID: "req-4", ConversationID: "conv-1", TaskID: "task-1", Reason: "user"}},
+		{TypeFaceTaskResult, FaceTaskResult{RequestID: "req-5", ConversationID: "conv-1", TaskID: "task-1"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.typ, func(t *testing.T) {
@@ -82,6 +83,7 @@ func TestFaceTaskResultDataStrictValidation(t *testing.T) {
 		{FaceOperationTaskLog, TaskLogResult{TaskID: "task-1", Offset: 3, NextOffset: 6, Data: []byte{0, 1, 2},
 			DataBytes: 3, Digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000", EOF: false, Truncated: true}},
 		{FaceOperationTaskCancel, FaceTaskCancelResult{Outcome: string(TaskCancelCancelled), Task: task}},
+		{FaceOperationTaskResult, TaskResultResult{TaskID: "task-1", Blocks: []ToolResultBlock{}}},
 	}
 	for _, tt := range tests {
 		data, err := json.Marshal(tt.data)
@@ -261,7 +263,7 @@ func TestApprovalRequestIDIsOptionalAndCorrelatedWhenPresent(t *testing.T) {
 }
 
 func TestValidateFaceScopes(t *testing.T) {
-	all := []FaceScope{FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead, FaceScopeRunsCancel, FaceScopeApprove, FaceScopeHandsRead, FaceScopeTasksRead, FaceScopeTasksCancel}
+	all := []FaceScope{FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead, FaceScopeRunsCancel, FaceScopeApprove, FaceScopeHandsRead, FaceScopeTasksRead, FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse}
 	if err := ValidateFaceScopes(all); err != nil {
 		t.Fatalf("all scopes rejected: %v", err)
 	}
@@ -273,7 +275,7 @@ func TestValidateFaceScopes(t *testing.T) {
 }
 
 func TestFaceTaskEnumsAreAccepted(t *testing.T) {
-	operations := []FaceOperation{FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel}
+	operations := []FaceOperation{FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult}
 	for _, operation := range operations {
 		assertFacePayloadValidity(t, TypeFaceAccepted, FaceAccepted{RequestID: "req-1", Operation: operation}, true)
 	}
@@ -283,9 +285,9 @@ func TestFaceTaskEnumsAreAccepted(t *testing.T) {
 
 func TestFaceTaskDTOsDoNotDeclareSessionID(t *testing.T) {
 	types := []reflect.Type{
-		reflect.TypeOf(FaceTaskList{}), reflect.TypeOf(FaceTaskGet{}), reflect.TypeOf(FaceTaskLog{}), reflect.TypeOf(FaceTaskCancel{}),
+		reflect.TypeOf(FaceTaskList{}), reflect.TypeOf(FaceTaskGet{}), reflect.TypeOf(FaceTaskLog{}), reflect.TypeOf(FaceTaskCancel{}), reflect.TypeOf(FaceTaskResult{}),
 		reflect.TypeOf(TaskSummary{}), reflect.TypeOf(TaskListResult{}), reflect.TypeOf(TaskGetResult{}),
-		reflect.TypeOf(TaskLogResult{}), reflect.TypeOf(FaceTaskCancelResult{}),
+		reflect.TypeOf(TaskLogResult{}), reflect.TypeOf(FaceTaskCancelResult{}), reflect.TypeOf(TaskResultResult{}),
 	}
 	seen := make(map[reflect.Type]bool)
 	for _, typ := range types {

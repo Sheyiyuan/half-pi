@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path"
 	"slices"
+	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -20,7 +23,8 @@ func IsFaceCommandType(typ string) bool {
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
-		TypeFaceTaskList, TypeFaceTaskGet, TypeFaceTaskLog, TypeFaceTaskCancel:
+		TypeFaceHandSelect, TypeFacePathComplete, TypeFaceSkillList,
+		TypeFaceTaskList, TypeFaceTaskGet, TypeFaceTaskLog, TypeFaceTaskCancel, TypeFaceTaskResult:
 		return true
 	default:
 		return false
@@ -55,6 +59,9 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		}
 		if err == nil && len(v.Content) > MaxFaceChatContentBytes {
 			err = fmt.Errorf("content exceeds %d bytes", MaxFaceChatContentBytes)
+		}
+		if err == nil {
+			err = validateFaceChatReferences(v)
 		}
 	case TypeFaceChatCancel:
 		var v FaceChatCancel
@@ -164,6 +171,24 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id", v.HandID, "hand_id")
 		}
+	case TypeFaceHandSelect:
+		var v FaceHandSelect
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.HandID, "hand_id")
+		}
+	case TypeFacePathComplete:
+		var v FacePathComplete
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFacePathComplete(v)
+		}
+	case TypeFaceSkillList:
+		var v FaceSkillList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceSkillList(v)
+		}
 	case TypeFaceTaskList:
 		var v FaceTaskList
 		err = decodeFacePayload(payload, &v)
@@ -184,6 +209,12 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		}
 	case TypeFaceTaskCancel:
 		var v FaceTaskCancel
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.TaskID, "task_id")
+		}
+	case TypeFaceTaskResult:
+		var v FaceTaskResult
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.TaskID, "task_id")
@@ -446,6 +477,142 @@ func validateFaceResult(v FaceResult) error {
 	return nil
 }
 
+func validateFaceChatReferences(v FaceChat) error {
+	if len(v.PathReferences) > MaxFacePathReferences || len(v.SkillReferences) > MaxFaceSkillReferences {
+		return fmt.Errorf("Chat references exceed protocol limits")
+	}
+	seenPaths := make(map[string]struct{}, len(v.PathReferences))
+	for _, reference := range v.PathReferences {
+		if err := requireFields(reference.Token, "path_references.token", reference.HandID, "path_references.hand_id", reference.Path, "path_references.path"); err != nil {
+			return err
+		}
+		if len(reference.Token) > 1024 || !strings.Contains(v.Content, reference.Token) || !validRelativePath(reference.Path) {
+			return fmt.Errorf("invalid path reference")
+		}
+		key := reference.HandID + "\x00" + reference.Path
+		if _, exists := seenPaths[key]; exists {
+			return fmt.Errorf("path references must be unique")
+		}
+		seenPaths[key] = struct{}{}
+	}
+	seenSkills := make(map[string]struct{}, len(v.SkillReferences))
+	for _, reference := range v.SkillReferences {
+		if reference.Name == "" || len(reference.Name) > 256 || containsControlRune(reference.Name) {
+			return fmt.Errorf("invalid Skill reference")
+		}
+		// revision/digest 全空表示「按名称在 admission 时解析」，用于手工输入的精确名称。
+		if reference.Revision == 0 {
+			if reference.Digest != "" {
+				return fmt.Errorf("invalid Skill reference")
+			}
+		} else if !validSHA256Digest(reference.Digest) {
+			return fmt.Errorf("invalid Skill reference")
+		}
+		if _, exists := seenSkills[reference.Name]; exists {
+			return fmt.Errorf("Skill references must be unique")
+		}
+		seenSkills[reference.Name] = struct{}{}
+	}
+	return nil
+}
+
+func validateFaceSkillList(v FaceSkillList) error {
+	if err := requireFields(v.RequestID, "request_id"); err != nil {
+		return err
+	}
+	if (v.ConversationID == "") == (v.DraftID == "") {
+		return fmt.Errorf("exactly one of conversation_id and draft_id is required")
+	}
+	if len(v.DraftID) > 256 || len(v.Prefix) > 256 || containsControlRune(v.Prefix) {
+		return fmt.Errorf("draft id or prefix is invalid")
+	}
+	return nil
+}
+
+func validateFacePathComplete(v FacePathComplete) error {
+	if err := requireFields(v.RequestID, "request_id", v.HandID, "hand_id"); err != nil {
+		return err
+	}
+	if (v.ConversationID == "") == (v.DraftID == "") {
+		return fmt.Errorf("exactly one of conversation_id and draft_id is required")
+	}
+	if len(v.DraftID) > 256 {
+		return fmt.Errorf("draft id is invalid")
+	}
+	if v.Directory != "" && !validRelativePath(v.Directory) {
+		return fmt.Errorf("directory is invalid")
+	}
+	if len(v.Prefix) > 256 || strings.ContainsAny(v.Prefix, "/\\\x00") || containsControlRune(v.Prefix) || !utf8.ValidString(v.Prefix) {
+		return fmt.Errorf("prefix is invalid")
+	}
+	return nil
+}
+
+func validatePathCompleteResult(v PathCompleteResult) error {
+	if v.HandID == "" || v.Candidates == nil || len(v.Candidates) > MaxFacePathCandidates {
+		return fmt.Errorf("Hand or candidates are invalid")
+	}
+	if v.Directory != "" && !validRelativePath(v.Directory) {
+		return fmt.Errorf("directory is invalid")
+	}
+	seen := make(map[string]struct{}, len(v.Candidates))
+	for index, candidate := range v.Candidates {
+		if !ValidFacePathName(candidate.Name) || candidate.Size < 0 || !validRelativePath(candidate.Path) {
+			return fmt.Errorf("invalid path candidate")
+		}
+		if _, exists := seen[candidate.Path]; exists {
+			return fmt.Errorf("path candidates must be unique")
+		}
+		seen[candidate.Path] = struct{}{}
+		if index > 0 {
+			previous := v.Candidates[index-1]
+			if previous.IsDir != candidate.IsDir {
+				if !previous.IsDir {
+					return fmt.Errorf("directories must sort before files")
+				}
+			} else if previous.Name > candidate.Name {
+				return fmt.Errorf("path candidates must sort by name")
+			}
+		}
+	}
+	return nil
+}
+
+func validateSkillListResult(v SkillListResult) error {
+	if v.Skills == nil {
+		return fmt.Errorf("skills is required")
+	}
+	seen := make(map[string]struct{}, len(v.Skills))
+	for index, skill := range v.Skills {
+		if skill.Name == "" || len(skill.Name) > 256 || len(skill.Description) > 4096 || skill.Revision == 0 || !validSHA256Digest(skill.Digest) {
+			return fmt.Errorf("invalid Skill summary")
+		}
+		if _, exists := seen[skill.Name]; exists || index > 0 && v.Skills[index-1].Name > skill.Name {
+			return fmt.Errorf("skills must be unique and sorted by name")
+		}
+		seen[skill.Name] = struct{}{}
+	}
+	return nil
+}
+
+func validRelativePath(value string) bool {
+	return value != "" && value != "." && utf8.ValidString(value) && !strings.ContainsRune(value, 0) &&
+		!containsControlRune(value) && !path.IsAbs(value) && !strings.Contains(value, "\\") &&
+		path.Clean(value) == value && value != ".." && !strings.HasPrefix(value, "../")
+}
+
+// ValidFaceRelativePath 报告路径是否为 Face 协议允许的工作区相对路径。
+func ValidFaceRelativePath(value string) bool { return validRelativePath(value) }
+
+// ValidFacePathName 报告补全候选名称是否为 Face 协议允许的单段目录项名称。
+func ValidFacePathName(value string) bool {
+	return value != "" && utf8.ValidString(value) && !containsControlRune(value) && !strings.ContainsAny(value, "/\\\x00")
+}
+
+func containsControlRune(value string) bool {
+	return strings.IndexFunc(value, unicode.IsControl) >= 0
+}
+
 // ValidateFaceResultData 严格解码并校验支持结构化结果的操作数据。
 func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error {
 	var err error
@@ -514,6 +681,24 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		if err == nil {
 			err = validateHandSummary(v.Hand)
 		}
+	case FaceOperationHandSelect:
+		var v HandSelectResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = requireFields(v.ConversationID, "conversation_id", v.ActiveHand, "active_hand")
+		}
+	case FaceOperationPathComplete:
+		var v PathCompleteResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validatePathCompleteResult(v)
+		}
+	case FaceOperationSkillList:
+		var v SkillListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateSkillListResult(v)
+		}
 	case FaceOperationRunGet:
 		var v RunGetResult
 		err = decodeFacePayload(data, &v)
@@ -563,6 +748,18 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 				err = fmt.Errorf("unknown task cancel outcome %q", v.Outcome)
 			}
 		}
+	case FaceOperationTaskResult:
+		var v TaskResultResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = requireFields(v.TaskID, "task_id")
+		}
+		if err == nil && v.Blocks == nil {
+			err = fmt.Errorf("blocks is required")
+		}
+		if err == nil {
+			err = validateToolResultBlocks(v.Blocks)
+		}
 	case FaceOperationConversationCompact:
 		var v FaceCompactResult
 		err = decodeFacePayload(data, &v)
@@ -608,8 +805,8 @@ func validateConversationSummary(v ConversationSummary) error {
 }
 
 func validateFaceCapabilities(v FaceCapabilitiesResult) error {
-	if v.Revision != FaceProtocolRevision {
-		return fmt.Errorf("revision must be %d", FaceProtocolRevision)
+	if v.Revision < 3 || v.Revision > FaceProtocolRevision {
+		return fmt.Errorf("revision must be between 3 and %d", FaceProtocolRevision)
 	}
 	if err := requireFields(v.Identity.ID, "identity.id", v.Identity.Label, "identity.label"); err != nil {
 		return err
@@ -1413,12 +1610,52 @@ func validateToolArgsView(v ToolArgsView) error {
 }
 
 func validateToolOutputView(v ToolOutputView) error {
-	if !validSHA256Digest(v.Digest) || v.OutputBytes != v.StdoutBytes+v.StderrBytes {
+	if !validSHA256Digest(v.Digest) || v.OutputBytes < v.StdoutBytes+v.StderrBytes {
 		return fmt.Errorf("output digest or byte totals are invalid")
 	}
-	if v.StdoutBytes < 0 || v.StderrBytes < 0 || v.OutputBytes < 0 || len(v.Stdout)+len(v.Stderr) > MaxFaceToolOutputBytes ||
+	if v.StdoutBytes < 0 || v.StderrBytes < 0 || v.OutputBytes < 0 ||
 		!utf8.ValidString(v.Stdout) || !utf8.ValidString(v.Stderr) {
 		return fmt.Errorf("output byte count or UTF-8 is invalid")
+	}
+	if err := validateToolResultBlocks(v.Blocks); err != nil {
+		return err
+	}
+	retained := len(v.Stdout) + len(v.Stderr)
+	for _, block := range v.Blocks {
+		retained += len(block.Content)
+	}
+	if retained > MaxFaceToolOutputBytes {
+		return fmt.Errorf("retained output exceeds %d bytes", MaxFaceToolOutputBytes)
+	}
+	return nil
+}
+
+func validateToolResultBlocks(blocks []ToolResultBlock) error {
+	if len(blocks) > MaxFaceResultBlocks {
+		return fmt.Errorf("result blocks exceeds %d items", MaxFaceResultBlocks)
+	}
+	for _, block := range blocks {
+		if block.Kind != ToolResultBlockDiff && block.Kind != ToolResultBlockFileList || block.Bytes < len(block.Content) || block.Bytes > MaxFaceToolOutputBytes ||
+			len(block.Title) > 1024 || !utf8.ValidString(block.Title) || !utf8.ValidString(block.Content) {
+			return fmt.Errorf("invalid result block")
+		}
+		if block.Bytes > len(block.Content) && !block.Truncated {
+			return fmt.Errorf("result block truncation metadata is invalid")
+		}
+		for _, warning := range block.Warnings {
+			if warning == "" || len(warning) > 1024 || !utf8.ValidString(warning) {
+				return fmt.Errorf("invalid result block warning")
+			}
+		}
+		if block.Kind == ToolResultBlockFileList {
+			var entries []PathCandidate
+			if err := decodeFacePayload(json.RawMessage(block.Content), &entries); err != nil || entries == nil || len(entries) > 200 {
+				return fmt.Errorf("invalid file list block")
+			}
+			if err := validatePathCompleteResult(PathCompleteResult{HandID: "projection", Candidates: entries}); err != nil {
+				return fmt.Errorf("invalid file list block: %w", err)
+			}
+		}
 	}
 	return nil
 }
@@ -1509,7 +1746,7 @@ func validFaceScope(scope FaceScope) bool {
 	switch scope {
 	case FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead,
 		FaceScopeRunsCancel, FaceScopeRunsOutput, FaceScopeApprove, FaceScopeHandsRead, FaceScopeTasksRead,
-		FaceScopeTasksCancel:
+		FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse:
 		return true
 	default:
 		return false
@@ -1519,7 +1756,8 @@ func validFaceScope(scope FaceScope) bool {
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
 	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureRunProgress, FaceFeatureMessagePaging,
-		FaceFeatureContextCompaction, FaceFeatureToolVisibility:
+		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
+		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults:
 		return true
 	default:
 		return false
@@ -1585,7 +1823,8 @@ func validFaceOperation(operation FaceOperation) bool {
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
 		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationSubscribe, FaceOperationApprovalResolve,
 		FaceOperationRunGet, FaceOperationRunCancel, FaceOperationHandList, FaceOperationHandGet,
-		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel,
+		FaceOperationHandSelect, FaceOperationPathComplete, FaceOperationSkillList,
+		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,
 		FaceOperationConversationCompact, FaceOperationCompactStatus:
 		return true
 	default:

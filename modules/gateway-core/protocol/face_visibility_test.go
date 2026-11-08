@@ -6,8 +6,8 @@ import (
 	"time"
 )
 
-func TestFaceV3ToolVisibilityPayloads(t *testing.T) {
-	if FaceProtocolRevision != 3 {
+func TestFaceV4ToolVisibilityPayloads(t *testing.T) {
+	if FaceProtocolRevision != 4 {
 		t.Fatalf("FaceProtocolRevision = %d", FaceProtocolRevision)
 	}
 	assertFacePayloadValidity(t, TypeFaceSubscribe, FaceSubscribe{RequestID: "subscribe", DetailMode: FaceDetailModeTransparent}, true)
