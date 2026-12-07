@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -308,6 +309,13 @@ func (m *Model) activateReport(conversation *conversationState, report protocol.
 		return nil, fmt.Errorf("report is unavailable")
 	}
 	var commands []tea.Cmd
+	if m.canReferenceRuleAnalysisReport(report) && conversation.Delegations.byID[report.SubjectID].ReportID != report.ReportID {
+		cmd, err := m.requestDelegation(report.SubjectID, false)
+		if err != nil {
+			return nil, err
+		}
+		commands = append(commands, cmd)
+	}
 	for _, ref := range report.Evidence {
 		if task, ok := conversation.Tasks[ref.ID]; ok && task.DetailMode == protocol.FaceDetailModeSummary &&
 			(ref.Kind == protocol.FaceReportEvidenceTaskLog || ref.Kind == protocol.FaceReportEvidenceTaskResult) {
@@ -346,11 +354,78 @@ func (m *Model) activateReport(conversation *conversationState, report protocol.
 	return tea.Batch(commands...), nil
 }
 
+func (m *Model) canReferenceRuleAnalysisReport(report protocol.FaceReport) bool {
+	if m.state != stateReady || m.activeID == "" || !m.hasFeature(protocol.FaceFeatureRuleAnalysis) ||
+		!m.hasScope(protocol.FaceScopeChat) || !m.mayReadReport(report.SubjectKind) ||
+		report.SubjectKind != protocol.FaceReportSubjectDelegation || report.ReportKind != protocol.FaceReportKindDelegationTerminal {
+		return false
+	}
+	// Mind 以单独出现的 16 位十六进制报告 ID 识别 Chat 中的显式引用。
+	if len(report.ReportID) != 16 {
+		return false
+	}
+	_, err := hex.DecodeString(report.ReportID)
+	return err == nil
+}
+
+func (m *Model) isRuleAnalysisReport(conversation *conversationState, report protocol.FaceReport) bool {
+	delegation := conversation.Delegations.byID[report.SubjectID]
+	return m.canReferenceRuleAnalysisReport(report) && delegation.Origin == protocol.FaceDelegationOriginRuleTrigger &&
+		delegation.Status.Terminal() && delegation.ReportID == report.ReportID
+}
+
+func (m *Model) referenceSelectedRuleAnalysisReport() error {
+	conversation := m.activeConversation()
+	ids := m.reportIDs(conversation)
+	if m.selectedActivity < 0 || m.selectedActivity >= len(ids) {
+		return fmt.Errorf("no analysis report is selected")
+	}
+	report := conversation.Reports.byID[ids[m.selectedActivity]]
+	if !m.isRuleAnalysisReport(conversation, report) {
+		return fmt.Errorf("selected report cannot be referenced in Chat")
+	}
+	draft := m.composer.Value()
+	if strings.HasPrefix(draft, "/") {
+		return fmt.Errorf("finish or clear the command before adding a report reference")
+	}
+	reference := "Rule analysis report: " + report.ReportID
+	if !slices.Contains(strings.Split(draft, "\n"), reference) {
+		if draft != "" && !strings.HasSuffix(draft, "\n") {
+			draft += "\n"
+		}
+		draft += reference + "\n"
+	}
+	limit := m.limits.MaxChatContentBytes
+	if limit <= 0 {
+		limit = protocol.MaxFaceChatContentBytes
+	}
+	if len(draft) > limit {
+		return fmt.Errorf("report reference would exceed the %d byte message limit", limit)
+	}
+	m.composer.SetValue(draft)
+	m.setComposerCursorByteOffset(len(draft))
+	conversation.Draft = m.composer.Value()
+	conversation.History.edit()
+	m.closeOverlay(false)
+	m.activityDetail, m.clearUndo = false, false
+	m.selection = nil
+	m.completionQuery = completionQuery{}
+	m.resize(m.width, m.height)
+	m.status = "Rule analysis report added to draft"
+	return nil
+}
+
 func (m *Model) renderReportDetail(conversation *conversationState, report protocol.FaceReport) string {
 	if !m.mayReadReport(report.SubjectKind) {
 		return "Report unavailable"
 	}
 	lines := []string{reportLabel(report), report.FinishedAt.Local().Format(time.DateTime)}
+	if m.isRuleAnalysisReport(conversation, report) {
+		lines = append(lines, "Rule analysis report: "+report.ReportID)
+		if m.overlay == overlayActivity && m.activityDetail || m.focus == focusActivity {
+			lines = append(lines, "r add to composer")
+		}
+	}
 	if report.SubjectKind == protocol.FaceReportSubjectDelegation {
 		lines = append(lines, "/delegation "+sanitizeRemoteText(report.SubjectID))
 	}

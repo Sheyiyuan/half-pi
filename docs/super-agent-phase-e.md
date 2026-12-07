@@ -32,6 +32,8 @@ auto_analysis = false
 
 自动分析需要已配置的 `[delegation]` Worker 和 `rule.auto_analysis = true`。规则主体协商 `reports.v1`、`rule_reports.v1`、`delegations.v1` 和 `rule_analysis.v1` 后，通过 Headless 发送 `face.rule.analysis.set`。初次授权用 `expected_revision = 0`，续签或撤回使用上一次回执的修订。默认只读任务状态。需要读取结构化结果时，在透明模式请求 `allow_result = true`，Worker 仍遵守 D5 的人工裁决策略。
 
+在 TUI 当前会话的 `/reports` 打开规则分析报告详情，按 `r` 将引用加入可编辑草稿。补充问题后按 Enter 发送。Mind 仍会按当前授权核对报告和已读取证据，并审计实际加入模型上下文的报告。 [TUI 报告详情](../modules/half-pi-face/internal/tui/reports.go)
+
 本地跟随用单独的 Face 凭据读取报告。以下命令把报告摘要写到标准输出，并在每次写出后更新指定的游标文件。
 
 ```bash

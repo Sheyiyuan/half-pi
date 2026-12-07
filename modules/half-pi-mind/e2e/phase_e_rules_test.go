@@ -15,8 +15,12 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
+
+const ruleReportTUIQuestion = "Explain the failed build"
+const ruleReportTUIAnswer = "TUI report reference received"
 
 func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	t.Parallel()
@@ -121,7 +125,7 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	assertRuleDelegation(t, owner, conversation, ids[protocol.FaceReportSubjectDelegation])
 	assertRuleReportChat(t, db, owner, conversation, ids[protocol.FaceReportSubjectDelegation])
 	owner.stop(t)
-	checkRuleReportsTUI(t, binaries, fixture, ready.WSURL, conversation)
+	checkRuleReportsTUI(t, db, binaries, fixture, ready.WSURL, conversation, ids[protocol.FaceReportSubjectDelegation])
 
 	relay.forwardTo("")
 	if err := mind.interruptAndWait(); err != nil {
@@ -268,7 +272,9 @@ func writeRuleProcessConfig(t *testing.T, fixture processFixture, rule, conversa
 		t.Fatal(err)
 	}
 	writeFile(t, filepath.Join(fixture.home, ".half-pi", "fixtures", "rule-worker.json"), string(workerJSON), 0600)
-	writeReportScript(t, fixture, scriptStep("user", "", "", map[string]any{"content": "Build report received"}))
+	writeReportScript(t, fixture,
+		scriptStep("user", "", "", map[string]any{"content": "Build report received"}),
+		scriptStep("user", "", "", map[string]any{"content": ruleReportTUIAnswer}))
 	writeFile(t, filepath.Join(fixture.home, ".half-pi", "config.toml"), mindConfig()+fmt.Sprintf(`
 [[llm.providers]]
 name = "rule-worker"
@@ -389,26 +395,46 @@ func assertRuleReportChat(t *testing.T, db *sql.DB, face *faceClient, conversati
 func checkRuleReportAudit(t *testing.T, db *sql.DB, request, reportID string) {
 	t.Helper()
 	var projection string
-	err := db.QueryRow(`SELECT json_extract(details_redacted, '$.model_report_context') FROM security_decisions WHERE
-		request_id = ? AND action_kind = 'model_request'`, request).Scan(&projection)
-	if err != nil || !strings.Contains(projection, reportID) || !strings.Contains(projection, "digest") {
-		t.Fatalf("model request lacks explicit report audit: %s, %v", projection, err)
+	if err := db.QueryRow(`SELECT json_extract(details_redacted, '$.model_report_context') FROM security_decisions WHERE
+		request_id = ? AND action_kind = 'model_request'`, request).Scan(&projection); err != nil {
+		t.Fatalf("load explicit report audit for %s: %v", request, err)
+	}
+	var contextAudit reports.ContextAudit
+	if err := json.Unmarshal([]byte(projection), &contextAudit); err != nil || !contextAudit.Valid() ||
+		!slices.ContainsFunc(contextAudit.Reports, func(ref reports.ContextReportRef) bool { return ref.ID == reportID }) {
+		t.Fatalf("model request %s lacks report %s and its digest: %s, %v", request, reportID, projection, err)
 	}
 }
 
-func checkRuleReportsTUI(t *testing.T, binaries testBinaries, fixture processFixture, server, conversation string) {
+func checkRuleReportsTUI(t *testing.T, db *sql.DB, binaries testBinaries, fixture processFixture, server, conversation, reportID string) {
 	t.Helper()
-	config := fixture.faceConfig["face-b"]
-	writeFaceConfig(t, config, server, fixture.credentials["face-b"], "tui")
-	tui := startTTYTestProcess(t, "phase-e-tui", binaries.face, fixture.workDir, fixture.home, "--config", config)
+	tui := startTTYTestProcess(t, "phase-e-tui", binaries.face, fixture.workDir, fixture.home,
+		"--config", fixture.faceConfig["face-rule"], "--server", server, "--mode", "tui")
+	sendKeys := func(keys string) {
+		t.Helper()
+		if _, err := fmt.Fprint(tui.stdin, keys); err != nil {
+			t.Fatalf("write rule report TUI keys: %v", err)
+		}
+	}
 	awaitOutputContains(t, tui, "ready")
-	if _, err := fmt.Fprintf(tui.stdin, "/open %s\r", conversation); err != nil {
-		t.Fatal(err)
-	}
+	sendKeys("/open " + conversation + "\r")
 	awaitOutputContains(t, tui, "Rule matched task failure", "Delegation succeeded")
-	if _, err := fmt.Fprint(tui.stdin, "\x03\x03"); err != nil {
-		t.Fatal(err)
+	sendKeys("/reports\r")
+	awaitOutputContains(t, tui, "[list]")
+	sendKeys("\r")
+	awaitOutputContains(t, tui, "r add to composer", "Rule analysis report: "+reportID)
+	sendKeys("r")
+	awaitOutputContains(t, tui, "Rule analysis report: "+reportID)
+	sendKeys(ruleReportTUIQuestion + "\r")
+	awaitOutputContains(t, tui, ruleReportTUIAnswer)
+	var request string
+	content := "Rule analysis report: " + reportID + "\n" + ruleReportTUIQuestion
+	if err := db.QueryRow(`SELECT request_id FROM messages WHERE session_id = ? AND role = 'user' AND content = ?`,
+		conversation, content).Scan(&request); err != nil || request == "" {
+		t.Fatalf("load persisted TUI Chat referencing report %s: request=%q error=%v", reportID, request, err)
 	}
+	checkRuleReportAudit(t, db, request, reportID)
+	sendKeys("/quit\r")
 	if err := tui.wait(processWaitTimeout); err != nil {
 		t.Fatalf("stop rule report TUI: %v\n%s", err, tui.diagnostics())
 	}

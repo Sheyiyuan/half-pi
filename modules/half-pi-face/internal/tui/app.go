@@ -581,6 +581,10 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 			m.activityViewport.PageDown()
 		case "y":
 			m.copySelection()
+		case "r":
+			if m.activityTab == tabReports {
+				m.setCommandError(m.referenceSelectedRuleAnalysisReport())
+			}
 		default:
 			return m, nil, true
 		}
@@ -685,6 +689,10 @@ func (m *Model) handleFocusedListKey(key string) (tea.Model, tea.Cmd) {
 			cmd, err := m.cancelActivitySelection()
 			m.setCommandError(err)
 			return m, cmd
+		case "r":
+			if m.activityTab == tabReports {
+				m.setCommandError(m.referenceSelectedRuleAnalysisReport())
+			}
 		}
 	}
 	return m, nil
