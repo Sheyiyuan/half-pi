@@ -69,10 +69,10 @@ func (s *Store) AppendMessagesWithFaceChatReply(sessionID string, expectedLastSe
 		return fmt.Errorf("Face Chat history checkpoint requires a principal, request and final message")
 	}
 	final := messages[len(messages)-1]
-	if final.Role != "assistant" || final.RequestID != requestID {
+	if final.Role != "assistant" || final.RequestID == "" {
 		return fmt.Errorf("Face Chat history checkpoint does not match final message")
 	}
-	checkpoint := FaceChatReceipt{PrincipalID: principalID, RequestID: requestID, HistorySeq: final.Seq}
+	checkpoint := FaceChatReceipt{PrincipalID: principalID, RequestID: requestID, ChatID: final.RequestID, HistorySeq: final.Seq}
 	_, err := s.appendMessages(sessionID, expectedLastSeq, messages, "", LifecycleEvent{}, &checkpoint)
 	return err
 }
@@ -138,8 +138,9 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 	if chatReply != nil {
 		update, err := tx.Exec(`UPDATE face_chat_receipts SET history_seq = ?
 			WHERE principal_id = ? AND request_id = ? AND conversation_id = ?
+			AND COALESCE(NULLIF(chat_id, ''), request_id) = ?
 			AND history_seq = 0 AND completed_at = 0`,
-			chatReply.HistorySeq, chatReply.PrincipalID, chatReply.RequestID, sessionID)
+			chatReply.HistorySeq, chatReply.PrincipalID, chatReply.RequestID, sessionID, chatReply.ChatID)
 		if err := requireFaceChatReceiptUpdate(update, err); err != nil {
 			return CompactPendingResult{}, err
 		}

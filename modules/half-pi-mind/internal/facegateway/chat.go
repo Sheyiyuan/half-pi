@@ -3,6 +3,7 @@ package facegateway
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
@@ -11,6 +12,7 @@ import (
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -34,17 +36,35 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 			return
 		}
 	}
+	if request.Delegation != nil {
+		if !g.requireFeature(state, meta, protocol.FaceFeatureDelegations) ||
+			!g.requireScope(state, identity, meta, protocol.FaceScopeSessionsRead) ||
+			!g.requireScope(state, identity, meta, protocol.FaceScopeTasksRead) {
+			return
+		}
+		slices.Sort(request.Delegation.TaskIDs)
+	}
 	digest, err := faceCommandDigest(protocol.FaceOperationChat, request)
 	if err != nil {
 		g.sendError(state, meta, protocol.FaceErrorInternal, "Chat request registration failed", true)
 		return
 	}
 	waiter := chatWaiter{connection: state, acknowledge: func(accepted protocol.FaceAccepted) bool {
+		if !g.connectionHasFeature(state, protocol.FaceFeatureChatCorrelation) {
+			accepted.ChatID = ""
+		}
 		return g.sendPayload(state, protocol.TypeFaceAccepted, accepted)
 	}}
 	if replay, ok := g.chats.replayChat(identity, request, digest, waiter); ok {
 		g.sendRequestAdmission(state, meta, replay)
 		return
+	}
+	var grant *delegation.Grant
+	if request.Delegation != nil {
+		grant = g.resolveChatDelegation(state, identity, meta, request.Delegation)
+		if grant == nil {
+			return
+		}
 	}
 	actor, err := g.conversations.Get(request.ConversationID)
 	if err != nil {
@@ -74,19 +94,23 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	admission.record.skills = append([]agentcore.ActivatedSkill(nil), activated...)
 	admission.record.paths = append([]agentcore.BoundPath(nil), paths...)
 	access := g.chatAccess(state, identity, request.ConversationID, admission.record.detailMode)
-	g.publishChatEvent(request.ConversationID, request.RequestID, protocol.FaceEventChatStarted,
-		"Chat started", protocol.FaceEventLevelInfo, protocol.ChatStartedEventData{RequestID: request.RequestID})
-	go g.runChat(admission.record, actor, request.Content, access)
+	chatID := admission.record.correlationID()
+	g.publishChatEvent(request.ConversationID, chatID, protocol.FaceEventChatStarted,
+		"Chat started", protocol.FaceEventLevelInfo, protocol.ChatStartedEventData{RequestID: chatID})
+	go g.runChat(admission.record, actor, request.Content, access, grant)
 }
 
-func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, content string, access requestctx.AccessLookup) {
-	requestID := record.key.requestID
+func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, content string, access requestctx.AccessLookup, grant *delegation.Grant) {
+	chatID := record.correlationID()
 	stream := newChatStreamWriter(g, record)
-	ctx := requestctx.WithRequestID(record.ctx, requestID)
+	ctx := requestctx.WithRequestID(record.ctx, chatID)
 	ctx = requestctx.WithPrincipalID(ctx, record.key.identityID)
 	ctx = requestctx.WithSource(ctx, "face")
 	ctx = requestctx.WithAccess(ctx, access)
-	ctx = requestctx.WithFaceChatCheckpoint(ctx)
+	ctx = requestctx.WithFaceChatCheckpoint(ctx, record.key.requestID)
+	if grant != nil {
+		ctx = delegation.WithGrant(ctx, g.delegations, *grant)
+	}
 	ctx = requestctx.WithToolDetailMode(ctx, string(record.detailMode))
 	ctx = agentcore.WithExplicitReferences(ctx, record.skills, record.paths)
 	ctx = agentcore.WithChatReportWatermark(ctx, record.reportWatermark)
@@ -115,14 +139,14 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 				projectionVersion = view.ProjectionVersion
 			}
 			_ = g.store.CreateToolDisplayProjection(store.ToolDisplayProjection{
-				ConversationID: record.conversationID, RequestID: requestID, Ordinal: ordinal,
+				ConversationID: record.conversationID, RequestID: chatID, Ordinal: ordinal,
 				Tool: call.Tool, DetailMode: record.detailMode, ArgsDigest: call.ArgsDigest, Args: argsView,
 				ArgsBytes: view.Bytes, ArgsTruncated: view.Truncated,
 				ProjectionVersion: projectionVersion, ScanWarnings: view.Warnings, CreatedAt: time.Now().UTC(),
 			})
-			g.publishChatEvent(record.conversationID, requestID, protocol.FaceEventChatToolCalled,
+			g.publishChatEvent(record.conversationID, chatID, protocol.FaceEventChatToolCalled,
 				"Chat called a tool", protocol.FaceEventLevelInfo, protocol.ChatToolCalledEventData{
-					RequestID: requestID, Tool: call.Tool, ArgsDigest: call.ArgsDigest,
+					RequestID: chatID, Tool: call.Tool, ArgsDigest: call.ArgsDigest,
 					Args: argsView, ProjectionVersion: projectionVersion, ScanWarnings: view.Warnings,
 					ArgsBytes: view.Bytes, ArgsTruncated: view.Truncated,
 				})
@@ -150,12 +174,12 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 			if !result.Success {
 				errorCategory = "tool_error"
 			}
-			_ = g.store.CompleteToolDisplayProjection(record.conversationID, requestID, record.currentTool.Load(),
+			_ = g.store.CompleteToolDisplayProjection(record.conversationID, chatID, record.currentTool.Load(),
 				outputView, result.Success, projectionVersion, warnings, view.OutputBytes, view.Digest, view.Truncated,
 				errorCategory, time.Now().UTC())
-			g.publishChatEvent(record.conversationID, requestID, protocol.FaceEventChatToolCompleted,
+			g.publishChatEvent(record.conversationID, chatID, protocol.FaceEventChatToolCompleted,
 				"Chat tool completed", protocol.FaceEventLevelInfo, protocol.ChatToolCompletedEventData{
-					RequestID: requestID, Tool: result.Tool, Success: result.Success,
+					RequestID: chatID, Tool: result.Tool, Success: result.Success,
 					Result: outputView, ProjectionVersion: projectionVersion, ScanWarnings: warnings,
 					OutputBytes: view.OutputBytes, OutputDigest: view.Digest, Truncated: view.Truncated,
 					ErrorCategory: errorCategory,
@@ -169,8 +193,9 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	result := chatResult(record, reply, err)
 	result, waiters, completed, commitErr := g.chats.completeChat(record, boundedChatResult(result), func(finalResult protocol.FaceResult) {
 		g.publishChatStreamEnd(streamEndLocked(record, finalResult))
+		finalResult.RequestID = chatID
 		eventType, message, level, data := chatTerminalEvent(finalResult)
-		g.publishChatEvent(record.conversationID, requestID, eventType, message, level, data)
+		g.publishChatEvent(record.conversationID, chatID, eventType, message, level, data)
 	})
 	if !completed {
 		return
@@ -183,7 +208,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 			continue
 		}
 		if commitErr != nil {
-			meta := protocol.FaceCommandMeta{RequestID: requestID, ConversationID: record.conversationID}
+			meta := protocol.FaceCommandMeta{RequestID: record.key.requestID, ConversationID: record.conversationID}
 			g.sendError(waiter, meta, protocol.FaceErrorRequestInProgress, "Chat outcome could not be confirmed", false)
 			continue
 		}
@@ -261,7 +286,7 @@ func (g *Gateway) handleChatCancel(state *connection, identity protocol.FaceIden
 		g.sendError(state, meta, protocol.FaceErrorInternal, "Chat cancellation registration failed", true)
 		return
 	}
-	admission := g.chats.beginCancel(identity, request, digest, state)
+	admission := g.chats.beginCancel(identity, request, digest, state, g.legacyChatPrincipalID(state, identity))
 	if g.sendRequestAdmission(state, meta, admission.requestAdmission) {
 		return
 	}
@@ -284,6 +309,13 @@ func (g *Gateway) handleChatCancel(state *connection, identity protocol.FaceIden
 	}
 }
 
+func (g *Gateway) legacyChatPrincipalID(state *connection, identity protocol.FaceIdentity) string {
+	if g.connectionHasFeature(state, protocol.FaceFeatureChatCorrelation) {
+		return ""
+	}
+	return identity.ID
+}
+
 func (g *Gateway) sendRequestAdmission(state *connection, meta protocol.FaceCommandMeta, admission requestAdmission) bool {
 	if admission.handled {
 		return true
@@ -304,6 +336,9 @@ func (g *Gateway) sendRequestAdmission(state *connection, meta protocol.FaceComm
 }
 
 func (g *Gateway) sendProtocolResult(state *connection, result protocol.FaceResult) bool {
+	if result.ChatID != "" && !g.connectionHasFeature(state, protocol.FaceFeatureChatCorrelation) {
+		result.ChatID = ""
+	}
 	return g.sendPayload(state, protocol.TypeFaceResult, result)
 }
 
@@ -366,7 +401,7 @@ func (g *Gateway) publishToolProgress(record *requestRecord, progress agentcore.
 		seq := record.toolProgressSeq.Add(1)
 		g.publishTransient(protocol.FaceTransientChatToolProgress, protocol.FaceScopeChat, record.conversationID,
 			protocol.TypeFaceChatToolProgress, protocol.FaceChatToolProgress{
-				ConversationID: record.conversationID, RequestID: record.key.requestID, Tool: progress.Tool,
+				ConversationID: record.conversationID, RequestID: record.correlationID(), Tool: progress.Tool,
 				Seq: seq, Kind: progress.Kind, Data: chunk,
 			})
 	}

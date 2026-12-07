@@ -12,24 +12,28 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/observer"
 )
 
+const taskSnapshotTimeout = 2 * time.Second
+
 // Task 是 Mind 持久化的后台任务快照，不含原始参数和 Hand 文件路径。
 type Task struct {
-	TaskID         string                  `json:"task_id"`
-	SessionID      string                  `json:"session_id"`
-	HandID         string                  `json:"hand_id"`
-	Tool           string                  `json:"tool"`
-	ArgsDigest     string                  `json:"-"`
-	DetailMode     protocol.FaceDetailMode `json:"detail_mode"`
-	Status         protocol.TaskStatus     `json:"status"`
-	CreatedAt      time.Time               `json:"created_at"`
-	StartedAt      time.Time               `json:"started_at,omitempty"`
-	FinishedAt     time.Time               `json:"finished_at,omitempty"`
-	UpdatedAt      time.Time               `json:"updated_at"`
-	LogBytes       int64                   `json:"log_bytes"`
-	Truncated      bool                    `json:"truncated"`
-	Stale          bool                    `json:"stale"`
-	Error          string                  `json:"error,omitempty"`
-	TerminalSource TaskObservation         `json:"-"`
+	TaskID          string                  `json:"task_id"`
+	SessionID       string                  `json:"session_id"`
+	HandID          string                  `json:"hand_id"`
+	Tool            string                  `json:"tool"`
+	ArgsDigest      string                  `json:"-"`
+	WorkspaceDigest string                  `json:"-"`
+	ContractDigest  string                  `json:"-"`
+	DetailMode      protocol.FaceDetailMode `json:"detail_mode"`
+	Status          protocol.TaskStatus     `json:"status"`
+	CreatedAt       time.Time               `json:"created_at"`
+	StartedAt       time.Time               `json:"started_at,omitempty"`
+	FinishedAt      time.Time               `json:"finished_at,omitempty"`
+	UpdatedAt       time.Time               `json:"updated_at"`
+	LogBytes        int64                   `json:"log_bytes"`
+	Truncated       bool                    `json:"truncated"`
+	Stale           bool                    `json:"stale"`
+	Error           string                  `json:"error,omitempty"`
+	TerminalSource  TaskObservation         `json:"-"`
 }
 
 // TaskObservation 区分待确认快照、Hand 权威状态和 Mind 明确未接纳。
@@ -206,8 +210,15 @@ func (s *TaskService) FailStart(taskID, sessionID, message string) (Task, error)
 
 // Get 返回任务快照；在线时先向当前同 ID Hand 对账。
 func (s *TaskService) Get(ctx context.Context, sessionID, taskID string) (Task, error) {
-	defer s.lockTask(taskID)()
-	task, err := s.authorized(taskID, sessionID)
+	// 即使调用方已取消，也要核对归属并保留原有的 stale 标记。
+	snapshotCtx, stopSnapshot := context.WithTimeout(context.WithoutCancel(ctx), taskSnapshotTimeout)
+	defer stopSnapshot()
+	unlock, err := s.lockTaskContext(snapshotCtx, taskID)
+	if err != nil {
+		return Task{}, errors.Join(ctx.Err(), err)
+	}
+	defer unlock()
+	task, err := s.authorizedContext(snapshotCtx, taskID, sessionID)
 	if err != nil {
 		return Task{}, err
 	}
@@ -218,8 +229,11 @@ func (s *TaskService) Get(ctx context.Context, sessionID, taskID string) (Task, 
 		_, _ = s.markStale(task)
 		return Task{}, err
 	}
-	peer, err := s.currentPeer(task.HandID)
+	peer, err := s.evidencePeer(ctx, task.HandID)
 	if err != nil {
+		if errors.Is(err, ErrDeviceConnectionChanged) {
+			return Task{}, err
+		}
 		return s.markStale(task)
 	}
 	return s.refresh(ctx, peer, task)
@@ -268,7 +282,9 @@ func (s *TaskService) saveSnapshot(ctx context.Context, task Task, observation T
 
 func (s *TaskService) markStale(task Task) (Task, error) {
 	task.Stale, task.UpdatedAt = true, time.Now()
-	return s.saveSnapshot(context.Background(), task, TaskObservationLocal)
+	ctx, cancel := context.WithTimeout(context.Background(), taskSnapshotTimeout)
+	defer cancel()
+	return s.saveSnapshot(ctx, task, TaskObservationLocal)
 }
 
 func (s *TaskService) notify(task Task) {
@@ -310,7 +326,7 @@ func (s *TaskService) readLog(ctx context.Context, sessionID, taskID string, off
 	if err := protocol.ValidateTaskLogReq(req); err != nil {
 		return protocol.TaskLogResp{}, err
 	}
-	peer, err := s.currentPeer(task.HandID)
+	peer, err := s.evidencePeer(ctx, task.HandID)
 	if err != nil {
 		return protocol.TaskLogResp{}, err
 	}
@@ -340,7 +356,7 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 	if task.TerminalSource == TaskObservationNotAdmitted {
 		return protocol.TaskResultResp{}, ErrTaskResultUnavailable
 	}
-	peer, err := s.currentPeer(task.HandID)
+	peer, err := s.evidencePeer(ctx, task.HandID)
 	if err != nil {
 		return protocol.TaskResultResp{}, err
 	}
@@ -351,7 +367,7 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 		}
 		task, err = s.authorized(taskID, sessionID)
 		if err == nil && (task.Stale || !task.ConfirmedTerminal()) {
-			peer, err = s.currentPeer(task.HandID)
+			peer, err = s.evidencePeer(ctx, task.HandID)
 			if err == nil {
 				task, err = s.refresh(ctx, peer, task)
 			}
@@ -382,8 +398,12 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 
 // Cancel 请求 Hand 取消任务，不触发第二次交互审批。
 func (s *TaskService) Cancel(ctx context.Context, sessionID, taskID, reason string) (protocol.TaskCancelResult, error) {
-	defer s.lockTask(taskID)()
-	task, err := s.authorized(taskID, sessionID)
+	unlock, err := s.lockTaskContext(ctx, taskID)
+	if err != nil {
+		return protocol.TaskCancelResult{}, errors.Join(ErrTaskCancelUnconfirmed, err)
+	}
+	defer unlock()
+	task, err := s.authorizedContext(ctx, taskID, sessionID)
 	if err != nil {
 		return protocol.TaskCancelResult{}, err
 	}
@@ -487,6 +507,14 @@ func (s *TaskService) currentPeer(handID string) (*hub.Peer, error) {
 		return nil, fmt.Errorf("%w: %q", ErrHandOffline, handID)
 	}
 	return peer, nil
+}
+
+func (s *TaskService) evidencePeer(ctx context.Context, handID string) (*hub.Peer, error) {
+	peer, err := s.currentPeer(handID)
+	if bound, _ := ctx.Value(taskEvidenceBindingKey{}).(*hub.Peer); bound != nil && bound != peer {
+		return nil, ErrDeviceConnectionChanged
+	}
+	return peer, err
 }
 
 func (s *TaskService) call(ctx context.Context, peer *hub.Peer, reqID, typ string, payload any) (protocol.Envelope, error) {

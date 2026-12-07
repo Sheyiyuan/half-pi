@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -41,6 +43,14 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleConversationToolHistory(state, identity, env)
 	case protocol.TypeFaceReportList:
 		g.handleReportList(state, identity, env)
+	case protocol.TypeFaceRuleAnalysisSet:
+		g.handleRuleAnalysisSet(state, identity, env)
+	case protocol.TypeFaceDelegationList:
+		g.handleDelegationList(state, identity, env)
+	case protocol.TypeFaceDelegationGet:
+		g.handleDelegationGet(state, identity, env)
+	case protocol.TypeFaceDelegationCancel:
+		g.handleDelegationCancel(state, identity, env)
 	case protocol.TypeFaceToolOutputRead:
 		g.handleToolOutputRead(state, identity, env)
 	case protocol.TypeFaceToolOutputList:
@@ -93,20 +103,34 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		return
 	}
 	state.mu.Lock()
-	if state.features == nil {
-		state.features = make(map[protocol.FaceFeature]struct{})
-	}
+	nextFeatures := make(map[protocol.FaceFeature]struct{}, len(state.features)+len(request.AcceptFeatures))
+	maps.Copy(nextFeatures, state.features)
 	for _, feature := range request.AcceptFeatures {
-		if protocol.FaceFeature(feature) == protocol.FaceFeatureHistoryPaging {
-			state.features[protocol.FaceFeatureHistoryPaging] = struct{}{}
-		}
 		switch protocol.FaceFeature(feature) {
-		case protocol.FaceFeatureChatReceipts, protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
+		case protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
+			protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
 			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
-			protocol.FaceFeatureToolOutput:
-			state.features[protocol.FaceFeature(feature)] = struct{}{}
+			protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations:
+			nextFeatures[protocol.FaceFeature(feature)] = struct{}{}
 		}
+	}
+	if _, ok := nextFeatures[protocol.FaceFeatureDelegations]; ok &&
+		slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureDelegationApprovals)) {
+		nextFeatures[protocol.FaceFeatureDelegationApprovals] = struct{}{}
+	}
+	if _, ok := nextFeatures[protocol.FaceFeatureDelegationApprovals]; ok &&
+		slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureDelegationApprovalState)) {
+		nextFeatures[protocol.FaceFeatureDelegationApprovalState] = struct{}{}
+	}
+	_, hasReports := nextFeatures[protocol.FaceFeatureReports]
+	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureRuleReports)) {
+		nextFeatures[protocol.FaceFeatureRuleReports] = struct{}{}
+	}
+	_, hasRuleReports := nextFeatures[protocol.FaceFeatureRuleReports]
+	_, hasDelegations := nextFeatures[protocol.FaceFeatureDelegations]
+	if hasRuleReports && hasDelegations && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureRuleAnalysis)) {
+		nextFeatures[protocol.FaceFeatureRuleAnalysis] = struct{}{}
 	}
 	features := []protocol.FaceFeature{
 		protocol.FaceFeatureChatStream,
@@ -114,25 +138,31 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureRunProgress,
 		protocol.FaceFeatureMessagePaging,
 	}
-	if _, ok := state.features[protocol.FaceFeatureHistoryPaging]; ok {
+	if _, ok := nextFeatures[protocol.FaceFeatureHistoryPaging]; ok {
 		features = append(features, protocol.FaceFeatureHistoryPaging)
 	}
-	if _, ok := state.features[protocol.FaceFeatureContextCompaction]; ok {
+	if _, ok := nextFeatures[protocol.FaceFeatureContextCompaction]; ok {
 		features = append(features, protocol.FaceFeatureContextCompaction)
 	}
-	if _, ok := state.features[protocol.FaceFeatureToolVisibility]; ok {
+	if _, ok := nextFeatures[protocol.FaceFeatureToolVisibility]; ok {
 		features = append(features, protocol.FaceFeatureToolVisibility)
 	}
 	for _, feature := range []protocol.FaceFeature{
-		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
-		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports, protocol.FaceFeatureToolOutput,
+		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
+		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
+		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
+		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis,
 	} {
-		if _, ok := state.features[feature]; ok {
+		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
 		}
 	}
-	state.mu.Unlock()
-	g.sendResult(state, meta, protocol.FaceOperationCapabilitiesGet, protocol.FaceCapabilitiesResult{
+	if _, ok := nextFeatures[protocol.FaceFeatureRuleAnalysis]; !ok && len(identity.Scopes) > 1 && hasScope(identity, protocol.FaceScopeRulesManage) {
+		identity.Scopes = slices.DeleteFunc(slices.Clone(identity.Scopes), func(scope protocol.FaceScope) bool {
+			return scope == protocol.FaceScopeRulesManage
+		})
+	}
+	result, err := resultEnvelope(meta, protocol.FaceOperationCapabilitiesGet, protocol.FaceCapabilitiesResult{
 		Revision: protocol.FaceProtocolRevision,
 		Identity: identity,
 		Features: features,
@@ -146,6 +176,14 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 			MaxToolOutputBytes:  protocol.MaxFaceToolOutputBytes,
 		},
 	})
+	// 发布者与协商共用连接锁，因此新能力的事件只能排在协商结果之后。
+	if err == nil && g.enqueueLocked(state, *result) {
+		state.features = nextFeatures
+	}
+	state.mu.Unlock()
+	if err != nil {
+		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "Face result projection failed")
+	}
 }
 
 func (g *Gateway) handleChatStreamGet(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
@@ -157,7 +195,7 @@ func (g *Gateway) handleChatStreamGet(state *connection, identity protocol.FaceI
 	if !g.sendAccepted(state, meta, protocol.FaceOperationChatStreamGet, 0) {
 		return
 	}
-	result, ok := g.chats.streamSnapshot(request.ConversationID, request.TargetRequestID)
+	result, ok := g.chats.streamSnapshot(request.ConversationID, request.TargetRequestID, g.legacyChatPrincipalID(state, identity))
 	if !ok {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, "Chat stream is unavailable")
 		return
@@ -618,8 +656,17 @@ func (g *Gateway) validateSubscription(state *connection, identity protocol.Face
 			if !g.connectionHasFeature(state, protocol.FaceFeatureReports) {
 				return subscription{}, protocol.FaceErrorInvalidRequest, "reports feature was not negotiated"
 			}
-			if len(visibleReportSubjects(identity)) == 0 {
+			if len(visibleReportSubjects(identity, g.connectionHasFeature(state, protocol.FaceFeatureDelegations),
+				g.connectionHasFeature(state, protocol.FaceFeatureRuleReports))) == 0 {
 				return subscription{}, protocol.FaceErrorForbidden, "report subject scope is required"
+			}
+		}
+		if eventType == protocol.FaceEventDelegationChanged {
+			if !g.connectionHasFeature(state, protocol.FaceFeatureDelegations) {
+				return subscription{}, protocol.FaceErrorInvalidRequest, "delegations feature was not negotiated"
+			}
+			if !canReadDelegations(identity) {
+				return subscription{}, protocol.FaceErrorForbidden, "delegation scopes are required"
 			}
 		}
 		scope := eventScope(eventType)
@@ -662,7 +709,7 @@ func eventScope(eventType protocol.FaceEventType) protocol.FaceScope {
 		return protocol.FaceScopeRunsRead
 	case protocol.FaceEventHandConnected, protocol.FaceEventHandDisconnected:
 		return protocol.FaceScopeHandsRead
-	case protocol.FaceEventConversationChanged, protocol.FaceEventReportChanged:
+	case protocol.FaceEventConversationChanged, protocol.FaceEventReportChanged, protocol.FaceEventDelegationChanged:
 		return protocol.FaceScopeSessionsRead
 	case protocol.FaceEventTaskChanged:
 		return protocol.FaceScopeTasksRead
@@ -679,7 +726,8 @@ func commandScope(messageType string) protocol.FaceScope {
 	case protocol.TypeFaceChat, protocol.TypeFaceChatCancel:
 		return protocol.FaceScopeChat
 	case protocol.TypeFaceChatStreamGet, protocol.TypeFaceConversationList, protocol.TypeFaceConversationSnapshot,
-		protocol.TypeFaceConversationMessages, protocol.TypeFaceConversationToolHistory, protocol.TypeFaceReportList:
+		protocol.TypeFaceConversationMessages, protocol.TypeFaceConversationToolHistory, protocol.TypeFaceReportList,
+		protocol.TypeFaceDelegationList, protocol.TypeFaceDelegationGet:
 		return protocol.FaceScopeSessionsRead
 	case protocol.TypeFaceConversationCreate, protocol.TypeFaceConversationRename:
 		return protocol.FaceScopeSessionsWrite
@@ -701,11 +749,13 @@ func commandScope(messageType string) protocol.FaceScope {
 		return protocol.FaceScopePathsComplete
 	case protocol.TypeFaceSkillList:
 		return protocol.FaceScopeSkillsUse
+	case protocol.TypeFaceRuleAnalysisSet:
+		return protocol.FaceScopeRulesManage
 	case protocol.TypeFaceTaskList, protocol.TypeFaceTaskGet, protocol.TypeFaceTaskLog:
 		return protocol.FaceScopeTasksRead
 	case protocol.TypeFaceTaskResult:
 		return protocol.FaceScopeTasksRead
-	case protocol.TypeFaceTaskCancel:
+	case protocol.TypeFaceTaskCancel, protocol.TypeFaceDelegationCancel:
 		return protocol.FaceScopeTasksCancel
 	default:
 		return ""

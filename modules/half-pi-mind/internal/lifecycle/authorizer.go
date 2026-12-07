@@ -12,6 +12,7 @@ import (
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 )
 
@@ -135,6 +136,14 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	tool, found := frozen.PolicyDefinition()
 	if frozen.CatalogVersion.Digest == "" {
 		tool, found = catalog.Find(frozen.Tool)
+	}
+	if frozen.Tool == delegation.ToolName {
+		if frozen.TargetNode != "" {
+			// Hand 可以广告同名工具，按远端独有工具的策略审批。
+			found = false
+		} else if !delegation.HasCall(ctx) {
+			return denyAuthorization("delegation requires explicit authorization for this Chat call", "delegation_not_authorized")
+		}
 	}
 	decision, reason := coreexec.DecisionDeny, "unknown tool: "+frozen.Tool
 	if found {

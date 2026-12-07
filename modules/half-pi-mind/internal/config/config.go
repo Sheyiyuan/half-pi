@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/BurntSushi/toml"
 )
@@ -13,11 +14,35 @@ import (
 // ── 配置结构 ──
 
 type Config struct {
-	Server   ServerConfig   `toml:"server" json:"server"`
-	LLM      LLMConfig      `toml:"llm" json:"llm"`
-	Compact  CompactCfg     `toml:"compact" json:"compact"`
-	Security SecurityConfig `toml:"security" json:"security"`
-	Storage  StorageConfig  `toml:"storage" json:"storage"`
+	Server     ServerConfig     `toml:"server" json:"server"`
+	LLM        LLMConfig        `toml:"llm" json:"llm"`
+	Compact    CompactCfg       `toml:"compact" json:"compact"`
+	Security   SecurityConfig   `toml:"security" json:"security"`
+	Storage    StorageConfig    `toml:"storage" json:"storage"`
+	Delegation DelegationConfig `toml:"delegation" json:"delegation"`
+	Rule       RuleConfig       `toml:"rule" json:"rule"`
+}
+
+// RuleConfig 配置单条既有后台任务失败报告规则与独立的自动分析开关。
+type RuleConfig struct {
+	Enabled        bool      `toml:"enabled" json:"enabled"`
+	AutoAnalysis   bool      `toml:"auto_analysis" json:"auto_analysis"`
+	ID             string    `toml:"id" json:"id"`
+	Revision       int64     `toml:"revision" json:"revision"`
+	ConversationID string    `toml:"conversation_id" json:"conversation_id"`
+	HandID         string    `toml:"hand_id" json:"hand_id"`
+	PrincipalID    string    `toml:"principal_id" json:"principal_id"`
+	TaskIDs        []string  `toml:"task_ids" json:"task_ids"`
+	ExpiresAt      time.Time `toml:"expires_at" json:"expires_at"`
+}
+
+// DelegationConfig 仅允许指定会话和持久 Face 主体发起单设备委派。
+type DelegationConfig struct {
+	Enabled         bool     `toml:"enabled" json:"enabled"`
+	ApproveDetails  bool     `toml:"approve_details" json:"approve_details"`
+	Model           string   `toml:"model" json:"model"`
+	ConversationIDs []string `toml:"conversation_ids" json:"conversation_ids"`
+	PrincipalIDs    []string `toml:"principal_ids" json:"principal_ids"`
 }
 
 // CompactCfg 配置会话上下文压缩。缺少整个 section 时保持禁用并使用安全默认值。

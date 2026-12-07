@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
@@ -15,6 +16,7 @@ type FaceChatReceipt struct {
 	PrincipalID    string
 	RequestID      string
 	ConversationID string
+	ChatID         string
 	Digest         [sha256.Size]byte
 	AcceptedAt     time.Time
 	HistorySeq     int
@@ -29,34 +31,54 @@ func (s *Store) CreateFaceChatReceipt(receipt FaceChatReceipt) (bool, error) {
 	return insertFaceChatReceipt(s.db, receipt)
 }
 
-// CreateFaceChatReceiptWithReportWatermark 在接纳事务内固定该轮可纳入的报告序号上界。
-func (s *Store) CreateFaceChatReceiptWithReportWatermark(receipt FaceChatReceipt) (bool, int64, error) {
+// CreateFaceChatReceiptWithReportWatermark 在接纳事务内固定会话关联 ID 和报告序号上界。
+func (s *Store) CreateFaceChatReceiptWithReportWatermark(receipt FaceChatReceipt) (string, int64, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return false, 0, fmt.Errorf("begin Face Chat receipt: %w", err)
+		return "", 0, fmt.Errorf("begin Face Chat receipt: %w", err)
 	}
 	defer tx.Rollback()
+	receipt.ChatID = receipt.RequestID
+	for {
+		var inUse bool
+		err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM face_chat_receipts WHERE conversation_id = ? AND chat_id = ? AND chat_id <> '') OR
+			EXISTS(SELECT 1 FROM face_chat_receipts WHERE conversation_id = ? AND request_id = ? AND chat_id = '') OR
+			EXISTS(SELECT 1 FROM messages WHERE session_id = ? AND request_id = ?) OR
+			EXISTS(SELECT 1 FROM tool_display_projections WHERE conversation_id = ? AND request_id = ?)`,
+			receipt.ConversationID, receipt.ChatID, receipt.ConversationID, receipt.ChatID,
+			receipt.ConversationID, receipt.ChatID, receipt.ConversationID, receipt.ChatID).Scan(&inUse)
+		if err != nil {
+			return "", 0, fmt.Errorf("reserve Face Chat correlation ID: %w", err)
+		}
+		if !inUse && !strings.HasPrefix(receipt.ChatID, "\x00") {
+			break
+		}
+		receipt.ChatID, err = protocol.NewMsgID()
+		if err != nil {
+			return "", 0, fmt.Errorf("create Face Chat correlation ID: %w", err)
+		}
+	}
 	inserted, err := insertFaceChatReceipt(tx, receipt)
 	if err != nil || !inserted {
-		return inserted, 0, err
+		return "", 0, err
 	}
 	var watermark int64
 	if err := tx.QueryRow(conversationReportWatermarkQuery, receipt.ConversationID).Scan(&watermark); err != nil {
-		return false, 0, fmt.Errorf("read Face Chat report watermark: %w", err)
+		return "", 0, fmt.Errorf("read Face Chat report watermark: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return false, 0, fmt.Errorf("commit Face Chat receipt: %w", err)
+		return "", 0, fmt.Errorf("commit Face Chat receipt: %w", err)
 	}
-	return true, watermark, nil
+	return receipt.ChatID, watermark, nil
 }
 
 func insertFaceChatReceipt(db interface {
 	Exec(string, ...any) (sql.Result, error)
 }, receipt FaceChatReceipt) (bool, error) {
 	result, err := db.Exec(`INSERT INTO face_chat_receipts
-		(principal_id, request_id, conversation_id, request_digest, accepted_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT(principal_id, request_id) DO NOTHING`,
-		receipt.PrincipalID, receipt.RequestID, receipt.ConversationID, receipt.Digest[:], receipt.AcceptedAt.UnixMilli())
+		(principal_id, request_id, conversation_id, request_digest, accepted_at, chat_id)
+		VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(principal_id, request_id) DO NOTHING`,
+		receipt.PrincipalID, receipt.RequestID, receipt.ConversationID, receipt.Digest[:], receipt.AcceptedAt.UnixMilli(), receipt.ChatID)
 	if err != nil {
 		return false, fmt.Errorf("create Face Chat receipt: %w", err)
 	}
@@ -72,10 +94,10 @@ func (s *Store) GetFaceChatReceipt(principalID, requestID string) (*FaceChatRece
 	receipt := FaceChatReceipt{PrincipalID: principalID, RequestID: requestID}
 	var digest []byte
 	var acceptedAt, completedAt int64
-	err := s.db.QueryRow(`SELECT conversation_id, request_digest, accepted_at, history_seq,
+	err := s.db.QueryRow(`SELECT conversation_id, request_digest, accepted_at, history_seq, COALESCE(NULLIF(chat_id, ''), request_id),
 		result_status, result_code, result_error, completed_at FROM face_chat_receipts
 		WHERE principal_id = ? AND request_id = ?`, principalID, requestID).
-		Scan(&receipt.ConversationID, &digest, &acceptedAt, &receipt.HistorySeq,
+		Scan(&receipt.ConversationID, &digest, &acceptedAt, &receipt.HistorySeq, &receipt.ChatID,
 			&receipt.ResultStatus, &receipt.ResultCode, &receipt.ResultError, &completedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -110,11 +132,19 @@ func (s *Store) ReadFaceChatReply(receipt FaceChatReceipt) (string, error) {
 	var reply string
 	err := s.db.QueryRow(`SELECT content FROM messages
 		WHERE session_id = ? AND seq = ? AND request_id = ? AND role = 'assistant'`,
-		receipt.ConversationID, receipt.HistorySeq, receipt.RequestID).Scan(&reply)
+		receipt.ConversationID, receipt.HistorySeq, receipt.ChatID).Scan(&reply)
 	if err != nil {
 		return "", fmt.Errorf("read Face Chat reply: %w", err)
 	}
 	return reply, nil
+}
+
+// OwnsFaceChatID 判断会话关联 ID 是否属于当前主体的 Chat 回执。
+func (s *Store) OwnsFaceChatID(principalID, conversationID, chatID string) (bool, error) {
+	var owns bool
+	err := s.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM face_chat_receipts WHERE principal_id = ? AND conversation_id = ?
+		AND (chat_id = ? OR (chat_id = '' AND request_id = ?)))`, principalID, conversationID, chatID, chatID).Scan(&owns)
+	return owns, err
 }
 
 func requireFaceChatReceiptUpdate(result sql.Result, err error) error {

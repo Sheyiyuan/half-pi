@@ -205,6 +205,9 @@ func (m *Model) renderActivity() string {
 		case tabApprovals:
 			approval := conversation.Approvals[id]
 			line = "pending  " + approval.Tool
+			if approval.Delegation != nil {
+				line += " · " + sanitizeRemoteText(approval.Delegation.HandID)
+			}
 		case tabRuns:
 			run := conversation.Runs[id]
 			line = string(run.Status) + "  " + run.Tool
@@ -222,6 +225,8 @@ func (m *Model) renderActivity() string {
 			}
 		case tabReports:
 			line = reportLabel(conversation.Reports.byID[id])
+		case tabDelegations:
+			line = delegationLabel(conversation.Delegations.byID[id])
 		}
 		lines = append(lines, selectableLine(line, index == m.selectedActivity))
 	}
@@ -236,6 +241,22 @@ func (m *Model) renderActivity() string {
 		}
 		lines = append(lines, "", "["+focus+"]", m.renderSelected(selectionActivity, m.activityViewport.View()))
 	}
+	if m.activityTab == tabDelegations && conversation != nil {
+		var actions []string
+		if conversation.Delegations.next != "" {
+			actions = append(actions, "PgUp older")
+		}
+		if conversation.Delegations.cursor != "" {
+			actions = append(actions, "PgDn latest")
+		}
+		if len(ids) > 0 && m.selectedActivity < len(ids) && !m.activityDetail &&
+			m.hasScope(protocol.FaceScopeTasksCancel) && !conversation.Delegations.byID[ids[m.selectedActivity]].Status.Terminal() {
+			actions = append(actions, "c cancel")
+		}
+		if len(actions) > 0 {
+			lines = append(lines, strings.Join(actions, "  "))
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -244,9 +265,12 @@ func (m *Model) renderActivityDetail(id string) string {
 	switch m.activityTab {
 	case tabReports:
 		return m.renderReportDetail(conversation, conversation.Reports.byID[id])
+	case tabDelegations:
+		return m.renderDelegationDetail(conversation, conversation.Delegations.byID[id])
 	case tabApprovals:
 		approval := conversation.Approvals[id]
-		return fmt.Sprintf("Tool: %s\nReason: %s\nExpires: %s", approval.Tool, approval.Reason, approval.ExpiresAt.Local().Format(time.DateTime))
+		return fmt.Sprintf("%sTool: %s\nReason: %s\nExpires: %s", renderApprovalBinding(approval.Delegation),
+			approval.Tool, approval.Reason, approval.ExpiresAt.Local().Format(time.DateTime))
 	case tabRuns:
 		output := conversation.RunOutput[id]
 		if output == nil || !m.hasScope("face:runs:output") {
@@ -318,7 +342,10 @@ func (m *Model) renderHands() string {
 
 func (m *Model) renderApprovalModal() string {
 	approval := m.modal.Approval
-	choices := []string{"Deny once", "Allow once", "Deny session", "Allow session"}
+	choices := []string{"Deny once", "Allow once"}
+	if approval.Delegation == nil {
+		choices = append(choices, "Deny session", "Allow session")
+	}
 	for index := range choices {
 		choices[index] = selectableLine(choices[index], index == m.modal.Choice)
 	}
@@ -330,9 +357,17 @@ func (m *Model) renderApprovalModal() string {
 	if approval.Args != nil {
 		arguments = strings.Join(renderToolArgs(approval.Args), "\n")
 	}
-	return fmt.Sprintf("Tool: %s\nReason: %s\nArguments: %s\nDigest: %s\nExpires: %s\n\n%s%s",
-		approval.Tool, approval.Reason, arguments, approval.ArgsDigest,
+	return fmt.Sprintf("%sTool: %s\nReason: %s\nArguments: %s\nDigest: %s\nExpires: %s\n\n%s%s",
+		renderApprovalBinding(approval.Delegation), approval.Tool, approval.Reason, arguments, sanitizeRemoteText(approval.ArgsDigest),
 		approval.ExpiresAt.Local().Format(time.DateTime), strings.Join(choices, "   "), state)
+}
+
+func renderApprovalBinding(binding *protocol.DelegationApprovalBinding) string {
+	if binding == nil {
+		return ""
+	}
+	return fmt.Sprintf("Delegation: %s\nHand: %s · Step %d · Policy %s\n", sanitizeRemoteText(binding.DelegationID),
+		sanitizeRemoteText(binding.HandID), binding.Step, sanitizeRemoteText(binding.PolicyVersion))
 }
 
 func (m *Model) renderCompletions() string {

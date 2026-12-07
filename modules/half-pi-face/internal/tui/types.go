@@ -52,6 +52,7 @@ const (
 	tabRuns
 	tabTasks
 	tabReports
+	tabDelegations
 )
 
 type responseState struct {
@@ -136,6 +137,7 @@ type conversationState struct {
 	TaskLogs          map[string]*taskLog
 	TaskResults       map[string]*taskResult
 	Reports           reportTimeline
+	Delegations       delegationTimeline
 	RenderedMessages  map[int]renderedMessage
 	ExpandedTool      string
 	ToolViewports     map[string]toolViewportState
@@ -199,9 +201,11 @@ type pendingRequest struct {
 type sendFlow struct {
 	Text            string
 	ChatRequestID   string
+	ChatID          string
 	ConversationID  string
 	PathReferences  []protocol.FacePathReference
 	SkillReferences []protocol.FaceSkillReference
+	Delegation      *protocol.FaceDelegationAuthorization
 }
 
 type completionKind int

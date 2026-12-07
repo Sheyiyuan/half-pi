@@ -371,6 +371,8 @@ type FaceResult struct {
 
 `status` 取值为 `succeeded`、`failed`、`cancelled` 或 `timed_out`。Mind 持久化接纳后发出 `face.accepted`，提交命令终态后才投递 `face.result`。执行被中断时可通过回执查询已提交的检查点。
 
+Chat 接纳和终态响应使用发起方的 `request_id`。会话共享的流、事件、历史和取消目标使用 Mind 在接纳时固定的会话关联 ID。请求 ID 在会话内可用时直接沿用，已有占用时分配独立 ID。协商 `chat_correlation.v1` 后，存在独立 ID 时，`face.accepted`、Chat 的 `face.result` 和已知回执以可选的 `chat_id` 提供关联。流恢复和取消使用该关联 ID。重放和查询自己的回执继续提交原始请求 ID。旧版 Face 继续收到基础 v4 响应。遇到 ID 冲突时，旧版 Face 可使用快照或事件中的会话关联 ID，无法区分的流和取消查询返回结构化错误。
+
 ### Chat 并发
 
 - Alpha 中同一 conversation 同时只允许一个 active Chat。
@@ -461,13 +463,31 @@ connect and authenticate
 
 客户端先完成订阅，再查询报告。`report.changed` 只携报告 ID 和主体类型，用于提示补查。客户端以报告 ID 合并记录，重连从仍可访问的报告锚点继续追赶。报告和证据各有保留语义，证据回收后仍可查询已保存的报告。
 
+## 单设备只读委派
+
+在 `face.capabilities.get.accept_features` 声明 `delegations.v1`，并在响应中确认该能力。发起方须有 `face:chat`、`face:sessions:read` 和 `face:tasks:read`，其会话和稳定 Face 主体 ID 都须在 Mind 试点名单中。用户可在 `face.chat` 添加 `delegation`，其中 `hand_id` 指定一台 Hand，`task_ids` 指定同会话、同 Hand 的一至八个已有任务。父 Chat 最多接纳一条委派。授权和接纳分开，客户端通过父 Chat 的关联 ID 查询已接纳任务。
+
+| 命令 | 请求和结果 |
+| --- | --- |
+| `face.delegation.list` | 提交 `conversation_id`，可附 `parent_chat_id`、`cursor` 和 `limit`。结果按接纳顺序从新到旧返回 `delegations` 及可选 `next_cursor`。默认 20 条，最多 50 条。游标绑定会话和父 Chat 过滤条件 |
+| `face.delegation.get` | 提交 `conversation_id` 和 `delegation_id`。结果含 `version`、`status`、`reason`、时间及报告 ID。获准时返回短结论和已有任务的证据引用 |
+| `face.delegation.cancel` | 提交 `request_id`、`conversation_id` 和 `delegation_id`。额外要求 `face:tasks:cancel`。Mind 按稳定主体和请求 ID 持久去重，重复提交同一命令读取当前记录。`accepted` 确认意图已落库，最终状态以详情为准 |
+
+三个命令均要求 `request_id`、`face:sessions:read`、`face:tasks:read` 和当前会话归属。订阅的 `delegation.changed` 只传 `delegation_id` 和 `version`。重连后先订阅，再重新请求列表或详情。只有同时协商 `reports.v1` 和 `delegations.v1` 的连接才可查询或订阅 `delegation` 主体的终态报告。结果和日志的引用沿用原任务详情权限，历史任务缺少工作区和工具契约来源时提供状态摘要。 [D 阶段试点配置](super-agent-phase-d.md#启用试点)
+
+### 委派的单次审批
+
+同时协商 `delegations.v1` 和 `delegation_approvals.v1` 后，委派详情可显示 `awaiting_approval`。具备 `face:approve`、`face:sessions:read` 和 `face:tasks:read` 的审批者可获得仍待裁决的 `approval_id`，在会话快照或 `approval.requested` 中查看 `delegation` 绑定，包含 `delegation_id`、`hand_id`、`step` 和 `policy_version`。既有的 `tool`、`args_digest` 和 `expires_at` 仍表示同一个冻结动作。`face.approval.resolve` 只接受 `allow_once` 或 `deny_once`。能力确认在启用对应事件前进入出站队列。
+
+再协商 `delegation_approval_state.v1` 后，`approval_granted: true` 表示委派已获准，正在等待执行槽。该记录省略 `approval_id`。只协商 `delegations.v1` 的连接在等待期间显示 `running`。 [D5 调度与恢复](super-agent-phase-d.md#d5-扩展到需要显式审批的委派)
+
 ## 工具输出证据
 
-在 `face.capabilities.get.accept_features` 声明 `tool_output.v1`，并取得该能力后，透明模式的 operator 可按会话读取已留存的脱敏文本。Mind 每次检查当前 `face:sessions:read`、`face:runs:output`、会话归属及证据的接纳详情模式。
+在 `face.capabilities.get.accept_features` 声明 `tool_output.v1`，并取得该能力后，透明模式的 operator 可按会话读取已留存的脱敏文本。Mind 每次检查当前 `face:sessions:read`、`face:runs:output`、会话归属及证据的接纳详情模式。任务来源的证据还要求当前 `face:tasks:read` 和同一会话内透明接纳的来源任务，列表在分页前应用同一规则。
 
 `face.tool_output.list` 通过 `conversation_id`、可选的 `before_seq` 和 `limit` 查找已提交的证据，默认 32 条，最多 64 条。`outputs` 按消息序号从新到旧返回 ID、序号、状态、保留字节数和摘要。`next_before_seq` 是继续向前读的位置，省略时到达末页。目录只返回元数据。
 
-`face.tool_output.read` 接收 `request_id`、`conversation_id`、`output_id` 和可选的 `offset`、`limit`。偏移和上限均为 UTF-8 字节数，单页默认 4 KiB，最多 16 KiB。读取 `face.result.data` 的 `status`、`data`、`next_offset`、`total_bytes`、`digest` 和 `eof`，按返回的 `next_offset` 继续。摘要对应留存的脱敏正文。`expired` 表示正文已回收，`unsupported` 表示输出为二进制或无效 UTF-8，`unavailable` 表示超出留存预算或正文未通过脱敏检查。未知与不可见的引用均返回 `tool_output_not_found`。Hand 后台任务的日志和结构化结果沿用原有查询。
+`face.tool_output.read` 接收 `request_id`、`conversation_id`、`output_id` 和可选的 `offset`、`limit`。偏移和上限均为 UTF-8 字节数，单页默认 4 KiB，最多 16 KiB。读取 `face.result.data` 的 `status`、`data`、`next_offset`、`total_bytes`、`digest` 和 `eof`，按返回的 `next_offset` 继续。摘要对应留存的脱敏正文。`expired` 表示正文已到期或因留存配额回收，`unsupported` 表示输出为二进制或无效 UTF-8，`unavailable` 表示超出留存预算或正文未通过脱敏检查。Mind 启动时和运行期间每分钟清理到期正文，保留引用、字节数和摘要。未知与不可见的引用均返回 `tool_output_not_found`。Hand 后台任务的日志和结构化结果沿用原有查询。
 
 ## Face Event
 
@@ -499,6 +519,7 @@ Alpha 必须结构化的事件：
 | `approval.requested` | 审批 ID、工具、原因、参数摘要和过期时间 |
 | `approval.resolved` | 审批 ID、decision 和 actor |
 | `report.changed` | `report_id`、`subject_kind`，要求协商 `reports.v1` |
+| `delegation.changed` | `delegation_id`、`version`，要求协商 `delegations.v1` |
 | `remote_run.changed` | `run_id`, `hand_id`, `tool`, `status`, `duration_ms` |
 | `hand.connected` | `hand_id`, `hostname`, `os`, `arch` |
 | `hand.disconnected` | `hand_id` |

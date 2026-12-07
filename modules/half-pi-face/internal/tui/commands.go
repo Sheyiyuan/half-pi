@@ -384,6 +384,20 @@ func defaultCommandSpecs() []CommandSpec {
 		{Name: "reports", Description: "Open conversation reports", Visible: func(m *Model) bool {
 			return m.activeID != "" && m.reportsAvailable()
 		}, Execute: (*Model).openReports},
+		{Name: "delegate", Description: "Delegate diagnosis of explicit Hand tasks",
+			Args:    []ArgumentSpec{handArg, {Name: "task_ids_csv", Required: true, Complete: completeTasks}, {Name: "brief", Required: true, Variadic: true}},
+			Visible: (*Model).canDelegate, Execute: commandDelegate},
+		{Name: "delegations", Description: "Open conversation delegations", Args: []ArgumentSpec{{Name: "parent_chat_id"}},
+			Visible: (*Model).delegationsAvailable, Execute: (*Model).openDelegations},
+		{Name: "delegation", Description: "Inspect a delegation by ID", Args: []ArgumentSpec{{Name: "delegation_id", Required: true}},
+			Visible: (*Model).delegationsAvailable, Execute: func(m *Model, command ParsedCommand) (tea.Cmd, error) {
+				return m.openDelegation(command.Args[0])
+			}},
+		{Name: "delegation-cancel", Description: "Cancel a delegation by ID", Args: []ArgumentSpec{{Name: "delegation_id", Required: true}},
+			Scopes: []protocol.FaceScope{protocol.FaceScopeTasksCancel}, Visible: (*Model).delegationsAvailable,
+			Execute: func(m *Model, command ParsedCommand) (tea.Cmd, error) {
+				return m.requestDelegation(command.Args[0], true)
+			}},
 		{Name: "hand", Description: "Inspect a Hand", Args: []ArgumentSpec{handArg}, Scopes: []protocol.FaceScope{protocol.FaceScopeHandsRead}, Execute: commandHand},
 		{Name: "run", Description: "Inspect a foreground run", Args: []ArgumentSpec{{Name: "run", Required: true, Complete: completeRuns}}, Scopes: []protocol.FaceScope{protocol.FaceScopeRunsRead}, Execute: commandRun},
 		{Name: "run-cancel", Description: "Cancel a foreground run", Args: []ArgumentSpec{{Name: "run", Required: true, Complete: completeRuns}}, Scopes: []protocol.FaceScope{protocol.FaceScopeRunsCancel}, Execute: commandRunCancel},

@@ -24,7 +24,7 @@ func TestChatRegistryAcceptedCancellationWinsCompletionRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cancelAdmission := registry.beginCancel(identity, cancel, cancelDigest, nil)
+	cancelAdmission := registry.beginCancel(identity, cancel, cancelDigest, nil, "")
 	if cancelAdmission.record == nil || cancelAdmission.target != chatAdmission.record || cancelAdmission.alreadyTerminal {
 		t.Fatalf("cancel admission = %+v", cancelAdmission)
 	}

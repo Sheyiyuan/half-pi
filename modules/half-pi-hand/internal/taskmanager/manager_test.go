@@ -187,6 +187,50 @@ func TestManagerTerminalCommitFailureWithholdsResultAndCancellation(t *testing.T
 	}
 }
 
+func TestManagerRetriesTerminalCommitWithoutReexecuting(t *testing.T) {
+	m, err := New(testConfig(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if _, err := m.db.Exec(`CREATE TABLE terminal_write_failures (task_id TEXT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	// FAIL 保留触发器的标记，第二次写入同一终态时即可正常提交。
+	if _, err := m.db.Exec(`CREATE TRIGGER fail_first_terminal_write BEFORE UPDATE OF status ON tasks
+		WHEN NEW.status = 'succeeded' AND NOT EXISTS (SELECT 1 FROM terminal_write_failures WHERE task_id = NEW.id)
+		BEGIN
+			INSERT INTO terminal_write_failures VALUES (NEW.id);
+			SELECT RAISE(FAIL, 'temporary terminal write failure');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	rpc := backgroundRPC("8989898989898989")
+	var executions atomic.Int32
+	if _, _, err := m.Start(rpc, "digest", func(context.Context, executor.ProgressFunc) *executor.ToolResult {
+		executions.Add(1)
+		return &executor.ToolResult{Success: true, Blocks: []executor.ResultBlock{{
+			Kind: executor.ResultBlockDiff, Content: "+retained across commit retry",
+		}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if task := waitTerminal(t, m, rpc.RunID); task.Status != protocol.TaskSucceeded || task.FinishedAt == 0 {
+		t.Fatalf("terminal state after retry = %+v", task)
+	}
+	blocks, err := m.ResultBlocks(rpc.RunID)
+	if err != nil || len(blocks) != 1 || blocks[0].Content != "+retained across commit retry" {
+		t.Fatalf("stored result after retry = %+v, %v", blocks, err)
+	}
+	var failures int
+	if err := m.db.QueryRow(`SELECT COUNT(*) FROM terminal_write_failures WHERE task_id = ?`, rpc.RunID).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 1 || executions.Load() != 1 {
+		t.Fatalf("terminal write failures = %d, tool executions = %d", failures, executions.Load())
+	}
+}
+
 func TestManagerResultProjectionFailurePreservesExecutionOutcome(t *testing.T) {
 	m, err := New(testConfig(t.TempDir()))
 	if err != nil {

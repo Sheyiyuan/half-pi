@@ -53,6 +53,9 @@ func (p *Peer) SendContext(ctx context.Context, env protocol.Envelope) (err erro
 		return err
 	}
 	defer p.releaseWriter()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	stamped, err := p.stampOutgoing(env)
 	if err != nil {
 		return err

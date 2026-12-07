@@ -31,9 +31,9 @@ func (c *Core) saveSessionLockedWithOutputs(pending *ToolBatchPending, evidence 
 }
 
 func (c *Core) saveFinalReplyLocked(ctx context.Context) error {
-	if requestctx.FaceChatCheckpoint(ctx) {
-		principalID, requestID := requestctx.PrincipalID(ctx), requestctx.RequestID(ctx)
-		if principalID == "" || requestID == "" {
+	if requestID := requestctx.FaceChatCheckpoint(ctx); requestID != "" {
+		principalID := requestctx.PrincipalID(ctx)
+		if principalID == "" {
 			return fmt.Errorf("Face Chat checkpoint requires a principal and request ID")
 		}
 		return c.saveSessionLockedWithCheckpoint(nil, principalID, requestID, nil)

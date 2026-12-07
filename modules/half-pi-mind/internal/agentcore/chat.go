@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
@@ -45,7 +47,7 @@ func toolsToDefs(tools []executor.Tool) []llm.ToolDef {
 	var defs []llm.ToolDef
 	for _, tool := range tools {
 		schema := tool.SchemaParameters()
-		if props, ok := schema["properties"].(map[string]any); ok && !tool.OwnsConfirm {
+		if props, ok := schema["properties"].(map[string]any); ok && !tool.OwnsConfirm && tool.Name != delegation.ToolName {
 			props["confirm"] = map[string]any{
 				"type": "boolean", "description": "设为 true 会在执行前请求用户确认，用于有风险的操作",
 			}
@@ -81,11 +83,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		})
 	}()
 
+	originalInput := input
 	input, err = c.admitMessage(ctx, traceMeta, input)
 	if err != nil {
 		return "", err
 	}
-	ctx, err = c.freezeChatReports(ctx, input)
+	ctx, err = c.freezeChatReports(ctx, input, originalInput)
 	if err != nil {
 		return "", fmt.Errorf("prepare Chat reports: %w", err)
 	}
@@ -97,6 +100,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		InputLength: len(input), InputDigest: corelifecycle.HashString(input),
 	})
 
+	var callSeq int
 	for step := 0; step < maxToolCallSteps; step++ {
 		responseIndex := step + 1
 		modelMeta := traceMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind")
@@ -126,7 +130,8 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			err = budgetErr
 			return "", err
 		}
-		if toolOutputState(ctx).expanded && !tooloutput.CanRead(ctx) {
+		outputState := toolOutputState(ctx)
+		if outputState.expanded && !tooloutput.CanRead(ctx, outputState.expandedTaskEvidence) {
 			err = fmt.Errorf("tool output authorization changed before provider dispatch")
 			return "", err
 		}
@@ -144,7 +149,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			err = fmt.Errorf("model report authorization changed before provider dispatch")
 			return "", err
 		}
-		if toolOutputState(ctx).expanded && !tooloutput.CanRead(ctx) {
+		if outputState.expanded && !tooloutput.CanRead(ctx, outputState.expandedTaskEvidence) {
 			err = fmt.Errorf("tool output authorization changed before provider dispatch")
 			return "", err
 		}
@@ -193,7 +198,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		}
 		var outputBudget *toolOutputBudget
 		if len(resp.ToolCalls) > 0 {
-			outputBudget, err = c.newToolOutputBudget(preflight, resp.Usage, assistantMsg)
+			outputBudget, err = c.newToolOutputBudget(ctx, preflight, resp.Usage, assistantMsg)
 			if err != nil {
 				return "", err
 			}
@@ -230,6 +235,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		clear(toolOutputState(ctx).pages)
 		evidence := make(map[int]*pendingToolOutput)
 		for _, call := range resp.ToolCalls {
+			callSeq++
 			cleanArgs, forceApproval := c.prepareToolArgs(call.Name, call.Args)
 			if c.Debug {
 				c.publish(events.LevelDebug, events.TypeToolCall, fmt.Sprintf("%s(%s)", call.Name, corelifecycle.HashDigest(cleanArgs)))
@@ -238,9 +244,13 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				transport.ToolCalled(ChatToolCall{Tool: call.Name, ArgsDigest: corelifecycle.HashDigest(cleanArgs), Args: append(json.RawMessage(nil), cleanArgs...)})
 			}
 			toolMeta := modelMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind")
-			toolCtx := executor.WithCatalogVersion(ctx, executor.CatalogVersion{
+			catalogVersion := executor.CatalogVersion{
 				Revision: preflight.environment.ToolRevision, Digest: preflight.environment.ToolDigest,
-			})
+			}
+			toolCtx := executor.WithCatalogVersion(ctx, catalogVersion)
+			if call.Name == delegation.ToolName {
+				toolCtx = delegation.WithCallSequence(toolCtx, callSeq, catalogVersion)
+			}
 			const captureLimit = store.MaxToolOutputCaptureBytes / 2
 			if limit := executor.FinalOutputLimit(toolCtx); limit == 0 || limit > captureLimit {
 				toolCtx = executor.WithFinalOutputLimit(toolCtx, captureLimit)
@@ -347,7 +357,8 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 	c.stateMu.RLock()
 	runtime := c.compactRuntime
 	c.stateMu.RUnlock()
-	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: toolsToDefs(c.Catalog().Tools())}
+	tools := toolsToDefs(c.Catalog().Tools())
+	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: visibleModelTools(ctx, tools)}
 	if runtime.MainMaxTokens > 0 {
 		req.MaxTokens = runtime.MainMaxTokens
 		if reserved := int(runtime.ReservedOutputTokens); reserved > 0 && reserved < req.MaxTokens {
@@ -380,6 +391,7 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 	if req.Tools, err = cloneToolDefs(req.Tools); err != nil {
 		return nil, modelReportContext{}, err
 	}
+	req.Tools = visibleModelTools(ctx, req.Tools)
 	reportContext := c.projectModelReports(ctx, req, runtime.InputBudget())
 	if err := validateModelRequest(req); err != nil {
 		return nil, modelReportContext{}, err
@@ -391,6 +403,14 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 		return nil, modelReportContext{}, fmt.Errorf("model request denied")
 	}
 	return req, reportContext, nil
+}
+
+func visibleModelTools(ctx context.Context, defs []llm.ToolDef) []llm.ToolDef {
+	if delegation.HasGrant(ctx) {
+		return defs
+	}
+	// 模型请求 Transformer 同样不能给没有宿主授权的 Chat 暴露委派工具。
+	return slices.DeleteFunc(defs, func(def llm.ToolDef) bool { return def.Name == delegation.ToolName })
 }
 
 func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Meta) (modelPreflight, error) {

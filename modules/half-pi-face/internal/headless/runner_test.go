@@ -269,3 +269,83 @@ func TestToolOutputDetailResultRejectsUncorrelatedEvidenceAndMalformedPage(t *te
 		})
 	}
 }
+
+func TestDelegationDetailRequiresBoundIDAndNegotiatedReports(t *testing.T) {
+	stamp := time.Unix(1, 0).UTC()
+	record := protocol.FaceDelegation{DelegationID: "actual", ParentChatID: "parent", HandID: "hand",
+		Status: protocol.FaceDelegationQueued, Version: 1, CreatedAt: stamp}
+	recordData, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tracked := detailQuery{operation: protocol.FaceOperationDelegationGet, delegation: "requested"}
+	if err := validateDetailResult(recordData, tracked); err == nil {
+		t.Fatal("Headless accepted a different delegation ID")
+	}
+	tracked.delegation = record.DelegationID
+	if err := validateDetailResult(recordData, tracked); err != nil {
+		t.Fatal(err)
+	}
+	page := protocol.FaceReportListResult{NewerCursor: "report", Reports: []protocol.FaceReport{{
+		ReportID: "report", SubjectID: "actual", SubjectKind: protocol.FaceReportSubjectDelegation,
+		ReportKind: protocol.FaceReportKindDelegationTerminal, Outcome: protocol.FaceReportOutcomeSucceeded,
+		CreatedAt: stamp, FinishedAt: stamp, Evidence: []protocol.FaceReportEvidenceRef{},
+	}}}
+	data, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reportQuery := detailQuery{operation: protocol.FaceOperationReportList}
+	negotiated := negotiatedDetails{reports: true}
+	if err := negotiated.validateResult(data, reportQuery); err == nil {
+		t.Fatal("reports-only Headless accepted a delegation report")
+	}
+	negotiated.delegations = true
+	if err := negotiated.validateResult(data, reportQuery); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestHeadlessRequiresDelegationApprovalNegotiation(t *testing.T) {
+	now := time.Now().UTC()
+	item := protocol.FaceDelegation{DelegationID: "delegation", ParentChatID: "chat", HandID: "hand",
+		Status: protocol.FaceDelegationAwaitingApproval, ApprovalID: "approval", Version: 2, CreatedAt: now, StartedAt: &now}
+	data, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approval := protocol.ApprovalRequest{ApprovalID: "approval", ConversationID: "conversation", RequestID: "chat",
+		Tool: "read_task_log", Reason: "inspect", ArgsDigest: "sha256:" + strings.Repeat("a", 64), ExpiresAt: now.Add(time.Minute),
+		Delegation: &protocol.DelegationApprovalBinding{DelegationID: "delegation", HandID: "hand", Step: 1, PolicyVersion: "worker-v1"}}
+	snapshot, err := protocol.NewEnvelope("snapshot", protocol.TypeFaceSnapshot, protocol.FaceSnapshot{
+		RequestID: "snapshot", Snapshot: protocol.ConversationSnapshot{PendingApprovals: []protocol.ApprovalSummary{approval}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(flags negotiatedDetails, wantError bool) {
+		t.Helper()
+		if err := flags.validateResult(data, detailQuery{operation: protocol.FaceOperationDelegationGet}); (err != nil) != wantError {
+			t.Fatalf("delegation result check = %v, want error %v", err, wantError)
+		}
+		if err := validateDetailResponse(*snapshot, nil, &flags); (err != nil) != wantError {
+			t.Fatalf("pending approval check = %v, want error %v", err, wantError)
+		}
+	}
+	check(negotiatedDetails{delegations: true}, true)
+	check(negotiatedDetails{delegations: true, delegationApprovals: true}, false)
+	item.ApprovalID, item.ApprovalGranted = "", true
+	data, err = json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flags := negotiatedDetails{delegations: true, delegationApprovals: true}
+	query := detailQuery{operation: protocol.FaceOperationDelegationGet}
+	if err := flags.validateResult(data, query); err == nil {
+		t.Fatal("Headless accepted unnegotiated approval grant state")
+	}
+	flags.delegationApprovalState = true
+	if err := flags.validateResult(data, query); err != nil {
+		t.Fatalf("negotiated approval grant state: %v", err)
+	}
+}

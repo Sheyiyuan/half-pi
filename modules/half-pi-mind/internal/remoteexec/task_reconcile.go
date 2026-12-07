@@ -24,11 +24,12 @@ type TaskReconcileCandidate struct {
 	TaskID    string
 	SessionID string
 	Failures  int
+	DueAt     time.Time
 }
 
 // TaskReconcileStore 针对已知未确认任务查询和记录对账时间。
 type TaskReconcileStore interface {
-	NextTaskReconciliation(context.Context, string, time.Time) (TaskReconcileCandidate, bool, error)
+	NextTaskReconciliation(context.Context, string) (TaskReconcileCandidate, bool, error)
 	ScheduleTaskReconciliation(context.Context, string, string, time.Time, int) error
 	WakeTaskReconciliations(context.Context, string, time.Time) error
 }
@@ -66,19 +67,29 @@ func (r *TaskReconciler) WakeHand(peer *hub.Peer) {
 func (r *TaskReconciler) Run(ctx context.Context) {
 	ticker := time.NewTicker(r.interval)
 	defer ticker.Stop()
+	dueTimer := time.NewTimer(r.interval)
+	dueTimer.Stop()
+	defer dueTimer.Stop()
 	var workers sync.WaitGroup
 	defer workers.Wait()
 	finished := make(chan string, maxTaskReconcileParallel)
 	running := make(map[string]bool, maxTaskReconcileParallel)
 	var lastHand string
 	for ctx.Err() == nil {
+		var due <-chan time.Time
 		if len(running) < maxTaskReconcileParallel {
-			lastHand = r.dispatch(ctx, lastHand, running, finished, &workers)
+			var nextDue time.Time
+			lastHand, nextDue = r.dispatch(ctx, lastHand, running, finished, &workers)
+			if len(running) < maxTaskReconcileParallel && !nextDue.IsZero() {
+				dueTimer.Reset(time.Until(nextDue))
+				due = dueTimer.C
+			}
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+		case <-due:
 		case handID := <-finished:
 			delete(running, handID)
 		case peer := <-r.wakes:
@@ -89,16 +100,18 @@ func (r *TaskReconciler) Run(ctx context.Context) {
 				r.observeError(ctx, err)
 			}
 		}
+		dueTimer.Stop()
 	}
 }
 
-func (r *TaskReconciler) dispatch(ctx context.Context, lastHand string, running map[string]bool, finished chan<- string, workers *sync.WaitGroup) string {
+func (r *TaskReconciler) dispatch(ctx context.Context, lastHand string, running map[string]bool, finished chan<- string, workers *sync.WaitGroup) (string, time.Time) {
 	peers := r.tasks.hub.PeersByType(hub.PeerHand)
 	slices.SortFunc(peers, func(a, b *hub.Peer) int { return strings.Compare(a.ID, b.ID) })
 	start, found := slices.BinarySearchFunc(peers, lastHand, func(peer *hub.Peer, id string) int { return strings.Compare(peer.ID, id) })
 	if found {
 		start++
 	}
+	var nextDue time.Time
 	// 每次扫描从上一个设备继续，确保后面的设备不会被热门设备挡住。
 	for offset := 0; offset < min(maxTaskReconcileScan, len(peers)); offset++ {
 		if len(running) == maxTaskReconcileParallel || ctx.Err() != nil {
@@ -110,7 +123,7 @@ func (r *TaskReconciler) dispatch(ctx context.Context, lastHand string, running 
 			continue
 		}
 		scanCtx, cancel := context.WithTimeout(ctx, r.timeout)
-		candidate, ok, err := r.store.NextTaskReconciliation(scanCtx, peer.ID, time.Now())
+		candidate, ok, err := r.store.NextTaskReconciliation(scanCtx, peer.ID)
 		cancel()
 		if err != nil {
 			r.observeError(ctx, err)
@@ -119,29 +132,37 @@ func (r *TaskReconciler) dispatch(ctx context.Context, lastHand string, running 
 		if !ok {
 			continue
 		}
+		if candidate.DueAt.After(time.Now()) {
+			if nextDue.IsZero() || candidate.DueAt.Before(nextDue) {
+				nextDue = candidate.DueAt
+			}
+			continue
+		}
 		running[peer.ID] = true
 		workers.Go(func() {
 			r.reconcileTask(ctx, peer, candidate)
 			finished <- peer.ID
 		})
 	}
-	return lastHand
+	return lastHand, nextDue
 }
 
 func (r *TaskReconciler) reconcileTask(ctx context.Context, peer *hub.Peer, candidate TaskReconcileCandidate) {
+	started := time.Now()
 	queryCtx, cancel := context.WithTimeout(ctx, r.timeout)
 	err := r.tasks.reconcileTask(queryCtx, peer, candidate)
 	cancel()
 	if ctx.Err() != nil {
 		return
 	}
-	failures, delay := 0, r.interval
+	failures, next := 0, started.Add(r.interval)
 	if err != nil {
 		failures = min(max(candidate.Failures, 0)+1, 5)
-		delay = min(r.interval*time.Duration(1<<(failures-1)), maxTaskReconcileBackoff)
+		delay := min(r.interval*time.Duration(1<<(failures-1)), maxTaskReconcileBackoff)
+		next = time.Now().Add(delay)
 	}
 	scheduleCtx, cancel := context.WithTimeout(ctx, r.timeout)
-	scheduleErr := r.store.ScheduleTaskReconciliation(scheduleCtx, candidate.TaskID, peer.ID, time.Now().Add(delay), failures)
+	scheduleErr := r.store.ScheduleTaskReconciliation(scheduleCtx, candidate.TaskID, peer.ID, next, failures)
 	cancel()
 	if scheduleErr != nil {
 		r.observeError(ctx, scheduleErr)

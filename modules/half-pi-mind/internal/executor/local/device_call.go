@@ -13,6 +13,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 )
@@ -20,6 +21,18 @@ import (
 func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCallOptions) (toolResult *executor.ToolResult) {
 	if bridge == nil || bridge.Authority == nil || bridge.Runs == nil || bridge.Hub == nil || bridge.ActiveHand == nil || bridge.PrepareRemote == nil {
 		return &executor.ToolResult{Error: "远程执行系统未初始化"}
+	}
+	sessionID := ""
+	// 辅助执行（如路径补全）不归属任何 conversation，避免投影成用户可见 run。
+	if bridge.SessionID != nil && !requestctx.Auxiliary(ctx) {
+		sessionID = bridge.SessionID()
+	}
+	step, err := delegation.DispatchStep(ctx, sessionID, params.HandID)
+	if err != nil {
+		return &executor.ToolResult{Error: "委派调用超出已绑定的会话、设备或步骤"}
+	}
+	if step.DelegationID != "" && (params.Tool != "list_files" || params.Background) {
+		return &executor.ToolResult{Error: "委派调用仅支持已绑定工作区的只读文件列表"}
 	}
 	// 1. 确定目标 Hand
 	handID := params.HandID
@@ -33,6 +46,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
 	if peer == nil || peer.Type != hub.PeerHand {
 		return deviceCallFailure(remoteexec.ErrHandOffline)
+	}
+	if step.DelegationID != "" && (peer.Info == nil || corelifecycle.HashString(peer.Info.WorkDir) != step.WorkspaceDigest) {
+		return deviceCallFailure(remoteexec.ErrDeviceWorkspaceChanged)
 	}
 
 	// 2. 生成完整执行摘要，再进入 conversation 级审批。
@@ -64,7 +80,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 		if params.TaskTimeoutMs <= 0 || params.TaskTimeoutMs > protocol.MaxTaskRuntimeMS {
 			return &executor.ToolResult{Error: fmt.Sprintf("task_timeout_ms 必须在 1 到 %d 之间", protocol.MaxTaskRuntimeMS)}
 		}
-		if bridge.SessionID == nil || bridge.SessionID() == "" {
+		if sessionID == "" {
 			return &executor.ToolResult{Error: "后台任务需要有效会话"}
 		}
 		rpc.Background = &protocol.RPCBackgroundOptions{TaskID: runID, MaxRuntimeMS: params.TaskTimeoutMs}
@@ -73,7 +89,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	if err != nil {
 		return deviceCallFailure(err)
 	}
-	if advertised == nil && requestctx.Auxiliary(ctx) {
+	if advertised == nil && (requestctx.Auxiliary(ctx) || step.DelegationID != "") {
 		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
 	}
 	definition, knownContract, err := remoteToolDefinition(bridge, params.Tool, advertised)
@@ -103,6 +119,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 		decoder.UseNumber()
 		if err := decoder.Decode(&frozenArgs); err != nil {
 			return "", err
+		}
+		if step.DelegationID != "" && frozenArgs["workspace_only"] != true {
+			return "", delegation.ErrForbidden
 		}
 		rpc.Args = frozenArgs
 		return protocol.RPCApprovalDigest(rpc, handID)
@@ -150,15 +169,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	rpc.DeadlineAt = deadline.UnixMilli()
 
 	// 3. 创建 run 并发送 RPC
-	sessionID := ""
 	mode := ""
-	if bridge.SessionID != nil {
-		sessionID = bridge.SessionID()
-	}
-	// 辅助执行（如路径补全）不归属任何 conversation，避免投影成用户可见 run。
-	if requestctx.Auxiliary(ctx) {
-		sessionID = ""
-	}
 	if bridge.Mode != nil {
 		mode = bridge.Mode()
 	}
@@ -175,7 +186,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	metadata := remoteexec.AuditMetadata{
 		RequestID: requestctx.RequestID(ctx), ArgsDigest: digest,
 		ApprovalSource: approvalSource, ApprovalMode: mode, ApprovalReason: reason,
-		DetailMode: detailMode,
+		DetailMode: detailMode, DelegationStep: step,
 	}
 	if remotePrepared != nil {
 		frozen := remotePrepared.Frozen()
@@ -185,7 +196,11 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	}
 	var createErr error
 	if params.Background && !blocked {
-		createErr = bridge.Runs.CreateTaskForPeer(runID, sessionID, handID, peer.SessionID(), params.Tool, metadata, remoteexec.Task{DetailMode: detailMode})
+		task := remoteexec.Task{DetailMode: detailMode}
+		if advertised != nil && knownContract {
+			task.WorkspaceDigest, task.ContractDigest = binding.Digests()
+		}
+		createErr = bridge.Runs.CreateTaskForPeer(runID, sessionID, handID, peer.SessionID(), params.Tool, metadata, task)
 	} else {
 		createErr = bridge.Runs.CreateForPeer(runID, sessionID, handID, peer.SessionID(), params.Tool, metadata)
 	}
@@ -230,6 +245,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	}
 
 	if err := bridge.Runs.Transition(runID, protocol.RunSent); err != nil {
+		if errors.Is(err, delegation.ErrStateChanged) || errors.Is(err, delegation.ErrForbidden) {
+			err = errors.Join(err, bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, "委派已停止派发"))
+		}
 		if params.Background {
 			return failBackgroundStart(bridge, runID, sessionID, "发送状态更新失败: "+err.Error())
 		}

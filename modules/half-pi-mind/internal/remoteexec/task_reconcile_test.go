@@ -18,10 +18,12 @@ type scheduledTaskFixture struct {
 	scheduled chan int
 }
 
-func (s *scheduledTaskFixture) NextTaskReconciliation(_ context.Context, _ string, now time.Time) (TaskReconcileCandidate, bool, error) {
+func (s *scheduledTaskFixture) NextTaskReconciliation(_ context.Context, _ string) (TaskReconcileCandidate, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.candidate, !s.next.After(now), nil
+	candidate := s.candidate
+	candidate.DueAt = s.next
+	return candidate, true, nil
 }
 
 func (s *scheduledTaskFixture) ScheduleTaskReconciliation(_ context.Context, _, _ string, next time.Time, failures int) error {
@@ -40,6 +42,15 @@ func (s *scheduledTaskFixture) WakeTaskReconciliations(_ context.Context, _ stri
 }
 
 func TestTaskReconcilerWakesBackedOffOnlineTask(t *testing.T) {
+	testTaskReconcilerDispatch(t, time.Hour, true)
+}
+
+func TestTaskReconcilerDispatchesAtPersistedDeadline(t *testing.T) {
+	testTaskReconcilerDispatch(t, 100*time.Millisecond, false)
+}
+
+func testTaskReconcilerDispatch(t *testing.T, delay time.Duration, wake bool) {
+	t.Helper()
 	authority, hand, peer := newCancelAuthority(t, "reconcile-hand", NewRegistry())
 	const taskID = "reconcile-task"
 	const sessionID = "reconcile-session"
@@ -53,7 +64,7 @@ func TestTaskReconcilerWakesBackedOffOnlineTask(t *testing.T) {
 	}
 	schedule := &scheduledTaskFixture{
 		candidate: TaskReconcileCandidate{TaskID: taskID, SessionID: sessionID, Failures: 3},
-		next:      now.Add(time.Hour), scheduled: make(chan int, 1),
+		next:      now.Add(delay), scheduled: make(chan int, 1),
 	}
 	reconciler := NewTaskReconciler(NewTaskService(authority, store), schedule, nil)
 	reconciler.interval = time.Hour
@@ -72,7 +83,9 @@ func TestTaskReconcilerWakesBackedOffOnlineTask(t *testing.T) {
 		}
 	})
 	_ = hand.Conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	reconciler.WakeHand(peer)
+	if wake {
+		reconciler.WakeHand(peer)
+	}
 	env, err := hand.Read()
 	if err != nil || env.Type != protocol.TypeTaskStatusReq {
 		t.Fatalf("background status query = %+v, %v", env, err)
@@ -80,6 +93,9 @@ func TestTaskReconcilerWakesBackedOffOnlineTask(t *testing.T) {
 	request, err := protocol.DecodePayload[protocol.TaskStatusReq](&env)
 	if err != nil || request.TaskID != taskID {
 		t.Fatalf("status query payload = %+v, %v", request, err)
+	}
+	if !wake && time.Now().Before(now.Add(delay)) {
+		t.Fatal("background queried before the persisted deadline")
 	}
 	reply, err := protocol.NewEnvelope(request.ID, protocol.TypeTaskStatusResp, protocol.TaskStatusResp{
 		ID: request.ID, TaskID: taskID, Tool: "exec_command", Status: protocol.TaskSucceeded,

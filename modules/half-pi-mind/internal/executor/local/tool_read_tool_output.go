@@ -50,5 +50,5 @@ func readToolOutput(ctx context.Context, args json.RawMessage) *executor.ToolRes
 	}
 	// 正文只在本 Chat 的模型上下文重新鉴权后读取，工具历史保存页元数据。
 	page.Details = ""
-	return jsonToolResult(page)
+	return jsonToolResult(page.ToolOutputPage)
 }

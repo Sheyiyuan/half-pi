@@ -208,7 +208,7 @@ func TestToolLoopHardBudgetSpillsOutputAndAllowsFinalReply(t *testing.T) {
 	}
 	_, suffix, _ := strings.Cut(messages[2].Content, "output_id=")
 	outputID, _, _ := strings.Cut(suffix, " ")
-	page, err := db.ReadToolOutput(ctx, session.GroupID, sessionID, outputID, 0, 32)
+	page, err := db.ReadToolOutput(ctx, store.ToolOutputAccess{GroupID: session.GroupID, ConversationID: sessionID}, outputID, 0, 32)
 	if err != nil || !strings.HasPrefix(page.Details, "large tool output ") ||
 		len(messages[2].Content) > toolOutputInlineLimit || !strings.Contains(messages[2].CompactProjection, outputID) {
 		t.Fatalf("tool evidence summary=%q, page=%+v, err=%v", messages[2].Content, page, err)

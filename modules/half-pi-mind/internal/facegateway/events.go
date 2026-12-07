@@ -90,6 +90,7 @@ func (g *Gateway) PublishApprovalFinished(request protocol.ApprovalRequest, stat
 			typ: protocol.FaceEventApprovalResolved, source: "approval", message: "Approval resolved",
 			data: protocol.ApprovalResolvedEventData{
 				ApprovalID: request.ApprovalID, Decision: resolution.Decision, Actor: resolution.Actor.ID,
+				Delegation: request.Delegation,
 			},
 		})
 	}
@@ -239,6 +240,7 @@ type domainEvent struct {
 	level          protocol.FaceEventLevel
 	message        string
 	data           any
+	ruleDelegation bool
 }
 
 func (g *Gateway) publish(event domainEvent) {
@@ -324,5 +326,25 @@ func (g *Gateway) matchesLocked(state *connection, event domainEvent) bool {
 	if event.typ == protocol.FaceEventReportChanged {
 		return g.matchesReportLocked(state, event)
 	}
+	if event.typ == protocol.FaceEventDelegationChanged {
+		return g.matchesDelegationLocked(state, event.ruleDelegation)
+	}
+	if delegationApprovalEvent(event.data) {
+		if _, ok := state.features[protocol.FaceFeatureDelegationApprovals]; !ok || !canResolveDelegationApproval(state.identity) {
+			return false
+		}
+		return state.identity.ID == state.peer.PrincipalID && g.canCurrentFaceResolveDelegationApproval(state.identity)
+	}
 	return true
+}
+
+func delegationApprovalEvent(data any) bool {
+	switch approval := data.(type) {
+	case protocol.ApprovalRequestedEventData:
+		return approval.Delegation != nil
+	case protocol.ApprovalResolvedEventData:
+		return approval.Delegation != nil
+	default:
+		return false
+	}
 }

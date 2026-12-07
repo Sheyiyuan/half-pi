@@ -11,7 +11,9 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 )
 
@@ -68,6 +70,81 @@ func TestChatScopedToolAndLongPurpose(t *testing.T) {
 	if len(guard.purpose) > executor.MaxInvocationPurposeBytes || !utf8.ValidString(guard.purpose) ||
 		strings.Contains(guard.purpose, exampleKey) || !strings.Contains(guard.purpose, "<redacted>") {
 		t.Fatal("tool purpose was not safely bounded and redacted")
+	}
+}
+
+func TestRemotePreparationPreservesFrozenPurposeForReview(t *testing.T) {
+	const fallback = "remote execution via Hand"
+	for _, tc := range []struct {
+		name, input, wantPurpose string
+		incomplete, direct       bool
+	}{
+		{name: "outer purpose", input: "检查文档状态", wantPurpose: "检查文档状态"},
+		{name: "redacted purpose", input: "api_key=synthetic-test-value", wantPurpose: "api_key=<redacted>", incomplete: true},
+		{name: "direct preparation", wantPurpose: fallback, direct: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			definition := executor.Tool{
+				Name: "metadata_review_stub",
+				PolicyCheck: func(json.RawMessage, *security.Policy) (executor.Decision, string) {
+					return executor.DecisionConfirm, "stub metadata requires review"
+				},
+			}
+			var core *Core
+			var prepared *executor.PreparedExternal
+			var terminal executor.Result
+			prepare := func(ctx context.Context) {
+				prepared, terminal = core.PrepareRemoteTool(ctx, executor.Invocation{
+					Tool: definition.Name, TargetNode: "test-hand", Purpose: fallback,
+				}, definition, func(frozen executor.FrozenInvocation) (string, error) {
+					return frozen.ArgsDigest, nil
+				})
+			}
+			catalog := executor.NewCatalog()
+			catalog.MustRegister(definition)
+			catalog.MustRegister(executor.Tool{Name: "remote_wrapper_stub", Execute: func(ctx context.Context, _ json.RawMessage) *executor.ToolResult {
+				prepare(ctx)
+				return &executor.ToolResult{Success: true}
+			}})
+			var err error
+			core, err = NewWithCatalog(nil, nil, catalog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = core.CloseLifecycle(context.Background()) })
+			if err := core.SetMode("review"); err != nil {
+				t.Fatal(err)
+			}
+			provider := llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{Content: `{
+				"schema_version":1,"decision":"require_user","reason_code":"ambiguous_intent","summary":"confirm metadata","policy_version":"v1"}`}})
+			reviewer, err := mindlifecycle.NewAIReviewer(provider, mindlifecycle.ReviewerConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			core.SetReviewer(reviewer)
+			approver := &recordingToolApprover{}
+			core.SetApprover(approver)
+
+			if tc.direct {
+				prepare(t.Context())
+			} else if result := core.executeTool(t.Context(), "remote_wrapper_stub", nil, false, tc.input); !result.Success {
+				t.Fatalf("outer invocation failed: %+v", result)
+			}
+			if prepared == nil {
+				t.Fatalf("remote preparation failed: %+v", terminal)
+			}
+			frozen := prepared.Frozen()
+			if frozen.Purpose != tc.wantPurpose || frozen.PurposeIncomplete != tc.incomplete {
+				t.Fatalf("unexpected frozen purpose %q, incomplete=%t", frozen.Purpose, frozen.PurposeIncomplete)
+			}
+			wantReviewerCalls := 1
+			if tc.incomplete {
+				wantReviewerCalls = 0
+			}
+			if provider.Calls() != wantReviewerCalls || approver.calls != 1 {
+				t.Fatalf("reviewer calls=%d, user approvals=%d", provider.Calls(), approver.calls)
+			}
+		})
 	}
 }
 

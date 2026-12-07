@@ -31,6 +31,7 @@ type requestRecord struct {
 	operation       protocol.FaceOperation
 	digest          [sha256.Size]byte
 	conversationID  string
+	chatID          string
 	accepted        protocol.FaceAccepted
 	result          protocol.FaceResult
 	startedAt       time.Time
@@ -56,6 +57,20 @@ type requestRecord struct {
 	toolProgressLen atomic.Int64
 	toolOrdinal     atomic.Int64
 	currentTool     atomic.Int64
+}
+
+func (record *requestRecord) correlationID() string {
+	if record.chatID != "" {
+		return record.chatID
+	}
+	return record.key.requestID
+}
+
+func (record *requestRecord) correlationAlias() string {
+	if record.correlationID() == record.key.requestID {
+		return ""
+	}
+	return record.chatID
 }
 
 type streamResponseState struct {
@@ -133,12 +148,13 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 		}
 	}
 	var reportWatermark int64
+	chatID := request.RequestID
 	if r.store != nil {
-		inserted, watermark, err := r.store.CreateFaceChatReceiptWithReportWatermark(store.FaceChatReceipt{
+		correlationID, watermark, err := r.store.CreateFaceChatReceiptWithReportWatermark(store.FaceChatReceipt{
 			PrincipalID: key.identityID, RequestID: key.requestID, ConversationID: request.ConversationID,
 			Digest: digest, AcceptedAt: now,
 		})
-		if err != nil || !inserted {
+		if err != nil || correlationID == "" {
 			if lease != nil {
 				lease.Release()
 			}
@@ -150,11 +166,12 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 			return chatReceiptStorageError()
 		}
 		reportWatermark = watermark
+		chatID = correlationID
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	record := &requestRecord{
 		key: key, operation: protocol.FaceOperationChat, digest: digest,
-		conversationID: request.ConversationID,
+		conversationID: request.ConversationID, chatID: chatID,
 		accepted: protocol.FaceAccepted{
 			RequestID: request.RequestID, ConversationID: request.ConversationID,
 			Operation: protocol.FaceOperationChat,
@@ -162,6 +179,7 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 		startedAt: now, ctx: ctx, cancel: cancel, lease: lease, compactErrors: compactErrors,
 		reportWatermark: reportWatermark,
 	}
+	record.accepted.ChatID = record.correlationAlias()
 	r.requests[key] = record
 	r.active[request.ConversationID] = record
 	r.attachChatWaiterLocked(record, waiter)
@@ -263,7 +281,7 @@ func (r *chatRegistry) emitStreamChunk(record *requestRecord, responseIndex int,
 	}
 	record.streamSeq++
 	return protocol.FaceChatDelta{
-		ConversationID: record.conversationID, RequestID: record.key.requestID,
+		ConversationID: record.conversationID, RequestID: record.correlationID(),
 		ResponseIndex: responseIndex, Seq: record.streamSeq, Offset: offset, Delta: delta,
 	}, nil
 }
@@ -285,12 +303,15 @@ func (r *chatRegistry) completeStreamResponse(record *requestRecord, responseInd
 	return nil
 }
 
-func (r *chatRegistry) streamSnapshot(conversationID, requestID string) (protocol.ChatStreamGetResult, bool) {
+func (r *chatRegistry) streamSnapshot(conversationID, requestID, legacyPrincipalID string) (protocol.ChatStreamGetResult, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked(time.Now().UTC())
+	if r.ambiguousLegacyChatTarget(conversationID, requestID, legacyPrincipalID) {
+		return protocol.ChatStreamGetResult{}, false
+	}
 	for _, record := range r.requests {
-		if record.operation != protocol.FaceOperationChat || record.conversationID != conversationID || record.key.requestID != requestID || record.unconfirmed {
+		if record.operation != protocol.FaceOperationChat || record.conversationID != conversationID || record.correlationID() != requestID || record.unconfirmed {
 			continue
 		}
 		result := protocol.ChatStreamGetResult{
@@ -311,15 +332,24 @@ func (r *chatRegistry) streamSnapshot(conversationID, requestID string) (protoco
 	return protocol.ChatStreamGetResult{}, false
 }
 
+// 旧客户端没有携带自己原请求 ID 和共享关联 ID 两个字段的能力。
+func (r *chatRegistry) ambiguousLegacyChatTarget(conversationID, targetID, legacyPrincipalID string) bool {
+	if legacyPrincipalID == "" {
+		return false
+	}
+	owned := r.requests[requestKey{identityID: legacyPrincipalID, requestID: targetID}]
+	return owned != nil && owned.operation == protocol.FaceOperationChat && owned.conversationID == conversationID && owned.correlationID() != targetID
+}
+
 func streamEndLocked(record *requestRecord, result protocol.FaceResult) protocol.FaceChatStreamEnd {
 	return protocol.FaceChatStreamEnd{
-		ConversationID: record.conversationID, RequestID: record.key.requestID,
+		ConversationID: record.conversationID, RequestID: record.correlationID(),
 		LastSeq: record.streamSeq, ResponseCount: len(record.streamResponses),
 		Complete: result.Status == protocol.FaceResultSucceeded, Status: result.Status,
 	}
 }
 
-func (r *chatRegistry) beginCancel(identity protocol.FaceIdentity, request protocol.FaceChatCancel, digest [sha256.Size]byte, origin *connection) cancelAdmission {
+func (r *chatRegistry) beginCancel(identity protocol.FaceIdentity, request protocol.FaceChatCancel, digest [sha256.Size]byte, origin *connection, legacyPrincipalID string) cancelAdmission {
 	now := time.Now().UTC()
 	key := requestKey{identityID: identity.ID, requestID: request.RequestID}
 	r.mu.Lock()
@@ -331,16 +361,19 @@ func (r *chatRegistry) beginCancel(identity protocol.FaceIdentity, request proto
 	if conflict, found := r.durableRequestConflict(key); found {
 		return cancelAdmission{requestAdmission: conflict}
 	}
+	if r.ambiguousLegacyChatTarget(request.ConversationID, request.TargetRequestID, legacyPrincipalID) {
+		return cancelAdmission{requestAdmission: requestAdmission{code: protocol.FaceErrorInvalidRequest, message: "Chat target is ambiguous; use the conversation Chat ID"}}
+	}
 
 	target := r.active[request.ConversationID]
-	if target != nil && target.key.requestID != request.TargetRequestID {
+	if target != nil && target.correlationID() != request.TargetRequestID {
 		target = nil
 	}
 	alreadyTerminal := false
 	if target == nil {
 		for _, candidate := range r.requests {
 			if candidate.operation == protocol.FaceOperationChat && candidate.conversationID == request.ConversationID &&
-				candidate.key.requestID == request.TargetRequestID && candidate.terminal {
+				candidate.correlationID() == request.TargetRequestID && candidate.terminal {
 				target = candidate
 				alreadyTerminal = true
 				break
@@ -445,6 +478,7 @@ func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceR
 			Error: "Chat was cancelled",
 		}
 	}
+	result.ChatID = record.correlationAlias()
 	var err error
 	if r.store != nil {
 		err = r.store.CompleteFaceChatReceipt(record.key.identityID, result, time.Now().UTC())
@@ -498,7 +532,7 @@ func (r *chatRegistry) activeChats(conversationID string) []protocol.ChatSummary
 	if record == nil {
 		return []protocol.ChatSummary{}
 	}
-	return []protocol.ChatSummary{{RequestID: record.key.requestID, StartedAt: record.startedAt}}
+	return []protocol.ChatSummary{{RequestID: record.correlationID(), StartedAt: record.startedAt}}
 }
 
 func (r *chatRegistry) pruneLocked(now time.Time) {

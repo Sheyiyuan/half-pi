@@ -84,7 +84,10 @@ type Manager struct {
 	closed      bool
 }
 
-const closeWait = 2 * time.Second
+const (
+	closeWait            = 2 * time.Second
+	terminalCommitBudget = 750 * time.Millisecond
+)
 
 // New 创建任务目录、数据库和日志目录，并将上次进程遗留任务标记为 lost。
 func New(cfg Config) (_ *Manager, newErr error) {
@@ -379,9 +382,34 @@ func (m *Manager) finishRun(id string, status protocol.TaskStatus, errMsg, block
 }
 
 func (m *Manager) finish(id string, status protocol.TaskStatus, errMsg, blocks, resultErr string) error {
-	update, err := m.db.Exec(`UPDATE tasks SET status = ?, started_at = max(started_at, created_at),
+	// 工具已经结束。仅重试同一份冻结终态，取消执行不应取消结果提交。
+	finishedAt := time.Now().UnixMilli()
+	ctx, cancel := context.WithTimeout(context.Background(), terminalCommitBudget)
+	defer cancel()
+	delay := 25 * time.Millisecond
+	for {
+		err := m.commitTerminal(ctx, id, status, finishedAt, errMsg, blocks, resultErr)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if delay == 25*time.Millisecond {
+			m.cfg.Logger.Warn("retry task terminal commit", "task_id", id, "error", err)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		delay = min(delay*2, 125*time.Millisecond)
+	}
+}
+
+func (m *Manager) commitTerminal(ctx context.Context, id string, status protocol.TaskStatus, finishedAt int64, errMsg, blocks, resultErr string) error {
+	update, err := m.db.ExecContext(ctx, `UPDATE tasks SET status = ?, started_at = max(started_at, created_at),
 		finished_at = max(started_at, created_at, ?), error = ?, result_blocks = ?, result_error = ?
-		WHERE id = ? AND status IN (?, ?)`, status, time.Now().UnixMilli(), errMsg, blocks, resultErr, id,
+		WHERE id = ? AND status IN (?, ?)`, status, finishedAt, errMsg, blocks, resultErr, id,
 		protocol.TaskPending, protocol.TaskRunning)
 	if err != nil {
 		return fmt.Errorf("commit task terminal state: %w", err)
@@ -391,12 +419,12 @@ func (m *Manager) finish(id string, status protocol.TaskStatus, errMsg, blocks, 
 		return fmt.Errorf("verify task terminal commit: %w", err)
 	}
 	if rows == 0 {
-		task, err := m.Status(id)
-		if err != nil {
+		var current protocol.TaskStatus
+		if err := m.db.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, id).Scan(&current); err != nil {
 			return fmt.Errorf("verify unchanged task terminal state: %w", err)
 		}
-		if !protocol.IsTerminalTaskStatus(task.Status) {
-			return fmt.Errorf("task terminal commit did not update %s", task.Status)
+		if !protocol.IsTerminalTaskStatus(current) {
+			return fmt.Errorf("task terminal commit did not update %s", current)
 		}
 	}
 	return nil

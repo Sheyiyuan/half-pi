@@ -15,6 +15,55 @@ func (chat *chatState) active() bool {
 	return !chat.Terminal && !chat.Unconfirmed
 }
 
+func (flow *sendFlow) chatKey() string {
+	if flow.ChatID != "" {
+		return flow.ChatID
+	}
+	return flow.ChatRequestID
+}
+
+func (m *Model) outgoingChatKey(requestID string) string {
+	if flow := m.outgoingChats[requestID]; flow != nil {
+		return flow.chatKey()
+	}
+	return requestID
+}
+
+func (m *Model) hasOutgoingChat(conversationID, chatID string) bool {
+	for _, flow := range m.outgoingChats {
+		if flow.ConversationID == conversationID && flow.chatKey() == chatID {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) bindOutgoingChat(conversation *conversationState, requestID, alias string) *chatState {
+	chatID := alias
+	if chatID == "" {
+		chatID = requestID
+	}
+	flow := m.outgoingChats[requestID]
+	if flow != nil && flow.chatKey() != chatID {
+		oldKey := flow.chatKey()
+		if provisional := conversation.Chats[oldKey]; provisional != nil && conversation.Chats[chatID] == nil {
+			provisional.RequestID = chatID
+			conversation.Chats[chatID] = provisional
+			if index := slices.Index(conversation.ChatOrder, oldKey); index >= 0 {
+				conversation.ChatOrder[index] = chatID
+			}
+		}
+		delete(conversation.Chats, oldKey)
+		conversation.ChatOrder = slices.DeleteFunc(conversation.ChatOrder, func(id string) bool { return id == oldKey })
+		flow.ChatID = chatID
+	}
+	chat := ensureChat(conversation, chatID)
+	if flow != nil {
+		chat.UserText = flow.Text
+	}
+	return chat
+}
+
 func markChatUnconfirmed(conversation *conversationState, requestID, message string) {
 	if conversation == nil {
 		return
@@ -32,7 +81,7 @@ func (m *Model) installPendingChats(conversation *conversationState, pending []p
 		chat.Accepted, chat.Sending = true, false
 	}
 	for id, chat := range conversation.Chats {
-		if _, ok := active[id]; !ok && chat.active() && m.outgoingChats[id] == nil {
+		if _, ok := active[id]; !ok && chat.active() && !m.hasOutgoingChat(conversation.Summary.ConversationID, id) {
 			delete(conversation.Chats, id)
 		}
 	}
@@ -48,10 +97,10 @@ func (m *Model) queryOutgoingChatReceipts(conversationID string) []tea.Cmd {
 		if flow.ConversationID != conversationID || m.chatReceiptRequestPending(conversationID, id) {
 			continue
 		}
-		chat := ensureChat(conversation, id)
+		chat := ensureChat(conversation, flow.chatKey())
 		chat.UserText = flow.Text
 		if !m.hasFeature(protocol.FaceFeatureChatReceipts) || !m.hasScope(protocol.FaceScopeChat) {
-			markChatUnconfirmed(conversation, id, chatOutcomeUnconfirmed)
+			markChatUnconfirmed(conversation, flow.chatKey(), chatOutcomeUnconfirmed)
 			continue
 		}
 		requestID, err := m.nextRequestID()
@@ -65,7 +114,7 @@ func (m *Model) queryOutgoingChatReceipts(conversationID string) []tea.Cmd {
 			}
 		}
 		if err != nil {
-			markChatUnconfirmed(conversation, id, chatOutcomeUnconfirmed)
+			markChatUnconfirmed(conversation, flow.chatKey(), chatOutcomeUnconfirmed)
 		}
 	}
 	return commands
@@ -92,11 +141,14 @@ func (m *Model) applyChatReceipt(pending pendingRequest, receipt protocol.ChatRe
 	if flow == nil || conversation == nil {
 		return nil
 	}
+	if receipt.State != protocol.FaceChatReceiptUnknown {
+		m.bindOutgoingChat(conversation, pending.TargetID, receipt.ChatID)
+	}
 	switch receipt.State {
 	case protocol.FaceChatReceiptActive:
 		cmd, err := m.sendChat(flow)
 		if err == nil {
-			chat := ensureChat(conversation, pending.TargetID)
+			chat := ensureChat(conversation, flow.chatKey())
 			chat.Accepted, chat.Unconfirmed, chat.Error = true, false, ""
 			m.refreshViewport(false)
 			return cmd
@@ -104,16 +156,16 @@ func (m *Model) applyChatReceipt(pending pendingRequest, receipt protocol.ChatRe
 	case protocol.FaceChatReceiptTerminal:
 		return m.finishChat(pending.ConversationID, *receipt.Result)
 	case protocol.FaceChatReceiptHistoryCommitted:
-		markChatUnconfirmed(conversation, pending.TargetID,
+		markChatUnconfirmed(conversation, flow.chatKey(),
 			fmt.Sprintf("Chat wrote message %d. The command outcome is unconfirmed.", receipt.HistorySeq))
 		m.refreshViewport(false)
 		return nil
 	case protocol.FaceChatReceiptExpired:
-		markChatUnconfirmed(conversation, pending.TargetID, "Chat receipt expired. Review the conversation before sending again.")
+		markChatUnconfirmed(conversation, flow.chatKey(), "Chat receipt expired. Review the conversation before sending again.")
 		m.refreshViewport(false)
 		return nil
 	}
-	markChatUnconfirmed(conversation, pending.TargetID, chatOutcomeUnconfirmed)
+	markChatUnconfirmed(conversation, flow.chatKey(), chatOutcomeUnconfirmed)
 	m.refreshViewport(false)
 	return nil
 }

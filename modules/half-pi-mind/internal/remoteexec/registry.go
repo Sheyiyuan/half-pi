@@ -145,6 +145,9 @@ func (r *Registry) createForPeer(id, sessionID, handID, connectionID, tool strin
 	if id == "" || handID == "" || tool == "" {
 		return fmt.Errorf("run id, hand id and tool are required")
 	}
+	if metadata.DelegationStep.DelegationID != "" && r.auditor == nil {
+		return fmt.Errorf("delegated run requires a durable auditor")
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneRunsLocked(time.Now())

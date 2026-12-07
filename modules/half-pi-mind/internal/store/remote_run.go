@@ -1,12 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 )
 
@@ -60,6 +62,9 @@ func (s *Store) CreateRemoteRun(run remoteexec.AuditRun) error {
 	if err := insertRemoteRun(tx, run); err != nil {
 		return err
 	}
+	if err := associateDelegationRun(tx, run, ""); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -76,7 +81,18 @@ func (s *Store) CreateRemoteRunTask(run remoteexec.AuditRun, task remoteexec.Tas
 	if err := insertRemoteTask(tx, task); err != nil {
 		return err
 	}
+	if err := associateDelegationRun(tx, run, task.TaskID); err != nil {
+		return err
+	}
 	return tx.Commit()
+}
+
+func associateDelegationRun(tx *sql.Tx, run remoteexec.AuditRun, taskID string) error {
+	step := run.Metadata.DelegationStep
+	if step == (delegation.StepBinding{}) {
+		return nil
+	}
+	return insertDelegationStep(context.Background(), tx, step, run.SessionID, run.HandID, run.ID, taskID)
 }
 
 func insertRemoteRun(tx interface {
@@ -111,6 +127,11 @@ func (s *Store) TransitionRemoteRun(change remoteexec.AuditTransition) error {
 		return err
 	}
 	defer tx.Rollback()
+	if change.ToStatus == protocol.RunSent {
+		if err := verifyDelegatedRunDispatch(tx, change.RunID); err != nil {
+			return err
+		}
+	}
 	at := change.At.UnixMilli()
 	terminal := protocol.IsTerminalRunStatus(change.ToStatus)
 	_, err = tx.Exec(`UPDATE remote_runs SET
@@ -153,10 +174,34 @@ func (s *Store) TransitionRemoteRun(change remoteexec.AuditTransition) error {
 	return tx.Commit()
 }
 
+func verifyDelegatedRunDispatch(tx *sql.Tx, runID string) error {
+	ctx := context.Background()
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT delegation_id FROM delegation_steps WHERE run_id = ?`, runID).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("check delegation dispatch state: %w", err)
+	}
+	record, err := readDelegationTx(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if record.Status != delegation.StatusRunning || !record.CancelRequestedAt.IsZero() {
+		return delegation.ErrStateChanged
+	}
+	return verifyDelegationClaim(ctx, tx, record)
+}
+
 // GetRemoteRun 按 ID 查询审计记录。
 func (s *Store) GetRemoteRun(id string) (RemoteRunRecord, error) {
-	row := s.db.QueryRow(remoteRunSelect+` WHERE id = ?`, id)
-	return scanRemoteRun(row)
+	return s.GetRemoteRunContext(context.Background(), id)
+}
+
+// GetRemoteRunContext 在调用预算内读取 run 的持久审计记录。
+func (s *Store) GetRemoteRunContext(ctx context.Context, id string) (RemoteRunRecord, error) {
+	return scanRemoteRun(s.db.QueryRowContext(ctx, remoteRunSelect+` WHERE id = ?`, id))
 }
 
 // ListRemoteRunsBySession 查询会话的远程执行记录。

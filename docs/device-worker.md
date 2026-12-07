@@ -2,7 +2,7 @@
 
 > 状态：讨论稿（2026-11-08）。基于"每个 worker 负责单设备工作、远程工具对 worker 呈现为普通工具"的方向整理，未实施。
 >
-> 分阶段实施、依赖和验收见 [Super-agent 演化路线图](super-agent-roadmap.md)。
+> 分阶段实施与依赖见 [Super-agent 演化路线图](super-agent-roadmap.md)。首版单设备委派的实现范围、状态和验收见 [D 阶段落地计划](super-agent-phase-d.md)。
 >
 > 相关：[`super-agent-alignment.md`](super-agent-alignment.md) 的事件报告与注意力语义；[`face-protocol.md`](face-protocol.md) 的审批与身份；[`tool-visibility.md`](tool-visibility.md) 的工具展示边界。
 

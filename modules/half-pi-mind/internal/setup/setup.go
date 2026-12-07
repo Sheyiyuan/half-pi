@@ -82,6 +82,13 @@ reconcile_tasks = true
 disable_tool_output_capture = false
 disable_report_context = false
 
+[delegation]
+enabled = false
+approve_details = false
+model = ""
+conversation_ids = []
+principal_ids = []
+
 [storage]
 data_dir = ""
 log_dir = ""

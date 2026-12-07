@@ -3,6 +3,7 @@ package remoteexec
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 )
 
 const deviceInfoTimeout = 2 * time.Second
@@ -32,6 +34,18 @@ type DeviceToolBinding struct {
 	name      string
 	workspace string
 	digest    [sha256.Size]byte
+}
+
+// Digests 返回可持久化的工作区和工具契约摘要。
+func (b DeviceToolBinding) Digests() (workspace, contract string) {
+	return lifecycle.HashString(b.workspace), "sha256:" + hex.EncodeToString(b.digest[:])
+}
+
+type taskEvidenceBindingKey struct{}
+
+// WithTaskEvidenceBinding 将证据查询固定到验证过的 Hand 连接。
+func WithTaskEvidenceBinding(ctx context.Context, binding DeviceToolBinding) context.Context {
+	return context.WithValue(ctx, taskEvidenceBindingKey{}, binding.peer)
 }
 
 // BindDeviceTool 获取目标连接的动态契约。没有公开该工具时返回空定义，保留显式调用的兼容语义。

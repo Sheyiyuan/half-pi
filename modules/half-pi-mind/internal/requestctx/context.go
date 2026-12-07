@@ -39,13 +39,13 @@ func PrincipalID(ctx context.Context) string {
 }
 
 // WithFaceChatCheckpoint 为已持久接纳的 Face Chat 启用最终消息检查点。
-func WithFaceChatCheckpoint(ctx context.Context) context.Context {
-	return context.WithValue(ctx, faceChatCheckpointKey{}, true)
+func WithFaceChatCheckpoint(ctx context.Context, requestID string) context.Context {
+	return context.WithValue(ctx, faceChatCheckpointKey{}, requestID)
 }
 
-// FaceChatCheckpoint 报告 Chat 是否具备已持久接纳的回执。
-func FaceChatCheckpoint(ctx context.Context) bool {
-	checkpoint, _ := ctx.Value(faceChatCheckpointKey{}).(bool)
+// FaceChatCheckpoint 返回已持久接纳的 Face Chat 客户端请求 ID。
+func FaceChatCheckpoint(ctx context.Context) string {
+	checkpoint, _ := ctx.Value(faceChatCheckpointKey{}).(string)
 	return checkpoint
 }
 

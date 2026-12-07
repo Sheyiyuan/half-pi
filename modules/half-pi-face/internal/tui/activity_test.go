@@ -41,6 +41,86 @@ func TestApprovalModalDefaultsToDenyAndLocksWhileResolving(t *testing.T) {
 	}
 }
 
+func TestDelegationApprovalOpensFromActivityWithOneTimeChoices(t *testing.T) {
+	model, connection := readyModel(t)
+	model.features[protocol.FaceFeatureDelegations] = struct{}{}
+	model.features[protocol.FaceFeatureDelegationApprovals] = struct{}{}
+	model.localDraft = nil
+	model.activeID = "conversation"
+	conversation := newConversation(model.activeID)
+	model.conversations[model.activeID] = conversation
+	conversation.Delegations = delegationTimeline{
+		byID: map[string]protocol.FaceDelegation{"delegation": {
+			DelegationID: "delegation", ApprovalID: "approval", Status: protocol.FaceDelegationAwaitingApproval,
+		}},
+		order: []string{"delegation"},
+	}
+	conversation.Approvals["approval"] = protocol.ApprovalSummary{ApprovalID: "approval", ConversationID: model.activeID,
+		Tool: "read_task_log", Reason: "inspect", ArgsDigest: "sha256:" + strings.Repeat("a", 64), ExpiresAt: time.Now().Add(time.Minute),
+		Delegation: &protocol.DelegationApprovalBinding{DelegationID: "delegation", HandID: "hand", PolicyVersion: "worker-v1", Step: 1}}
+	model.showDelegations()
+	model.openDelegationApproval()
+	if model.modal == nil || model.modal.Choice != 0 {
+		t.Fatalf("approval modal = %+v", model.modal)
+	}
+	for _, text := range []string{"Delegation: delegation", "Hand: hand", "Step 1", "Policy worker-v1", "Deny once", "Allow once"} {
+		if !strings.Contains(model.renderApprovalModal(), text) {
+			t.Fatalf("approval modal omitted %q", text)
+		}
+	}
+	if strings.Contains(model.renderApprovalModal(), "session") {
+		t.Fatal("delegation modal displayed a session-wide choice")
+	}
+	if cmd, err := model.resolveApproval("approval", protocol.FaceApprovalAllowSession, ""); cmd != nil || err == nil {
+		t.Fatal("delegation could be approved for the whole session")
+	}
+	model.handleModalKey("right")
+	model.handleModalKey("right")
+	model.idSource = sequenceIDSource(t, "approval-request")
+	_, cmd := model.handleModalKey("enter")
+	runCommand(t, cmd)
+	request, err := protocol.DecodePayload[protocol.FaceApprovalResolve](&connection.sent[0])
+	if err != nil || request.Decision != protocol.FaceApprovalDenyOnce {
+		t.Fatalf("approval request = %+v, %v", request, err)
+	}
+	model.applyError(protocol.FaceError{RequestID: request.RequestID, Code: protocol.FaceErrorApprovalExpired, Message: "approval has expired"})
+	if model.modal != nil || conversation.Approvals[request.ApprovalID].ApprovalID != "" {
+		t.Fatal("expired approval remained actionable")
+	}
+}
+
+func TestDelegationApprovalShortcutWaitsForAPendingDecision(t *testing.T) {
+	model, _ := readyModel(t)
+	model.features[protocol.FaceFeatureDelegations] = struct{}{}
+	model.features[protocol.FaceFeatureDelegationApprovals] = struct{}{}
+	model.features[protocol.FaceFeatureDelegationApprovalState] = struct{}{}
+	model.activeID = "conversation"
+	conversation := newConversation(model.activeID)
+	model.conversations[model.activeID] = conversation
+	model.showDelegations()
+	delegation := protocol.FaceDelegation{DelegationID: "delegation", Status: protocol.FaceDelegationAwaitingApproval, ApprovalID: "approval"}
+	conversation.Delegations = delegationTimeline{byID: map[string]protocol.FaceDelegation{"delegation": delegation}, order: []string{"delegation"}}
+	request := protocol.ApprovalSummary{ApprovalID: "approval", ExpiresAt: time.Now().Add(time.Minute),
+		Delegation: &protocol.DelegationApprovalBinding{DelegationID: "delegation"}}
+	conversation.Approvals[request.ApprovalID] = request
+	if got := model.renderActivityDetail("delegation"); !strings.Contains(got, "press A") {
+		t.Fatalf("pending approval lost its shortcut: %q", got)
+	}
+	delete(conversation.Approvals, request.ApprovalID)
+	if got := model.renderActivityDetail("delegation"); strings.Contains(got, "press A") {
+		t.Fatalf("stale delegation projection still rendered a resolved approval: %q", got)
+	}
+	delegation.ApprovalID, delegation.ApprovalGranted = "", true
+	conversation.Delegations.byID[delegation.DelegationID] = delegation
+	if got := model.renderActivityDetail("delegation"); !strings.Contains(got, "approved, waiting for execution slot") || strings.Contains(got, "press A") {
+		t.Fatalf("grant waiting for a slot rendered as actionable: %q", got)
+	}
+	model.openDelegationApproval()
+	if model.modal != nil {
+		t.Fatal("grant waiting for a slot opened the approval modal")
+	}
+}
+
 func TestRunProgressAndTaskLogsStaySeparate(t *testing.T) {
 	model, _ := readyModel(t)
 	model.localDraft = nil

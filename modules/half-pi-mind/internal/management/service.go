@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -457,6 +458,34 @@ func ValidateConfig(cfg *config.Config) error {
 	}
 	if models[cfg.LLM.DefaultModel].Provider != cfg.LLM.DefaultProvider {
 		return errorf("invalid_config", "default model %q does not use default provider %q", cfg.LLM.DefaultModel, cfg.LLM.DefaultProvider)
+	}
+	if pilot := cfg.Delegation; pilot.Enabled {
+		if !cfg.Server.Enabled || len(pilot.ConversationIDs) == 0 || len(pilot.PrincipalIDs) == 0 {
+			return errorf("invalid_config", "delegation requires the enabled Hub and nonempty conversation_ids and principal_ids")
+		}
+		if _, ok := models[pilot.Model]; !ok {
+			return errorf("invalid_config", "delegation.model %q is not defined", pilot.Model)
+		}
+		for _, id := range pilot.ConversationIDs {
+			if id == "" || strings.TrimSpace(id) != id {
+				return errorf("invalid_config", "delegation.conversation_ids must contain nonempty IDs")
+			}
+		}
+		for _, id := range pilot.PrincipalIDs {
+			value, err := strconv.ParseInt(id, 10, 64)
+			if err != nil || value <= 0 || strconv.FormatInt(value, 10) != id {
+				return errorf("invalid_config", "delegation.principal_ids must contain stable numeric Face IDs")
+			}
+		}
+	}
+	if rule := cfg.Rule; rule.Enabled {
+		if rule.ID == "" || rule.Revision < 1 || rule.ConversationID == "" || rule.HandID == "" ||
+			rule.PrincipalID == "" || len(rule.TaskIDs) == 0 || rule.ExpiresAt.IsZero() {
+			return errorf("invalid_config", "rule requires a positive revision, stable rule, conversation, Hand and Face IDs, task IDs and expires_at")
+		}
+		if rule.AutoAnalysis && !cfg.Delegation.Enabled {
+			return errorf("invalid_config", "rule.auto_analysis requires delegation.enabled")
+		}
 	}
 	compact := cfg.Compact
 	if compact == (config.CompactCfg{}) {

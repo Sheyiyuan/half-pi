@@ -68,9 +68,11 @@ func (g *Gateway) snapshotForRequest(identity protocol.FaceIdentity, conversatio
 		if err != nil {
 			return protocol.ConversationSnapshot{}, err
 		}
-		snapshot.PendingApprovals = make([]protocol.ApprovalSummary, len(pending))
-		for index := range pending {
-			snapshot.PendingApprovals[index] = projectApprovalForDetailMode(pending[index], view.detailMode)
+		showDelegationApprovals := view.delegationApprovals && g.canCurrentFaceResolveDelegationApproval(identity)
+		for _, request := range pending {
+			if request.Delegation == nil || showDelegationApprovals {
+				snapshot.PendingApprovals = append(snapshot.PendingApprovals, projectApprovalForDetailMode(request, view.detailMode))
+			}
 		}
 	}
 	if hasScope(identity, protocol.FaceScopeTasksRead) {

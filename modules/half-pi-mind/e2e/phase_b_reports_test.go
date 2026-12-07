@@ -8,17 +8,19 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
 func TestReportsRealProcessE2E(t *testing.T) {
 	t.Parallel()
 	binaries := buildTestBinaries(t, filepath.Join(t.TempDir(), "bin"))
-	for _, window := range []string{"face-away", "hand-offline", "mind-restart"} {
+	for _, window := range []string{"face-away", "hand-offline", "mind-restart", "terminal-write-retry"} {
 		t.Run(window, func(t *testing.T) {
 			t.Parallel()
 			testTaskReportProcess(t, binaries, window)
@@ -29,6 +31,124 @@ func TestReportsRealProcessE2E(t *testing.T) {
 			t.Parallel()
 			testApprovalReportProcess(t, binaries, window == "approval-shutdown")
 		})
+	}
+	t.Run("four-hand-reconcile-latency", func(t *testing.T) {
+		t.Parallel()
+		testTaskReportLatency(t, binaries)
+	})
+}
+
+func testTaskReportLatency(t *testing.T, binaries testBinaries) {
+	const requestID, toolID = "phase-b-latency", "report-latency-tool"
+	const prompt, answer = "build on four Hands", "four builds accepted"
+	const release = "release-latency-builds"
+	root := t.TempDir()
+	fixture := prepareProcessFixture(t, root)
+	credentials := []*store.Credential{fixture.handCredential}
+	credentialStore, err := store.New(fixture.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < 4; i++ {
+		credential, err := credentialStore.AddHandCredential(fmt.Sprintf("report-latency-hand-%d", i))
+		if err != nil {
+			_ = credentialStore.Close()
+			t.Fatal(err)
+		}
+		credentials = append(credentials, credential)
+	}
+	if err := credentialStore.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var calls []any
+	for i, credential := range credentials {
+		command := fmt.Sprintf("printf 'start\\n' >> %s.started; while [ ! -f %s ]; do sleep 0.05; done", credential.Label, release)
+		calls = append(calls, map[string]any{
+			"id": fmt.Sprintf("%s-%d", toolID, i), "name": "use_hand", "args": map[string]any{
+				"hand_id": credential.Label, "tool": "exec_command", "confirm": true, "background": true,
+				"task_timeout_ms": 45000, "args": map[string]any{"command": command},
+			},
+		})
+	}
+	writeReportScript(t, fixture, scriptStep("user", prompt, "", map[string]any{"tool_calls": calls}),
+		scriptStep("tool", "", toolID+"-3", map[string]any{"content": answer}))
+	mind, ready := startReportMind(t, binaries, fixture)
+	var hands []*testProcess
+	for _, credential := range credentials {
+		config := filepath.Join(root, credential.Label+".toml")
+		writeHandConfig(t, config, ready.WSURL, credential, fixture.workDir, filepath.Join(root, credential.Label+"-tasks"))
+		hand := startTestProcess(t, credential.Label, binaries.hand, fixture.workDir, fixture.home, "--config", config)
+		awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == credential.Label })
+		hands = append(hands, hand)
+	}
+	owner := startReportFace(t, binaries, fixture, "face-a")
+	approver := startReportFace(t, binaries, fixture, "face-c")
+	conversationID := createConversation(t, owner)
+	subscribe(t, approver, "latency-approve-subscribe", conversationID, []protocol.FaceEventType{protocol.FaceEventApprovalRequested})
+	owner.send(t, protocol.TypeFaceChat, protocol.FaceChat{RequestID: requestID, ConversationID: conversationID, Content: prompt})
+	awaitAccepted(t, owner, requestID, protocol.FaceOperationChat)
+	var runIDs []string
+	for i := range credentials {
+		request := awaitApproval(t, approver, requestID, "exec_command")
+		resolveApproval(t, approver, fmt.Sprintf("latency-allow-%d", i), request.ApprovalID)
+		runIDs = append(runIDs, request.RunID)
+	}
+	requireChatResult(t, awaitResult(t, owner, requestID), answer)
+	owner.stop(t)
+	approver.stop(t)
+	database := openReportTestDB(t, fixture.database)
+	awaitReportCondition(t, "all four running tasks have been polled", func() bool {
+		var count int
+		return database.QueryRow(`SELECT COUNT(*) FROM remote_tasks WHERE session_id = ? AND status = ? AND reconcile_at > 0`,
+			conversationID, protocol.TaskRunning).Scan(&count) == nil && count == len(credentials)
+	})
+	writeFile(t, filepath.Join(fixture.workDir, release), "release\n", 0600)
+	latencies := make(map[string]time.Duration, len(runIDs))
+	awaitReportCondition(t, "all four completed tasks have reports", func() bool {
+		for _, runID := range runIDs {
+			if _, seen := latencies[runID]; seen {
+				continue
+			}
+			var finishedAt int64
+			if database.QueryRow(`SELECT finished_at FROM conversation_reports WHERE conversation_id = ? AND subject_id = ?`,
+				conversationID, runID).Scan(&finishedAt) == nil {
+				latencies[runID] = time.Since(time.UnixMilli(finishedAt))
+			}
+		}
+		return len(latencies) == len(runIDs)
+	})
+	samples := make([]time.Duration, 0, len(latencies))
+	for _, latency := range latencies {
+		samples = append(samples, latency)
+	}
+	slices.Sort(samples)
+	p95 := samples[(95*len(samples)+99)/100-1]
+	t.Logf("four online Hands, one task each: report-readable latencies %v, P95 %s", samples, p95)
+	if p95 > 8*time.Second {
+		t.Fatalf("P95 %s exceeds the 8s fixed-load budget", p95)
+	}
+	reader := startReportFace(t, binaries, fixture, "face-b")
+	page := listProcessReports(t, reader, conversationID)
+	if len(page.Reports) != len(credentials) || page.HasMore || reportModelRequests(t, database, conversationID) != 2 {
+		t.Fatalf("reported builds did not converge after two model rounds: %+v", page)
+	}
+	for i, report := range page.Reports {
+		if report.Outcome != protocol.FaceReportOutcomeSucceeded || !slices.Contains(runIDs, report.SubjectID) {
+			t.Fatalf("unexpected task report: %+v", report)
+		}
+		value, err := os.ReadFile(filepath.Join(fixture.workDir, credentials[i].Label+".started"))
+		if err != nil || string(value) != "start\n" {
+			t.Fatalf("Hand %s execution marker = %q, %v", credentials[i].Label, value, err)
+		}
+	}
+	reader.stop(t)
+	for _, hand := range hands {
+		if err := hand.interruptAndWait(); err != nil {
+			t.Fatalf("stop Hand: %v\n%s", err, hand.diagnostics())
+		}
+	}
+	if err := mind.interruptAndWait(); err != nil {
+		t.Fatalf("stop Mind: %v\n%s", err, mind.diagnostics())
 	}
 }
 
@@ -75,16 +195,33 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 	owner.stop(t)
 	approver.stop(t)
 
+	var terminalFaultDB *sql.DB
+	if window == "terminal-write-retry" {
+		terminalFaultDB = openReportTestDB(t, filepath.Join(tasksDir, "tasks.db"))
+		if _, err := terminalFaultDB.Exec(`CREATE TABLE terminal_write_failures (task_id TEXT PRIMARY KEY)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := terminalFaultDB.Exec(`CREATE TRIGGER fail_first_terminal_write BEFORE UPDATE OF status ON tasks
+			WHEN NEW.status = 'succeeded' AND NOT EXISTS (SELECT 1 FROM terminal_write_failures WHERE task_id = NEW.id)
+			BEGIN
+				INSERT INTO terminal_write_failures VALUES (NEW.id);
+				SELECT RAISE(FAIL, 'fixture transient Hand terminal write failure');
+			END`); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	var live *faceClient
 	if window == "hand-offline" {
 		live = startReportFace(t, binaries, fixture, "face-b")
 		subscribe(t, live, "report-live-subscribe", conversationID, []protocol.FaceEventType{protocol.FaceEventReportChanged})
 	}
-	if window != "face-away" {
+	disconnectHand := window == "hand-offline" || window == "mind-restart"
+	if disconnectHand {
 		relay.forwardTo("")
 	}
 	writeFile(t, filepath.Join(fixture.workDir, release), "release\n", 0600)
-	if window != "face-away" {
+	if disconnectHand {
 		handDB := openReportTestDB(t, filepath.Join(tasksDir, "tasks.db"))
 		awaitReportCondition(t, "Hand committed its terminal state while offline", func() bool {
 			var status protocol.TaskStatus
@@ -103,6 +240,12 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 	awaitReportCondition(t, "Mind committed a report without a task.get trigger", func() bool {
 		return reportRows(t, database, conversationID) == 1
 	})
+	if terminalFaultDB != nil {
+		var failures int
+		if err := terminalFaultDB.QueryRow(`SELECT COUNT(*) FROM terminal_write_failures WHERE task_id = ?`, approval.RunID).Scan(&failures); err != nil || failures != 1 {
+			t.Fatalf("expected one recoverable terminal write failure, got %d (%v)", failures, err)
+		}
+	}
 	if window == "mind-restart" {
 		// No Face received a hint. Restart again to verify that the report itself survives.
 		relay.forwardTo("")

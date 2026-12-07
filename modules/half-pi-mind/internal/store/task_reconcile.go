@@ -11,16 +11,20 @@ import (
 )
 
 // NextTaskReconciliation 返回某台 Hand 上最先到期的待确认任务。
-func (s *Store) NextTaskReconciliation(ctx context.Context, handID string, now time.Time) (remoteexec.TaskReconcileCandidate, bool, error) {
+func (s *Store) NextTaskReconciliation(ctx context.Context, handID string) (remoteexec.TaskReconcileCandidate, bool, error) {
 	var candidate remoteexec.TaskReconcileCandidate
-	err := s.db.QueryRowContext(ctx, `SELECT task_id, session_id, reconcile_failures FROM remote_tasks
-		WHERE hand_id = ? AND terminal_source = '' AND finished_at = 0 AND reconcile_at <= ?
-		ORDER BY reconcile_at, task_id LIMIT 1`, handID, millis(now)).Scan(&candidate.TaskID, &candidate.SessionID, &candidate.Failures)
+	var dueAt int64
+	err := s.db.QueryRowContext(ctx, `SELECT task_id, session_id, reconcile_failures, reconcile_at FROM remote_tasks
+		WHERE hand_id = ? AND terminal_source = '' AND finished_at = 0
+		ORDER BY reconcile_at, task_id LIMIT 1`, handID).Scan(&candidate.TaskID, &candidate.SessionID, &candidate.Failures, &dueAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return remoteexec.TaskReconcileCandidate{}, false, nil
 	}
 	if err != nil {
 		return remoteexec.TaskReconcileCandidate{}, false, fmt.Errorf("read next task reconciliation: %w", err)
+	}
+	if dueAt > 0 {
+		candidate.DueAt = time.UnixMilli(dueAt)
 	}
 	return candidate, true, nil
 }

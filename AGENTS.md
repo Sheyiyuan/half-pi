@@ -280,9 +280,9 @@ make test         # 运行全部 5 个模块的测试
 - conversation、Hand、run、task 变化通过显式 domain hook 投影，不解析 EventBus 展示文本
 
 ##### Face P2 Chat 生命周期
-- `(principal_id, request_id)` 进程级 registry 提供 Chat/cancel payload 绑定、终态 replay、冲突检测和有界保留
+- Face Chat 按 `(principal_id, request_id)` 持久绑定会话和请求摘要，进程级 registry 负责活跃请求、流和短期 cancel 去重
 - 同一 conversation 只允许一个 active Chat，不同 conversation 的独立 Actor 可并发执行
-- Face 断线不取消已 accepted Chat；重连后同 principal 重发相同请求可取得已有 accepted 或终态 result
+- Face 断线不取消已 accepted Chat；同主体重放活跃请求可登记新连接接收终态，重启后通过回执读取已提交状态
 - `face.chat.cancel` 传播到 Core、工具和 `use_hand`，等待远程 run 时复用 `rpc_cancel` 链路
 - Chat/tool 生命周期使用结构化事件；工具参数只投影 SHA-256，不进入普通事件流
 - `remote_runs.request_id` 持久化 Face request/run 关联，旧库迁移后 legacy run 保持空关联并兼容读取
@@ -309,8 +309,41 @@ make test         # 运行全部 5 个模块的测试
 - 默认本地新对话草稿，首次发送自动执行 create → subscribe → snapshot → Chat；delta 原地聚合，终态使用 Glamour Markdown
 - conversation picker、独立草稿、消息分页、输入历史搜索、typed command registry、补全、palette 与键鼠路由
 - Approvals/Runs/Tasks/Hands 权限感知 Activity；审批默认 deny once，foreground progress 与 durable task log 严格分离
-- Connector 持有凭据，连接按 generation 隔离并自动退避重连；Chat 使用原 request ID replay，非幂等 mutation 只对账不自动重发
+- Connector 持有凭据，连接按 generation 隔离并自动退避重连；Chat 先查回执，用原 request ID 恢复活跃请求，未确认发件保留输入供用户决定
 - `mode=tui` 非交互 stdin/stdout 明确失败并提示 `--mode headless`；旧行式 renderer 已删除，Headless JSONL 保持兼容
+
+##### Super-agent A 阶段恢复基础
+- Face 快照与消息页统一按权限展示工具摘要，协商 `history_pagination.v1` 后可独立翻阅工具展示记录。快照和页使用 4 MiB JSON 预算
+- `chat_receipts.v1` 支持查询活跃、中断、已提交历史、已提交终态、过期及未知状态。最终 assistant 消息和回执的历史检查点同事务提交，终态回执提交后再投递结果
+- Hand 在 SQLite 初始化与恢复前独占 `tasks.dir` 的 `tasks.lock`，SQLite 关闭后释放。部署到同一目录时先停止旧版 Hand
+- Hand 同一条件写入提交后台任务终态和结构化结果或不可用原因。Mind 回查持久状态确认取消，超时和离线保留待对账语义
+- A 阶段设计和分项验收见 `docs/super-agent-phase-a.md`。Windows 与 macOS 的任务目录锁原生用例纳入 CI
+
+##### Super-agent B 阶段可靠汇报
+- Mind 在同一 SQLite 事务提交已确认的任务终态及唯一报告，或提交审批过期和进程中断的审计终态及报告
+- `TaskReconciler` 复用认证后的 Hand 状态查询，默认每 5 秒补查。`server.reconcile_tasks` 控制后台对账，手动查询仍可提交报告
+- Face 协商 `reports.v1` 后按会话和主体权限读取报告。TUI 从持久页恢复并使用原任务证据接口。Headless 按报告操作校验结果结构
+- B 阶段的合并依赖与测试场景见 `docs/super-agent-phase-b.md`
+
+##### Super-agent C 阶段设备执行与上下文
+- Mind 按会话目录生成工具定义，冻结版本用于策略、审阅和审计。Chat 正文完整持久化，工具用途使用有界脱敏投影
+- `use_hand` 和 Face 路径补全经同一设备执行服务。服务在派发前重新核对原认证连接、已登记工作区和动态工具契约
+- 模型工具结果按单条和整批限额投影。溢出文本经脱敏后与消息同事务留存，通过 `read_tool_output` 和 `tool_output.v1` 按当前权限分页取证
+- 用户 Chat 接纳时固定报告范围，并把实际模型请求携带的报告 ID 和摘要写入审计。报告来源与验收见 `docs/super-agent-phase-c.md`
+
+##### Super-agent D 阶段单设备只读委派
+
+- Mind 持久接纳父 Chat 委派，按 Hand 和全局配额领取。取消意图、终态报告和重启对账走 SQLite 与现有 Hand 权威路径
+- 只读 Worker 在独立模型上下文内检查授权任务的状态、结果和有界日志，复核原认证连接、来源工作区、工具契约及当前主体权限
+- `delegations.v1` 提供显式 Chat 授权、查询、恢复和持久取消。委派报告只向双协商的授权连接展示。试点配置和分项验收见 `docs/super-agent-phase-d.md`
+- `delegation_approvals.v1` 在启用详细证据审批时提供单次裁决。待批释放执行槽并暂停执行预算，原冻结动作重新占槽后复核授权与设备，重启通过 B6 报告收束
+
+##### Super-agent E 阶段规则报告与只读分析
+
+- Mind 可启用一条任务失败规则，从 Hand 确认的持久任务终态生成规则报告。触发、报告和处理水位同事务提交
+- `rule_reports.v1` 与 `rule_analysis.v1` 控制 Face 的新投影。只读分析由当前持久主体显式授权，在固定额度内复用委派调度和证据检查，撤权沿原取消路径收束
+- 用户在 Chat 中明确关联规则分析报告 ID 时，Mind 复核报告水位、授权和实际读取的证据，审计模型请求实际携带的报告摘要
+- Face 的 `report-follow` 模式通过正式加密协议输出 JSONL，按持久游标恢复。配置和验收见 `docs/super-agent-phase-e.md`
 
 ##### Mind 本地管理 CLI
 - `half-pi-mind config init|path|validate|show`

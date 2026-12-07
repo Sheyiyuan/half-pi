@@ -45,6 +45,10 @@ func (m *Model) mayReadReport(kind protocol.FaceReportSubjectKind) bool {
 		return m.hasScope(protocol.FaceScopeTasksRead)
 	case protocol.FaceReportSubjectApproval:
 		return m.hasScope(protocol.FaceScopeApprove)
+	case protocol.FaceReportSubjectDelegation:
+		return m.delegationsAvailable()
+	case protocol.FaceReportSubjectRuleTrigger:
+		return m.hasFeature(protocol.FaceFeatureRuleReports) && m.hasScope(protocol.FaceScopeTasksRead)
 	default:
 		return false
 	}
@@ -262,15 +266,22 @@ func (m *Model) openReports(_ ParsedCommand) (tea.Cmd, error) {
 
 func reportLabel(report protocol.FaceReport) string {
 	var title string
-	switch report.Outcome {
-	case protocol.FaceReportOutcomeStartNotAdmitted:
-		title = "Task was not admitted"
-	case protocol.FaceReportOutcomeExpired:
-		title = "Approval expired"
-	case protocol.FaceReportOutcomeInterrupted:
-		title = "Approval interrupted"
+	switch report.SubjectKind {
+	case protocol.FaceReportSubjectDelegation:
+		title = "Delegation " + strings.ReplaceAll(string(report.Outcome), "_", " ")
+	case protocol.FaceReportSubjectRuleTrigger:
+		title = "Rule matched task failure"
 	default:
-		title = "Task " + strings.ReplaceAll(string(report.Outcome), "_", " ")
+		switch report.Outcome {
+		case protocol.FaceReportOutcomeStartNotAdmitted:
+			title = "Task was not admitted"
+		case protocol.FaceReportOutcomeExpired:
+			title = "Approval expired"
+		case protocol.FaceReportOutcomeInterrupted:
+			title = "Approval interrupted"
+		default:
+			title = "Task " + strings.ReplaceAll(string(report.Outcome), "_", " ")
+		}
 	}
 	if report.NeedsAction {
 		title += " · action required"
@@ -305,6 +316,8 @@ func (m *Model) activateReport(conversation *conversationState, report protocol.
 		var cmd tea.Cmd
 		var err error
 		switch ref.Kind {
+		case protocol.FaceReportEvidenceTaskStatus:
+			cmd, err = m.requestTask(ref.ID)
 		case protocol.FaceReportEvidenceTaskLog:
 			if m.detailMode == protocol.FaceDetailModeTransparent {
 				log := conversation.TaskLogs[ref.ID]
@@ -338,8 +351,17 @@ func (m *Model) renderReportDetail(conversation *conversationState, report proto
 		return "Report unavailable"
 	}
 	lines := []string{reportLabel(report), report.FinishedAt.Local().Format(time.DateTime)}
+	if report.SubjectKind == protocol.FaceReportSubjectDelegation {
+		lines = append(lines, "/delegation "+sanitizeRemoteText(report.SubjectID))
+	}
 	for _, ref := range report.Evidence {
 		switch ref.Kind {
+		case protocol.FaceReportEvidenceTaskStatus:
+			line := "Task " + sanitizeRemoteText(ref.ID)
+			if task, found := conversation.Tasks[ref.ID]; found {
+				line += " · " + string(task.Status)
+			}
+			lines = append(lines, line)
 		case protocol.FaceReportEvidenceTaskLog, protocol.FaceReportEvidenceTaskResult:
 			lines = append(lines, m.renderReportTaskEvidence(conversation, ref))
 		case protocol.FaceReportEvidenceChat:

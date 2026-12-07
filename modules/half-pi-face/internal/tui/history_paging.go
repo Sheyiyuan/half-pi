@@ -39,7 +39,7 @@ func (m *Model) installSnapshotHistory(conversation *conversationState, snapshot
 	for _, message := range snapshot.Messages {
 		conversation.mergeHistoryMessage(message)
 		if message.RequestID != "" && message.Role == "assistant" {
-			if chat := conversation.Chats[message.RequestID]; chat != nil && chat.Terminal && !chat.Unconfirmed && m.outgoingChats[message.RequestID] == nil {
+			if chat := conversation.Chats[message.RequestID]; chat != nil && chat.Terminal && !chat.Unconfirmed && !m.hasOutgoingChat(conversation.Summary.ConversationID, message.RequestID) {
 				delete(conversation.Chats, message.RequestID)
 			}
 		}

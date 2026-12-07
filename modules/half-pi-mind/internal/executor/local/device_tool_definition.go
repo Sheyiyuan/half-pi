@@ -7,6 +7,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 )
 
@@ -15,7 +16,11 @@ func remoteToolDefinition(bridge *RemoteBridge, tool string, advertised *protoco
 	if lookup == nil {
 		lookup = executor.DefaultCatalog().Find
 	}
-	local, known := lookup(tool)
+	var local executor.Tool
+	var known bool
+	if tool != delegation.ToolName {
+		local, known = lookup(tool)
+	}
 	if advertised == nil {
 		if known {
 			return local, true, nil

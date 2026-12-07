@@ -15,6 +15,9 @@ type Access struct {
 	FaceScopes     []protocol.FaceScope
 	ToolDetailMode protocol.FaceDetailMode
 	Local          bool
+	RuleAnalysis   bool
+	// CheckRuleAnalysisDevice 复核当前 Hand、来源工具和已持久的工作区及契约摘要。
+	CheckRuleAnalysisDevice func(ctx context.Context, handID, tool, workspaceDigest, contractDigest string) bool
 }
 
 // Allows 检查访问范围是否属于指定会话和工作区并包含所需权限。

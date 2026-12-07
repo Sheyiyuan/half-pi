@@ -1,4 +1,4 @@
-// Package reports 定义后台任务和审批的会话报告。
+// Package reports 定义由 Mind 持久保存的会话报告。
 package reports
 
 import (
@@ -10,8 +10,10 @@ import (
 type SubjectKind string
 
 const (
-	SubjectTask     SubjectKind = "task"
-	SubjectApproval SubjectKind = "approval"
+	SubjectTask        SubjectKind = "task"
+	SubjectApproval    SubjectKind = "approval"
+	SubjectDelegation  SubjectKind = "delegation"
+	SubjectRuleTrigger SubjectKind = "rule_trigger"
 )
 
 // ReportKind 标识同一主体的一类报告。
@@ -20,6 +22,8 @@ type ReportKind string
 const (
 	KindTaskTerminal           ReportKind = "task_terminal"
 	KindApprovalActionRequired ReportKind = "approval_action_required"
+	KindDelegationTerminal     ReportKind = "delegation_terminal"
+	KindRuleMatch              ReportKind = "rule_match"
 )
 
 // Outcome 是允许写入报告的固定结论码。
@@ -40,6 +44,7 @@ const (
 type EvidenceKind string
 
 const (
+	EvidenceTaskStatus EvidenceKind = "task_status"
 	EvidenceTaskResult EvidenceKind = "task_result"
 	EvidenceTaskLog    EvidenceKind = "task_log"
 	EvidenceChat       EvidenceKind = "chat"
@@ -72,11 +77,14 @@ var ErrInvalidCursor = errors.New("invalid report cursor")
 
 // Query 按当前可见主体读取报告，Before 和 After 互斥。
 type Query struct {
-	ConversationID string
-	VisibleKinds   []SubjectKind
-	Before         string
-	After          string
-	Limit          int
+	ConversationID         string
+	VisibleKinds           []SubjectKind
+	DelegationGroupID      string
+	IncludeRuleDelegations bool
+	RuleGroupID            string
+	Before                 string
+	After                  string
+	Limit                  int
 }
 
 // Page 包含按持久序号升序排列的报告及所选方向的续页状态。

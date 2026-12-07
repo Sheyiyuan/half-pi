@@ -11,21 +11,51 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	_ "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/tooloutput"
 )
 
 func TestToolOutputRecallOnlyUsesFreshAuthorizationAndNeverPersistsText(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		taskID string
+	}{
+		{name: "generic"},
+		{name: "task", taskID: "task-evidence"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			testToolOutputRecallAuthorization(t, test.name, test.taskID)
+		})
+	}
+}
+
+func testToolOutputRecallAuthorization(t *testing.T, name, taskID string) {
+	t.Helper()
 	db, sessionID := newContextTestStore(t)
 	session, err := db.GetSession(sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if taskID != "" {
+		now := time.Now()
+		if err := db.CreateRemoteTask(remoteexec.Task{
+			TaskID: taskID, SessionID: sessionID, HandID: "hand", Tool: "exec_command",
+			DetailMode: protocol.FaceDetailModeTransparent, Status: protocol.TaskSucceeded, CreatedAt: now, UpdatedAt: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	const marker = "retained-evidence-测试-"
 	tool := executor.Tool{
-		Name: "recall_output_source_test",
+		Name: "recall_output_source_test_" + name,
 		Execute: func(context.Context, json.RawMessage) *executor.ToolResult {
-			return &executor.ToolResult{Success: true, Output: strings.Repeat(marker, 500)}
+			result := &executor.ToolResult{Success: true, Output: strings.Repeat(marker, 500)}
+			if taskID != "" {
+				result.CompactFacts = []executor.CompactFact{{Kind: "task", TaskID: taskID}}
+			}
+			return result
 		},
 	}
 	executor.Register(tool)
@@ -83,8 +113,11 @@ func TestToolOutputRecallOnlyUsesFreshAuthorizationAndNeverPersistsText(t *testi
 	}
 	ctx := requestctx.WithAccess(context.Background(), func(context.Context) (requestctx.Access, error) {
 		scopes := []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead}
-		if authorized {
+		if authorized || taskID != "" {
 			scopes = append(scopes, protocol.FaceScopeRunsOutput)
+		}
+		if authorized && taskID != "" {
+			scopes = append(scopes, protocol.FaceScopeTasksRead)
 		}
 		return requestctx.Access{ConversationID: sessionID, GroupID: session.GroupID, PrincipalID: "face-1",
 			ToolDetailMode: protocol.FaceDetailModeTransparent, FaceScopes: scopes}, nil
@@ -106,8 +139,41 @@ func TestToolOutputRecallOnlyUsesFreshAuthorizationAndNeverPersistsText(t *testi
 	}
 }
 
+func TestToolOutputMixedBatchPreservesLaterEvidenceReference(t *testing.T) {
+	db, conversationID := newContextTestStore(t)
+	session, err := db.GetSession(conversationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := requestctx.WithAccess(context.Background(), func(context.Context) (requestctx.Access, error) {
+		return requestctx.Access{Local: true, ConversationID: conversationID, GroupID: session.GroupID}, nil
+	})
+	core := &Core{}
+	ctx = tooloutput.WithStore(ctx, db, conversationID, session.GroupID)
+	calls := []llm.ToolCall{{ID: "one"}, {ID: "two"}, {ID: "three"}, {ID: "four"}, {ID: "large"}}
+	budget, err := core.newToolOutputBudget(ctx, modelPreflight{}, llm.Usage{}, llm.Message{Role: llm.RoleAssistant, ToolCalls: calls})
+	if err != nil {
+		t.Fatal(err)
+	}
+	small := strings.Repeat("a", (toolBatchInlineLimit-len(toolOutputReferenceOK))/4)
+	for _, call := range calls[:4] {
+		content, evidence := budget.project(ctx, call, &executor.ToolResult{Success: true, Output: small})
+		if content != small || evidence != nil {
+			t.Fatalf("small call %s: forwarded %d bytes, evidence=%v", call.ID, len(content), evidence != nil)
+		}
+	}
+	large := strings.Repeat("b", toolOutputInlineLimit*2)
+	content, evidence := budget.project(ctx, calls[4], &executor.ToolResult{Success: true, Output: large})
+	if evidence == nil || !strings.Contains(content, "output_id="+evidence.output.ID) || string(evidence.output.Content) != large {
+		t.Fatalf("large tool output lost its reference: %q, evidence=%v", content, evidence != nil)
+	}
+	if total := 4*len(small) + len(content); total > toolBatchInlineLimit {
+		t.Fatalf("forwarded %d bytes, exceeds batch budget", total)
+	}
+}
+
 func TestToolOutputWholeBatchLimitsAndStoreFailureFallback(t *testing.T) {
-	budget := &toolOutputBudget{inlineBytes: toolBatchInlineLimit - 5*len(toolOutputFallbackOK), extraTokens: 8000}
+	budget := &toolOutputBudget{inlineBytes: toolBatchInlineLimit - 5*len(toolOutputFallbackOK), extraTokens: 8000, baseline: toolOutputFallbackOK}
 	forwarded := 0
 	for i := 0; i < 5; i++ {
 		content, evidence := budget.project(context.Background(), llm.ToolCall{ID: "inline"},
@@ -154,7 +220,7 @@ func TestToolOutputWholeBatchLimitsAndStoreFailureFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := db.ListToolOutputs(context.Background(), session.GroupID, id, 0, 0)
+	page, err := db.ListToolOutputs(context.Background(), store.ToolOutputAccess{GroupID: session.GroupID, ConversationID: id}, 0, 0)
 	if err != nil || len(page.Outputs) != 0 {
 		t.Fatalf("failed batch retained uncommitted evidence=%+v, err=%v", page, err)
 	}

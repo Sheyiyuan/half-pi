@@ -18,7 +18,16 @@ func (g *Gateway) handleApprovalResolve(state *connection, identity protocol.Fac
 		approval.ResolveHooks{
 			Validate: func(pending protocol.ApprovalRequest) bool {
 				session, lookupErr := g.store.GetSession(pending.ConversationID)
-				return lookupErr == nil && session != nil && session.GroupID == g.conversations.GroupID()
+				if lookupErr != nil || session == nil || session.GroupID != g.conversations.GroupID() {
+					return false
+				}
+				if pending.Delegation == nil {
+					return true
+				}
+				if !g.connectionHasFeature(state, protocol.FaceFeatureDelegationApprovals) {
+					return false
+				}
+				return identity.ID == state.peer.PrincipalID && g.canCurrentFaceResolveDelegationApproval(identity)
 			},
 			Accepted: func(pending protocol.ApprovalRequest) bool {
 				meta.ConversationID = pending.ConversationID
@@ -35,6 +44,8 @@ func (g *Gateway) handleApprovalResolve(state *connection, identity protocol.Fac
 			g.sendError(state, meta, protocol.FaceErrorApprovalExpired, "approval has expired", false)
 		case errors.Is(err, approval.ErrConflict):
 			g.sendError(state, meta, protocol.FaceErrorRequestConflict, "approval was already resolved", false)
+		case errors.Is(err, approval.ErrOnceOnly):
+			g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "delegation approval requires a one-time decision", false)
 		default:
 			g.sendError(state, meta, protocol.FaceErrorInternal, "approval resolution failed", true)
 		}
@@ -45,4 +56,16 @@ func (g *Gateway) handleApprovalResolve(state *connection, identity protocol.Fac
 		return
 	}
 	g.sendSuccessResult(state, meta, "Approval resolved")
+}
+
+func canResolveDelegationApproval(identity protocol.FaceIdentity) bool {
+	return canReadDelegations(identity) && hasScope(identity, protocol.FaceScopeApprove)
+}
+
+func (g *Gateway) canCurrentFaceResolveDelegationApproval(identity protocol.FaceIdentity) bool {
+	if !canResolveDelegationApproval(identity) {
+		return false
+	}
+	current, err := g.store.FaceIdentityByLabel(identity.Label)
+	return err == nil && current != nil && current.ID == identity.ID && canResolveDelegationApproval(*current)
 }

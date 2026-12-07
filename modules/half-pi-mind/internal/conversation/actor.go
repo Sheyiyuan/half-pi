@@ -110,6 +110,16 @@ func (a *Actor) ChatWithLease(ctx context.Context, content string, transport age
 	if !a.ownsLease(lease, OperationChatPreparing) {
 		return "", ErrBusy
 	}
+	// Face 的会话关联 ID 在取得 lease 后随回执一同固定。
+	if requestID := requestctx.RequestID(ctx); requestID != "" {
+		a.operationMu.Lock()
+		if lease.released.Load() || a.operationToken != lease.token {
+			a.operationMu.Unlock()
+			return "", ErrBusy
+		}
+		a.requestID, lease.requestID = requestID, requestID
+		a.operationMu.Unlock()
+	}
 	defer func() {
 		lease.Release()
 		a.schedulePendingWorker()

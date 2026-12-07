@@ -24,34 +24,44 @@ const (
 	toolBatchEvidenceLimit = 4 << 20
 	toolOutputFallbackOK   = "tool succeeded; output evidence unavailable"
 	toolOutputFallbackErr  = "tool failed; output evidence unavailable"
+	toolOutputReferenceOK  = "tool succeeded; output_id=00000000000000000000000000000000"
 )
 
 type toolOutputBudget struct {
 	inlineBytes   int
 	evidenceBytes int
 	extraTokens   int64
+	baseline      string
 	capture       bool
 }
 
-func (c *Core) newToolOutputBudget(preflight modelPreflight, usage llm.Usage, reply llm.Message) (*toolOutputBudget, error) {
+func (c *Core) newToolOutputBudget(ctx context.Context, preflight modelPreflight, usage llm.Usage, reply llm.Message) (*toolOutputBudget, error) {
 	c.stateMu.RLock()
 	runtime, capture := c.compactRuntime, !c.disableToolOutputCapture
 	c.stateMu.RUnlock()
-	budget := &toolOutputBudget{
-		inlineBytes:   toolBatchInlineLimit - len(reply.ToolCalls)*len(toolOutputFallbackOK),
-		evidenceBytes: toolBatchEvidenceLimit, extraTokens: int64(toolBatchInlineLimit),
-		capture: capture,
-	}
-	if runtime.MainContextWindow > 0 {
-		estimate := max(preflight.estimated, int64(usage.InputTokens))
-		estimate += toolMessageTokens(reply)
-		for _, call := range reply.ToolCalls {
-			estimate += toolMessageTokens(llm.Message{
-				Role: llm.RoleTool, ToolID: call.ID, Content: toolOutputFallbackOK,
-			})
+	capture = capture && tooloutput.CanRead(ctx, false)
+	estimate := max(preflight.estimated, int64(usage.InputTokens)) + toolMessageTokens(reply)
+	allocate := func(baseline string) *toolOutputBudget {
+		budget := &toolOutputBudget{
+			inlineBytes:   toolBatchInlineLimit - len(reply.ToolCalls)*len(baseline),
+			evidenceBytes: toolBatchEvidenceLimit, extraTokens: int64(toolBatchInlineLimit),
+			baseline: baseline, capture: capture,
 		}
-		budget.extraTokens = runtime.InputBudget() - estimate
+		if runtime.MainContextWindow > 0 {
+			budget.extraTokens = runtime.InputBudget() - estimate
+			for _, call := range reply.ToolCalls {
+				budget.extraTokens -= toolMessageTokens(llm.Message{Role: llm.RoleTool, ToolID: call.ID, Content: baseline})
+			}
+		}
+		return budget
 	}
+	if capture {
+		budget := allocate(toolOutputReferenceOK)
+		if budget.inlineBytes >= 0 && budget.extraTokens >= 0 {
+			return budget, nil
+		}
+	}
+	budget := allocate(toolOutputFallbackOK)
 	if budget.inlineBytes < 0 || budget.extraTokens < 0 {
 		return nil, compact.NewError(compact.ErrContextLimit)
 	}
@@ -64,9 +74,9 @@ func toolMessageTokens(message llm.Message) int64 {
 }
 
 func (b *toolOutputBudget) useInline(toolID, content string) bool {
-	bytes := max(0, len(content)-len(toolOutputFallbackOK))
+	bytes := max(0, len(content)-len(b.baseline))
 	tokens := max(0, toolMessageTokens(llm.Message{Role: llm.RoleTool, ToolID: toolID, Content: content})-
-		toolMessageTokens(llm.Message{Role: llm.RoleTool, ToolID: toolID, Content: toolOutputFallbackOK}))
+		toolMessageTokens(llm.Message{Role: llm.RoleTool, ToolID: toolID, Content: b.baseline}))
 	if len(content) > toolOutputInlineLimit || bytes > b.inlineBytes || tokens > b.extraTokens {
 		return false
 	}
@@ -76,8 +86,9 @@ func (b *toolOutputBudget) useInline(toolID, content string) bool {
 }
 
 type chatToolOutputState struct {
-	pages    map[string]protocol.ToolOutputPage
-	expanded bool
+	pages                map[string]protocol.ToolOutputPage
+	expanded             bool
+	expandedTaskEvidence bool
 }
 
 type chatToolOutputStateKey struct{}
@@ -103,7 +114,8 @@ func (c *Core) recallOutputPages(ctx context.Context, messages []llm.Message) []
 		return messages
 	}
 	state.expanded = false
-	if len(state.pages) == 0 || !tooloutput.CanRead(ctx) {
+	state.expandedTaskEvidence = false
+	if len(state.pages) == 0 || !tooloutput.CanRead(ctx, false) {
 		return messages
 	}
 	seen := make(map[string]bool)
@@ -117,8 +129,9 @@ func (c *Core) recallOutputPages(ctx context.Context, messages []llm.Message) []
 		seen[msg.ToolID] = true
 		current, err := tooloutput.Read(ctx, page.OutputID, page.Offset, page.NextOffset-page.Offset)
 		if err == nil && current.Status == protocol.ToolOutputAvailable && current.Digest == page.Digest {
-			msg.Content = encodeToolOutputPage(current)
+			msg.Content = encodeToolOutputPage(current.ToolOutputPage)
 			state.expanded = true
+			state.expandedTaskEvidence = state.expandedTaskEvidence || current.TaskEvidence
 		}
 	}
 	return messages
@@ -151,7 +164,7 @@ func (b *toolOutputBudget) project(ctx context.Context, call llm.ToolCall, resul
 		state := toolOutputState(ctx)
 		if page, ok := result.Data.(protocol.ToolOutputPage); ok && page.NextOffset > page.Offset && state != nil {
 			if text, err := tooloutput.Read(ctx, page.OutputID, page.Offset, page.NextOffset-page.Offset); err == nil &&
-				text.Status == protocol.ToolOutputAvailable && b.useInline(call.ID, encodeToolOutputPage(text)) {
+				text.Status == protocol.ToolOutputAvailable && b.useInline(call.ID, encodeToolOutputPage(text.ToolOutputPage)) {
 				state.pages[call.ID] = page
 				return output, nil
 			}
@@ -168,19 +181,26 @@ func (b *toolOutputBudget) project(ctx context.Context, call llm.ToolCall, resul
 			return safe.Text, nil
 		}
 	}
-	if !b.capture || !tooloutput.CanRead(ctx) || output == "" {
+	if !b.capture || output == "" {
+		return outputEvidenceUnavailable(result.Success), nil
+	}
+	var runID, taskID string
+	for _, fact := range result.CompactFacts {
+		if runID == "" {
+			runID = fact.RunID
+		}
+		if taskID == "" {
+			taskID = fact.TaskID
+		}
+	}
+	if !tooloutput.CanRead(ctx, taskID != "") {
 		return outputEvidenceUnavailable(result.Success), nil
 	}
 	evidence, err := store.NewToolOutput(output, protocol.FaceDetailModeTransparent, time.Now())
 	if err != nil || len(evidence.Content) > b.evidenceBytes {
 		return outputEvidenceUnavailable(result.Success), nil
 	}
-	for _, fact := range result.CompactFacts {
-		if fact.RunID != "" || fact.TaskID != "" {
-			evidence.RunID, evidence.TaskID = fact.RunID, fact.TaskID
-			break
-		}
-	}
+	evidence.RunID, evidence.TaskID = runID, taskID
 	outcome := "failed"
 	if result.Success {
 		outcome = "succeeded"
@@ -188,7 +208,10 @@ func (b *toolOutputBudget) project(ctx context.Context, call llm.ToolCall, resul
 	summary := fmt.Sprintf("tool %s; output_id=%s status=%s bytes=%d digest=%s; read_tool_output reads retained text",
 		outcome, evidence.ID, evidence.Status, len(evidence.Content), evidence.Digest)
 	if !b.useInline(call.ID, summary) {
-		return outputEvidenceUnavailable(result.Success), nil
+		summary = fmt.Sprintf("tool %s; output_id=%s", outcome, evidence.ID)
+		if !b.useInline(call.ID, summary) {
+			summary = fmt.Sprintf("tool %s; see tool output list", outcome)
+		}
 	}
 	b.evidenceBytes -= len(evidence.Content)
 	return summary, &pendingToolOutput{output: evidence, tool: call.Name, fallback: &executor.ToolResult{

@@ -79,6 +79,15 @@ func validateConversationReport(report reports.Report) error {
 			(report.Outcome != reports.OutcomeExpired && report.Outcome != reports.OutcomeInterrupted) {
 			return fmt.Errorf("invalid approval report kind or outcome")
 		}
+	case reports.SubjectDelegation:
+		if report.ReportKind != reports.KindDelegationTerminal || !delegationReportOutcome(report.Outcome) {
+			return fmt.Errorf("invalid delegation report kind or outcome")
+		}
+	case reports.SubjectRuleTrigger:
+		if report.ReportKind != reports.KindRuleMatch || report.Outcome != reports.OutcomeFailed || !report.NeedsAction ||
+			len(report.Evidence) != 1 || report.Evidence[0].Kind != reports.EvidenceTaskStatus {
+			return fmt.Errorf("invalid rule match report")
+		}
 	default:
 		return fmt.Errorf("invalid report subject kind")
 	}
@@ -96,9 +105,25 @@ func validateConversationReport(report reports.Report) error {
 		if report.SubjectKind == reports.SubjectApproval && (ref.Kind == reports.EvidenceChat || ref.Kind == reports.EvidenceRun) {
 			continue
 		}
+		if report.SubjectKind == reports.SubjectDelegation &&
+			(ref.Kind == reports.EvidenceRun || ref.Kind == reports.EvidenceTaskLog || ref.Kind == reports.EvidenceTaskResult || ref.Kind == reports.EvidenceTaskStatus) {
+			continue
+		}
+		if report.SubjectKind == reports.SubjectRuleTrigger && ref.Kind == reports.EvidenceTaskStatus {
+			continue
+		}
 		return fmt.Errorf("invalid report evidence type")
 	}
 	return nil
+}
+
+func delegationReportOutcome(outcome reports.Outcome) bool {
+	switch outcome {
+	case reports.OutcomeSucceeded, reports.OutcomeFailed, reports.OutcomeCancelled, reports.OutcomeInterrupted:
+		return true
+	default:
+		return false
+	}
 }
 
 func taskReportOutcome(outcome reports.Outcome) bool {
@@ -182,8 +207,21 @@ func (s *Store) ListConversationReports(ctx context.Context, query reports.Query
 	if len(query.VisibleKinds) == 0 && query.Before == "" && query.After == "" {
 		return page, nil
 	}
-	const filter = ` WHERE conversation_id = ? AND ((? AND subject_kind = 'task') OR (? AND subject_kind = 'approval'))`
-	args := []any{query.ConversationID, slices.Contains(query.VisibleKinds, reports.SubjectTask), slices.Contains(query.VisibleKinds, reports.SubjectApproval)}
+	const filter = ` WHERE conversation_id = ? AND
+		((? AND subject_kind = 'task') OR (? AND subject_kind = 'approval')
+		OR (? AND subject_kind = 'delegation' AND (? = '' OR EXISTS (
+			SELECT 1 FROM delegations d JOIN sessions s ON s.id = d.conversation_id AND s.group_id = d.group_id
+			WHERE d.delegation_id = conversation_reports.subject_id AND d.conversation_id = conversation_reports.conversation_id
+			AND d.group_id = ?)) AND (? OR NOT EXISTS (
+				SELECT 1 FROM delegations d WHERE d.delegation_id = conversation_reports.subject_id AND d.rule_origin <> '')))
+		OR (? AND subject_kind = 'rule_trigger' AND EXISTS (
+			SELECT 1` + ruleTriggerScopeJoin + `
+			WHERE rt.id = conversation_reports.subject_id AND rt.conversation_id = conversation_reports.conversation_id
+			AND rt.group_id = ?)))`
+	args := []any{query.ConversationID, slices.Contains(query.VisibleKinds, reports.SubjectTask),
+		slices.Contains(query.VisibleKinds, reports.SubjectApproval), slices.Contains(query.VisibleKinds, reports.SubjectDelegation),
+		query.DelegationGroupID, query.DelegationGroupID, query.IncludeRuleDelegations,
+		slices.Contains(query.VisibleKinds, reports.SubjectRuleTrigger), query.RuleGroupID}
 	sqlQuery := selectConversationReport + filter
 	anchor := query.Before
 	comparison, ordering := " AND sequence < ?", " ORDER BY sequence DESC LIMIT ?"

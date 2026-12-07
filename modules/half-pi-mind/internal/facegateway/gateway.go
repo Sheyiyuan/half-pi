@@ -14,6 +14,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -32,6 +33,11 @@ type Config struct {
 	Authority     *remoteexec.Authority
 	Tasks         *remoteexec.TaskService
 	QueueSize     int
+
+	Delegations         *delegation.Service
+	DelegationAllowed   func(ctx context.Context, conversationID, principalID string) bool
+	DelegationGrant     func(ctx context.Context, conversationID, handID string, taskIDs []string) (delegation.Grant, error)
+	RuleAnalysisEnabled bool
 }
 
 // Gateway 负责 Face command、scope、快照、订阅和有序出站投递。
@@ -43,6 +49,11 @@ type Gateway struct {
 	authority     *remoteexec.Authority
 	tasks         *remoteexec.TaskService
 	queueSize     int
+
+	delegations         *delegation.Service
+	delegationAllowed   func(context.Context, string, string) bool
+	delegationGrant     func(context.Context, string, string, []string) (delegation.Grant, error)
+	ruleAnalysisEnabled bool
 
 	mu          sync.Mutex
 	connections map[*hub.Peer]*connection
@@ -108,6 +119,8 @@ func New(config Config) (*Gateway, error) {
 		authority: config.Authority, tasks: config.Tasks, queueSize: config.QueueSize,
 		connections: make(map[*hub.Peer]*connection),
 		chats:       newChatRegistry(),
+		delegations: config.Delegations, delegationAllowed: config.DelegationAllowed, delegationGrant: config.DelegationGrant,
+		ruleAnalysisEnabled: config.RuleAnalysisEnabled,
 	}
 	gateway.chats.store = config.Store
 	if _, err := rand.Read(gateway.cursorKey[:]); err != nil {
@@ -121,6 +134,7 @@ func New(config Config) (*Gateway, error) {
 	config.Authority.SubscribeProgress(gateway.PublishRunProgress)
 	config.Tasks.Subscribe(gateway.PublishTaskChanged)
 	config.Store.SubscribeConversationReports(gateway.PublishReportChanged)
+	config.Store.SubscribeDelegations(gateway.PublishDelegationChanged)
 	return gateway, nil
 }
 
@@ -320,15 +334,33 @@ func (g *Gateway) sendAccepted(state *connection, meta protocol.FaceCommandMeta,
 }
 
 func (g *Gateway) sendResult(state *connection, meta protocol.FaceCommandMeta, operation protocol.FaceOperation, data any) {
-	raw, err := json.Marshal(data)
-	if err != nil || protocol.ValidateFaceResultData(operation, raw) != nil {
+	env, err := resultEnvelope(meta, operation, data)
+	if err != nil {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "Face result projection failed")
 		return
 	}
-	g.sendPayload(state, protocol.TypeFaceResult, protocol.FaceResult{
+	g.enqueue(state, *env)
+}
+
+func resultEnvelope(meta protocol.FaceCommandMeta, operation protocol.FaceOperation, data any) (*protocol.Envelope, error) {
+	raw, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	if err := protocol.ValidateFaceResultData(operation, raw); err != nil {
+		return nil, err
+	}
+	env, err := protocol.NewEnvelope("", protocol.TypeFaceResult, protocol.FaceResult{
 		RequestID: meta.RequestID, ConversationID: meta.ConversationID,
 		Status: protocol.FaceResultSucceeded, Data: raw,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if err := protocol.ValidateFacePayload(env.Type, env.Payload); err != nil {
+		return nil, err
+	}
+	return env, nil
 }
 
 func (g *Gateway) sendSuccessResult(state *connection, meta protocol.FaceCommandMeta, content string) {

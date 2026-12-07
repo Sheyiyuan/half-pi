@@ -26,6 +26,12 @@ func (g *Gateway) handleChatReceiptGet(state *connection, identity protocol.Face
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "Chat receipt lookup failed")
 		return
 	}
+	if !g.connectionHasFeature(state, protocol.FaceFeatureChatCorrelation) {
+		result.ChatID = ""
+		if result.Result != nil {
+			result.Result.ChatID = ""
+		}
+	}
 	g.sendResult(state, meta, protocol.FaceOperationChatReceiptGet, result)
 }
 
@@ -82,6 +88,7 @@ func (r *chatRegistry) chatReceipt(key requestKey, conversationID string) (proto
 	record := r.requests[key]
 	if record != nil && record.operation == protocol.FaceOperationChat && record.conversationID == conversationID && !record.terminal {
 		result.State = protocol.FaceChatReceiptActive
+		result.ChatID = record.correlationAlias()
 		return result, nil
 	}
 	receipt, err := r.store.GetFaceChatReceipt(key.identityID, key.requestID)
@@ -89,6 +96,7 @@ func (r *chatRegistry) chatReceipt(key requestKey, conversationID string) (proto
 		return result, err
 	}
 	result.HistorySeq = receipt.HistorySeq
+	result.ChatID = receiptChatAlias(*receipt)
 	switch {
 	case !receipt.CompletedAt.IsZero() && time.Since(receipt.CompletedAt) > chatRequestRetention:
 		result.State = protocol.FaceChatReceiptExpired
@@ -109,7 +117,7 @@ func (r *chatRegistry) chatReceipt(key requestKey, conversationID string) (proto
 func (r *chatRegistry) chatReceiptResult(receipt store.FaceChatReceipt) (protocol.FaceResult, error) {
 	result := protocol.FaceResult{
 		RequestID: receipt.RequestID, ConversationID: receipt.ConversationID,
-		Status: receipt.ResultStatus, ErrorCode: receipt.ResultCode, Error: receipt.ResultError,
+		ChatID: receiptChatAlias(receipt), Status: receipt.ResultStatus, ErrorCode: receipt.ResultCode, Error: receipt.ResultError,
 	}
 	if result.Status == protocol.FaceResultSucceeded {
 		reply, err := r.store.ReadFaceChatReply(receipt)
@@ -119,6 +127,13 @@ func (r *chatRegistry) chatReceiptResult(receipt store.FaceChatReceipt) (protoco
 		result.Content = reply
 	}
 	return boundedChatResult(result), nil
+}
+
+func receiptChatAlias(receipt store.FaceChatReceipt) string {
+	if receipt.ChatID == receipt.RequestID {
+		return ""
+	}
+	return receipt.ChatID
 }
 
 func boundedChatResult(result protocol.FaceResult) protocol.FaceResult {

@@ -211,13 +211,14 @@ func (m *Model) disconnect(cause error) tea.Cmd {
 		delete(m.pending, requestID)
 	}
 	if m.flow != nil && m.flow.ConversationID == "" && m.localDraft != nil {
-		markChatUnconfirmed(m.localDraft, m.flow.ChatRequestID, "Conversation creation is unconfirmed. Review the refreshed list before sending again.")
+		markChatUnconfirmed(m.localDraft, m.flow.chatKey(), "Conversation creation is unconfirmed. Review the refreshed list before sending again.")
 		delete(m.outgoingChats, m.flow.ChatRequestID)
 	}
 	m.flow = nil
 	m.state = stateOffline
 	m.clearHistoryDetails()
 	m.resetReports()
+	m.resetDelegations()
 	m.refreshViewport(false)
 	m.status = "Disconnected"
 	if cause != nil && !strings.Contains(strings.ToLower(cause.Error()), "closed") {
@@ -465,16 +466,13 @@ func (m *Model) handleModalKey(key string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	decisions := approvalDecisions(m.modal.Approval)
 	switch key {
 	case "left", "up", "shift+tab":
-		m.modal.Choice = (m.modal.Choice + 3) % 4
+		m.modal.Choice = (m.modal.Choice + len(decisions) - 1) % len(decisions)
 	case "right", "down", "tab":
-		m.modal.Choice = (m.modal.Choice + 1) % 4
+		m.modal.Choice = (m.modal.Choice + 1) % len(decisions)
 	case "enter":
-		decisions := []protocol.FaceApprovalDecision{
-			protocol.FaceApprovalDenyOnce, protocol.FaceApprovalAllowOnce,
-			protocol.FaceApprovalDenySession, protocol.FaceApprovalAllowSession,
-		}
 		cmd, err := m.resolveApproval(m.modal.Approval.ApprovalID, decisions[m.modal.Choice], "")
 		m.setCommandError(err)
 		return m, cmd
@@ -565,6 +563,10 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 		m.setCommandError(err)
 		return m, cmd, true
 	}
+	if m.overlay == overlayActivity && m.activityTab == tabDelegations && key == "a" {
+		m.openDelegationApproval()
+		return m, nil, true
+	}
 	if m.overlay == overlayActivity && m.activityDetail {
 		switch key {
 		case "enter":
@@ -589,6 +591,19 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 	case "pgup":
 		if m.overlay == overlayActivity && m.activityTab == tabReports {
 			cmd, err := m.requestReports(m.activeConversation(), reportPageOlder)
+			m.setCommandError(err)
+			return m, cmd, true
+		}
+		fallthrough
+	case "pgdown":
+		if m.overlay == overlayActivity && m.activityTab == tabDelegations {
+			cmd, err := m.pageDelegations(key == "pgup")
+			m.setCommandError(err)
+			return m, cmd, true
+		}
+	case "c":
+		if m.overlay == overlayActivity && m.activityTab == tabDelegations {
+			cmd, err := m.cancelActivitySelection()
 			m.setCommandError(err)
 			return m, cmd, true
 		}
@@ -652,6 +667,13 @@ func (m *Model) handleFocusedListKey(key string) (tea.Model, tea.Cmd) {
 		case "pgup":
 			if m.activityTab == tabReports {
 				cmd, err := m.requestReports(m.activeConversation(), reportPageOlder)
+				m.setCommandError(err)
+				return m, cmd
+			}
+			fallthrough
+		case "pgdown":
+			if m.activityTab == tabDelegations {
+				cmd, err := m.pageDelegations(key == "pgup")
 				m.setCommandError(err)
 				return m, cmd
 			}
@@ -736,13 +758,13 @@ func (m *Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if m.modal != nil {
+		if m.modal.Approval.Delegation != nil {
+			return m, nil
+		}
 		if event.Y >= m.layout.Overlay.Y+6 {
 			relative := max(0, event.X-m.layout.Overlay.X)
-			m.modal.Choice = min(3, relative*4/max(1, m.layout.Overlay.W))
-			decisions := []protocol.FaceApprovalDecision{
-				protocol.FaceApprovalDenyOnce, protocol.FaceApprovalAllowOnce,
-				protocol.FaceApprovalDenySession, protocol.FaceApprovalAllowSession,
-			}
+			decisions := approvalDecisions(m.modal.Approval)
+			m.modal.Choice = min(len(decisions)-1, relative*len(decisions)/max(1, m.layout.Overlay.W))
 			cmd, err := m.resolveApproval(m.modal.Approval.ApprovalID, decisions[m.modal.Choice], "")
 			m.setCommandError(err)
 			return m, cmd

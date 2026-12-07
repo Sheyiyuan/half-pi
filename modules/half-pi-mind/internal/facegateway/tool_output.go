@@ -17,7 +17,7 @@ func (g *Gateway) handleToolOutputRead(state *connection, identity protocol.Face
 	}
 	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
 	defer cancel()
-	page, err := g.store.ReadToolOutput(ctx, g.conversations.GroupID(), request.ConversationID,
+	page, err := g.store.ReadToolOutput(ctx, g.toolOutputAccess(identity, request.ConversationID),
 		request.OutputID, request.Offset, request.Limit)
 	switch {
 	case errors.Is(err, store.ErrToolOutputNotFound):
@@ -27,8 +27,8 @@ func (g *Gateway) handleToolOutputRead(state *connection, identity protocol.Face
 	case err != nil:
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "tool output unavailable")
 	default:
-		if g.toolOutputAccessStillCurrent(state, identity) {
-			g.sendResult(state, meta, protocol.FaceOperationToolOutputRead, page)
+		if g.toolOutputAccessStillCurrent(state, identity, page.TaskEvidence) {
+			g.sendResult(state, meta, protocol.FaceOperationToolOutputRead, page.ToolOutputPage)
 		} else {
 			g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorForbidden, "tool output access changed")
 		}
@@ -44,12 +44,13 @@ func (g *Gateway) handleToolOutputList(state *connection, identity protocol.Face
 	}
 	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
 	defer cancel()
-	page, err := g.store.ListToolOutputs(ctx, g.conversations.GroupID(), request.ConversationID, request.BeforeSeq, request.Limit)
+	access := g.toolOutputAccess(identity, request.ConversationID)
+	page, err := g.store.ListToolOutputs(ctx, access, request.BeforeSeq, request.Limit)
 	if err != nil {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "tool output list unavailable")
 		return
 	}
-	if !g.toolOutputAccessStillCurrent(state, identity) {
+	if !g.toolOutputAccessStillCurrent(state, identity, access.TaskEvidence) {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorForbidden, "tool output access changed")
 		return
 	}
@@ -70,9 +71,17 @@ func (g *Gateway) requireToolOutputAccess(state *connection, identity protocol.F
 	return true
 }
 
-func (g *Gateway) toolOutputAccessStillCurrent(state *connection, accepted protocol.FaceIdentity) bool {
+func (g *Gateway) toolOutputAccess(identity protocol.FaceIdentity, conversationID string) store.ToolOutputAccess {
+	return store.ToolOutputAccess{
+		GroupID: g.conversations.GroupID(), ConversationID: conversationID,
+		TaskEvidence: hasScope(identity, protocol.FaceScopeTasksRead),
+	}
+}
+
+func (g *Gateway) toolOutputAccessStillCurrent(state *connection, accepted protocol.FaceIdentity, taskEvidence bool) bool {
 	identity, err := g.store.FaceIdentityByLabel(accepted.Label)
 	return err == nil && identity != nil && identity.ID == accepted.ID && identity.Profile == protocol.FaceProfileOperator &&
 		hasScope(*identity, protocol.FaceScopeSessionsRead) && hasScope(*identity, protocol.FaceScopeRunsOutput) &&
+		(!taskEvidence || hasScope(*identity, protocol.FaceScopeTasksRead)) &&
 		g.connectionDetailMode(state) == protocol.FaceDetailModeTransparent
 }

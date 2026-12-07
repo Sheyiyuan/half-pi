@@ -19,6 +19,8 @@ const (
 	ModeHeadless = "headless"
 	// ModeTUI 是全屏人类终端工作台模式。
 	ModeTUI = "tui"
+	// ModeReportFollow 以 JSONL 跟随单个会话的持久报告。
+	ModeReportFollow = "report-follow"
 )
 
 var faceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -99,8 +101,10 @@ func (c *Config) Validate() error {
 	if !faceLabelPattern.MatchString(c.Face.ID) {
 		return fmt.Errorf("face.id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 	}
-	if c.Face.Mode != ModeHeadless && c.Face.Mode != ModeTUI {
-		return fmt.Errorf("face.mode must be %q or %q", ModeTUI, ModeHeadless)
+	switch c.Face.Mode {
+	case ModeTUI, ModeHeadless, ModeReportFollow:
+	default:
+		return fmt.Errorf("face.mode must be %q, %q or %q", ModeTUI, ModeHeadless, ModeReportFollow)
 	}
 	for name, value := range map[string]string{
 		"server.token":           c.Server.Token,

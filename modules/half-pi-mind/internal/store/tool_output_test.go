@@ -53,29 +53,30 @@ func TestToolOutputsPersistWithMessageAndReadUTF8Pages(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	first, err := s.ReadToolOutput(ctx, group.ID, "one", output.ID, 0, 2)
+	access := ToolOutputAccess{GroupID: group.ID, ConversationID: "one"}
+	first, err := s.ReadToolOutput(ctx, access, output.ID, 0, 2)
 	if err != nil || first.Details != "A" || first.NextOffset != 1 || first.EOF {
 		t.Fatalf("first page = %+v, %v", first, err)
 	}
-	second, err := s.ReadToolOutput(ctx, group.ID, "one", output.ID, first.NextOffset, 3)
+	second, err := s.ReadToolOutput(ctx, access, output.ID, first.NextOffset, 3)
 	if err != nil || second.Details != "汉" || second.NextOffset != 4 || second.Digest != first.Digest {
 		t.Fatalf("second page = %+v, %v", second, err)
 	}
-	repeated, err := s.ReadToolOutput(ctx, group.ID, "one", output.ID, first.NextOffset, 3)
+	repeated, err := s.ReadToolOutput(ctx, access, output.ID, first.NextOffset, 3)
 	if err != nil || repeated != second {
 		t.Fatalf("repeat = %+v, %v", repeated, err)
 	}
-	last, err := s.ReadToolOutput(ctx, group.ID, "one", output.ID, second.NextOffset, 0)
+	last, err := s.ReadToolOutput(ctx, access, output.ID, second.NextOffset, 0)
 	if err != nil || !last.EOF || strings.Contains(last.Details, secret) || !strings.Contains(last.Details, "<redacted>") {
 		t.Fatalf("last page = %+v, %v", last, err)
 	}
-	if _, err := s.ReadToolOutput(ctx, group.ID, "one", output.ID, 2, 0); !errors.Is(err, ErrToolOutputPosition) {
+	if _, err := s.ReadToolOutput(ctx, access, output.ID, 2, 0); !errors.Is(err, ErrToolOutputPosition) {
 		t.Fatalf("non-character boundary = %v", err)
 	}
-	if _, err := s.ReadToolOutput(ctx, group.ID, "two", output.ID, 0, 0); !errors.Is(err, ErrToolOutputNotFound) {
+	if _, err := s.ReadToolOutput(ctx, ToolOutputAccess{GroupID: group.ID, ConversationID: "two"}, output.ID, 0, 0); !errors.Is(err, ErrToolOutputNotFound) {
 		t.Fatalf("cross-conversation = %v", err)
 	}
-	if _, err := s.ReadToolOutput(ctx, "other-group", "one", output.ID, 0, 0); !errors.Is(err, ErrToolOutputNotFound) {
+	if _, err := s.ReadToolOutput(ctx, ToolOutputAccess{GroupID: "other-group", ConversationID: "one"}, output.ID, 0, 0); !errors.Is(err, ErrToolOutputNotFound) {
 		t.Fatalf("cross-workspace = %v", err)
 	}
 }
@@ -111,10 +112,60 @@ func TestToolOutputKeepsStatusAfterExpiration(t *testing.T) {
 	}
 	for i, status := range []protocol.ToolOutputStatus{protocol.ToolOutputExpired, protocol.ToolOutputUnsupported, protocol.ToolOutputUnavailable} {
 		entry := entries[i]
-		page, err := s.ReadToolOutput(context.Background(), group.ID, "conversation", entry.ID, 1, 4)
+		page, err := s.ReadToolOutput(context.Background(), ToolOutputAccess{GroupID: group.ID, ConversationID: "conversation"}, entry.ID, 1, 4)
 		if err != nil || page.Status != status || page.Details != "" || !page.EOF || page.Digest != entry.Digest {
 			t.Fatalf("status page = %+v, %v", page, err)
 		}
+	}
+}
+
+func TestExpireToolOutputsClearsBodyWithoutAnotherWrite(t *testing.T) {
+	s := newTestStore(t)
+	group, err := s.UpsertGroup(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const conversation = "idle-output-cleanup"
+	if err := s.CreateSession(group.ID, conversation); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	cutoff := now.Add(time.Hour)
+	due, err := NewToolOutput("old evidence", protocol.FaceDetailModeTransparent, cutoff.Add(-toolOutputRetention))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewToolOutput("fresh evidence", protocol.FaceDetailModeTransparent, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendMessages(conversation, 0, []Message{
+		{Role: "tool", ToolID: "old", Seq: 1, ToolOutput: due},
+		{Role: "tool", ToolID: "fresh", Seq: 2, ToolOutput: fresh},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	access := ToolOutputAccess{GroupID: group.ID, ConversationID: conversation}
+	page, err := s.ReadToolOutput(ctx, access, due.ID, 0, 0)
+	if err != nil || page.Details != string(due.Content) {
+		t.Fatalf("output before cleanup = %+v, %v", page, err)
+	}
+	if err := s.ExpireToolOutputs(ctx, cutoff); err != nil {
+		t.Fatal(err)
+	}
+	var removed bool
+	if err := s.db.QueryRowContext(ctx, `SELECT content IS NULL FROM tool_outputs WHERE output_id = ?`, due.ID).Scan(&removed); err != nil || !removed {
+		t.Fatalf("expired output body removed = %v, %v", removed, err)
+	}
+	page, err = s.ReadToolOutput(ctx, access, due.ID, 0, 0)
+	if err != nil || page.Status != protocol.ToolOutputExpired || page.Details != "" || !page.EOF ||
+		page.OutputID != due.ID || page.Digest != due.Digest || page.TotalBytes != len(due.Content) {
+		t.Fatalf("expired output metadata = %+v, %v", page, err)
+	}
+	page, err = s.ReadToolOutput(ctx, access, fresh.ID, 0, 0)
+	if err != nil || page.Status != protocol.ToolOutputAvailable || page.Details != string(fresh.Content) {
+		t.Fatalf("fresh output after cleanup = %+v, %v", page, err)
 	}
 }
 
@@ -140,7 +191,7 @@ func TestToolOutputQuotaRemovesOldestBodyButPreservesReference(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	list, err := s.ListToolOutputs(context.Background(), group.ID, "conversation", 0, 0)
+	list, err := s.ListToolOutputs(context.Background(), ToolOutputAccess{GroupID: group.ID, ConversationID: "conversation"}, 0, 0)
 	if err != nil || len(list.Outputs) != toolOutputConversationQuota/MaxToolOutputCaptureBytes+1 {
 		t.Fatalf("output list=%+v, %v", list, err)
 	}

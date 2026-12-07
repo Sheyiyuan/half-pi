@@ -86,6 +86,21 @@ func insertLifecycleEvent(ctx context.Context, tx *sql.Tx, event LifecycleEvent)
 
 // AppendSecurityDecision 原子保存安全决策及对应 outbox 事实。
 func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecycle.AuditMutation) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin security decision: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertSecurityDecision(ctx, tx, mutation); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit security decision: %w", err)
+	}
+	return nil
+}
+
+func insertSecurityDecision(ctx context.Context, tx *sql.Tx, mutation corelifecycle.AuditMutation) error {
 	if mutation.EventID == "" || mutation.TraceID == "" || mutation.SpanID == "" || mutation.ActionKind == "" || mutation.Decision == "" {
 		return fmt.Errorf("invalid security decision identity")
 	}
@@ -124,11 +139,6 @@ func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecyc
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin security decision: %w", err)
-	}
-	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO security_decisions (
 		id, trace_id, span_id, request_id, conversation_id, group_id, principal_id, node_id,
 			action_kind, resource_name, target_node, input_digest, risk_labels, decision, reason_code, rule_id, policy_version,
@@ -140,17 +150,11 @@ func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecyc
 		mutation.ApprovalID, mutation.RunID, string(detailsJSON), createdAt.UnixMilli()); err != nil {
 		return fmt.Errorf("insert security decision: %w", err)
 	}
-	if err = insertLifecycleEvent(ctx, tx, LifecycleEvent{
+	return insertLifecycleEvent(ctx, tx, LifecycleEvent{
 		ID: mutation.EventID, EventType: "security.decision", SchemaVersion: mutation.SchemaVersion,
 		TraceID: mutation.TraceID, SpanID: mutation.SpanID, SubjectID: mutation.ConversationID,
 		Payload: payload, OccurredAt: createdAt,
-	}); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit security decision: %w", err)
-	}
-	return nil
+	})
 }
 
 func sanitizeAuditDetails(source map[string]any) map[string]any {

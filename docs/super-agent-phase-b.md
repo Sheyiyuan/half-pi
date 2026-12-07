@@ -33,9 +33,10 @@ B1 先确定存储、结果语义和分页排序。之后三条线并行。B4、
 
 ## B3 启用有界后台对账
 
-- Mind 启动、Hand 上线和定时扫描负责唤醒调度。Hub 的上线回调先于该连接读循环启动，回调只做非阻塞唤醒。扫描按设备和下一次应查询时间取有限批次，候选包含活动、stale 和缺少权威终态的已知任务。已确认终态退出常规候选。唤醒队列满时由定时扫描补查。 [Mind 启动](../modules/half-pi-mind/cmd/half-pi-mind/main.go) [Hand 连接回调](../modules/half-pi-mind/internal/dispatcher/dispatcher.go) [Hub 连接顺序](../modules/gateway-core/hub/hub.go)
+- Mind 启动、Hand 上线和定时扫描负责唤醒调度。Hub 的上线回调先于该连接读循环启动，回调只做非阻塞唤醒。扫描按设备和下一次应查询时间取有限批次，候选包含活动、stale 和缺少权威终态的已知任务。有可用槽位时，已扫描设备的最早到期任务会单独唤醒调度。成功查询以本次开始时间计算下次轮询，失败则从失败时开始退避。已确认终态退出常规候选。唤醒队列满时由定时扫描补查。 [对账调度](../modules/half-pi-mind/internal/remoteexec/task_reconcile.go) [Hand 连接回调](../modules/half-pi-mind/internal/dispatcher/dispatcher.go) [Hub 连接顺序](../modules/gateway-core/hub/hub.go)
 - 后台查询复用 `TaskService.queryStatus` 和 B2 提交路径，绑定当前 Hand 连接并核对 request、task 和 tool。每个任务合并重复工作，与手动查询、取消共用任务级仲裁。后台任务等待锁和响应都占用同一时间预算，避免阻塞设备槽位。`Result` 遇到待对账快照时先做同一查询，再读取证据。离线、超时和暂时找不到任务进入退避，Hand 重连可提前唤醒。 [TaskService](../modules/half-pi-mind/internal/remoteexec/task_service.go)
 - 建议首发压测从 5 秒扫描周期、2 秒查询预算、每 Hand 1 个和全局 4 个并发槽、每轮最多 32 个候选开始。以 4 台在线 Hand 各有一个待确认任务的固定负载测量，建议目标为任务在 Hand 提交到报告可查询的 P95 不超过 8 秒。记录实际负载和测量结果，按数据定版。另测饱和时的设备公平性、积压上限、在线唤醒和退避恢复。
+- Linux 真实进程回归在四台在线 Hand 各有一个运行任务时，于对账后释放执行。单轮四个样本的报告可查询延迟为 4.897 至 4.956 秒，P95 为 4.956 秒。每台 Hand 执行一次，另一台 Face 可查询四条报告。 [四 Hand 用例](../modules/half-pi-mind/e2e/phase_b_reports_test.go)
 
 ## B4 开放 Face 报告查询和变更提示
 
@@ -59,5 +60,6 @@ B1 先确定存储、结果语义和分页排序。之后三条线并行。B4、
 Linux 已通过五模块 `make test`。报告真实进程回归覆盖 Face 离开、Hand 断线恢复、Mind 重启前后的提交窗口，以及审批在强制退出和有序关停后的报告恢复。两台 Face 读取同一报告 ID，TUI 可展示报告，证据可通过原任务日志接口读取。 [报告进程用例](../modules/half-pi-mind/e2e/phase_b_reports_test.go)
 
 - 各 PR 对受影响模块运行 `go test -race -count=1 ./...` 和 `go vet ./...`。首发运行 `make test`，记录固定负载下的报告可读延迟、证据查询状态、实际任务执行次数、模型调用次数和报告 ID。 [测试入口](../Makefile)
-- 发布前验证旧库增量升级与 Face 双向混部。首发通过现有 Hand 状态查询对账，使用 A6 验收过的 Hand 构建。可用 `[server] reconcile_tasks = false` 停用后台对账，已提交报告仍通过支持 `reports.v1` 的 Mind 查询，手动查询继续复用 B2 提交路径。若回退到旧 Mind，保留 SQLite，恢复报告服务时重新对账停用期间的待确认任务。
+- 发布前验证旧库增量升级与 Face 双向混部。首发通过现有 Hand 状态查询对账，使用 A6 验收过的 Hand 构建。需要暂停自动查询时，使用 `[server] reconcile_tasks = false`。已提交报告仍通过 `reports.v1` 查询，手动查询和审批失效继续通过同一事务写报告。
+- 回退到旧 Mind 时，按 A 阶段流程先暂停新 Chat 接纳，保留 SQLite 并记录回退窗口。重新升级后恢复已提交报告，并继续核对待确认任务和未结算审批。旧 Mind 已结算的任务与审批保留原状态和审计查询路径。这些历史记录缺少报告生产端的终态提交依据，按旧库规则处理。发布演练覆盖新版提交报告、旧版结算任务与审批、再次升级后读取原报告和窗口内历史，以及待确认任务补查。 [A 阶段回退流程](super-agent-phase-a.md#阶段验收)
 - 以跨设备构建场景和离线审批报告一同通过为阶段完成条件。报告进入模型上下文由 C5 承接，主动触发与自动分析由 E 阶段承接。 [后续路线图](super-agent-roadmap.md#c--设备执行与上下文)

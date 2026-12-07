@@ -23,10 +23,10 @@ func insertRemoteTask(db interface {
 		task.DetailMode = protocol.FaceDetailModeSummary
 	}
 	_, err := db.Exec(`INSERT INTO remote_tasks
-		(task_id, session_id, hand_id, tool, args_digest, detail_mode, status, created_at, started_at, finished_at, updated_at, log_bytes, truncated, stale, error)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, task.TaskID, task.SessionID, task.HandID,
+		(task_id, session_id, hand_id, tool, args_digest, detail_mode, status, created_at, started_at, finished_at, updated_at, log_bytes, truncated, stale, error, workspace_digest, contract_digest)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, task.TaskID, task.SessionID, task.HandID,
 		task.Tool, task.ArgsDigest, task.DetailMode, task.Status, millis(task.CreatedAt), millis(task.StartedAt), millis(task.FinishedAt),
-		millis(task.UpdatedAt), task.LogBytes, task.Truncated, task.Stale, task.Error)
+		millis(task.UpdatedAt), task.LogBytes, task.Truncated, task.Stale, task.Error, task.WorkspaceDigest, task.ContractDigest)
 	if err != nil {
 		return fmt.Errorf("insert remote task: %w", err)
 	}
@@ -150,6 +150,7 @@ func mergeRemoteTask(current, next remoteexec.Task, observation remoteexec.TaskO
 		}
 	}
 	next.CreatedAt, next.DetailMode, next.ArgsDigest = current.CreatedAt, current.DetailMode, current.ArgsDigest
+	next.WorkspaceDigest, next.ContractDigest = current.WorkspaceDigest, current.ContractDigest
 	next.TerminalSource = current.TerminalSource
 	if !current.ConfirmedTerminal() && next.ConfirmedTerminal() {
 		next.TerminalSource = observation
@@ -258,13 +259,14 @@ func (s *Store) RecoverRemoteTasks() (int, error) {
 }
 
 const remoteTaskSelect = `SELECT task_id, session_id, hand_id, tool, args_digest, detail_mode, status, created_at,
-	started_at, finished_at, updated_at, log_bytes, truncated, stale, error, terminal_source FROM remote_tasks`
+	started_at, finished_at, updated_at, log_bytes, truncated, stale, error, terminal_source, workspace_digest, contract_digest FROM remote_tasks`
 
 func scanRemoteTask(row scanner) (remoteexec.Task, error) {
 	var task remoteexec.Task
 	var created, started, finished, updated int64
 	err := row.Scan(&task.TaskID, &task.SessionID, &task.HandID, &task.Tool, &task.ArgsDigest, &task.DetailMode, &task.Status,
-		&created, &started, &finished, &updated, &task.LogBytes, &task.Truncated, &task.Stale, &task.Error, &task.TerminalSource)
+		&created, &started, &finished, &updated, &task.LogBytes, &task.Truncated, &task.Stale, &task.Error, &task.TerminalSource,
+		&task.WorkspaceDigest, &task.ContractDigest)
 	if err != nil {
 		return remoteexec.Task{}, err
 	}

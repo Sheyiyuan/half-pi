@@ -36,7 +36,8 @@ A 阶段交付三项恢复能力。Face 能打开长会话并按当前权限翻�
 - Mind Store 增量创建回执表，唯一键为 `(principal_id, request_id)`，绑定会话、规范化请求摘要、状态和时间。先校验当前权限，再检查已有绑定，然后取得 Actor lease 并提交唯一回执。回执提交后才发 `accepted` 和启动 Chat，发送失败或断线保留绑定和执行资格。首次提交失败则释放 lease。相同摘要复用已有回执，相同键绑定不同摘要返回 `request_conflict`。
 - 最终 assistant 消息与回执的历史检查点在同一 SQLite 事务提交，检查点记录受主体绑定的消息序号。Gateway 按既有取消仲裁提交唯一终态，再发布终态事件和结果。终态提交失败时允许查询已提交的检查点，执行状态保持待对账。回执引用已持久化的正文或保存有界终态信息。旧消息只带 `request_id`，旧库升级从迁移后首次接纳起记录回执。
 - Mind 启动时恢复两类未完成回执。只有接纳记录时显示执行状态待对账。最终历史已提交、命令终态尚未确认时返回历史引用和待确认状态。已提交终态可以直接查询或重放。详细回执可按保留期过期，轻量键和摘要绑定继续保留以阻止旧请求再次接纳。回执状态通过协商后的只读操作查询，重新校验 Chat scope、当前 principal 和会话归属，返回明确的过期或未知状态。
-- 验收覆盖并发同键、跨 principal 同 ID、摘要冲突和存储错误。用真实进程分别在接纳提交后、最终历史提交后、终态提交但尚未送达时重启，检查对应回执状态，并以 Scripted Provider 调用次数或工具副作用计数验证同一原请求最多接纳一次。 [会话写入](../modules/half-pi-mind/internal/agentcore/session.go) [终态路由](../modules/half-pi-mind/internal/facegateway/chat.go)
+- 在接纳事务中固定会话内唯一的 Chat 关联 ID，供共享流、消息历史、工具记录和 TUI 使用。命令响应和回执绑定主体与原始请求 ID。同会话已有同名请求时由 Mind 分配另一个 ID，协商 `chat_correlation.v1` 后将该 ID 交给发起方。
+- 验收覆盖并发同键、同会话跨主体同 ID、摘要冲突和存储错误。同 ID 用例核对各主体的回执、独立工具卡片和流恢复。用真实进程分别在接纳提交后、最终历史提交后、终态提交但尚未送达时重启，检查对应回执状态，并以 Scripted Provider 调用次数或工具副作用计数验证同一原请求最多接纳一次。 [会话写入](../modules/half-pi-mind/internal/agentcore/session.go) [终态路由](../modules/half-pi-mind/internal/facegateway/chat.go)
 
 ## A4 修正 Chat 重连与终态投递
 
@@ -58,13 +59,13 @@ Hand 的任务管理器在初始化时会迁移 SQLite、把遗留任务标为 `
 
 Hand 目前分开写入结果与状态，取消也可能在任务协程退出后直接回复 `cancelled`。将持久状态作为查询和取消确认的共同依据。 [任务状态与取消](../modules/half-pi-hand/internal/taskmanager/manager.go) [结构化结果](../modules/half-pi-hand/internal/taskmanager/result.go)
 
-- 预先投影、校验和序列化结果，由一次条件写入从 `pending` 或 `running` 提交状态、完成时间和结构化结果，证据不可用时写入原因并保留真实执行终态。提交失败走可观察的错误路径，重试仅针对同一次终态提交。结果查询只读取已提交终态的结果。启动恢复和关闭超时写入 `lost` 时清理旧库可能遗留的半写结果。
+- 预先投影、校验和序列化结果，在 750 毫秒预算内对同一份冻结终态执行条件写入与退避重试。状态、完成时间和结构化结果同步提交，证据不可用时写入原因并保留真实执行终态。预算耗尽后记录错误，保留已提交的状态供查询，进程重启时按遗留任务处理。结果查询只读取已提交终态的结果。启动恢复和关闭超时写入 `lost` 时清理旧库可能遗留的半写结果。
 - 排队取消经同一条件写入落库。运行中取消等待后复读持久状态。已提交 `cancelled` 才确认取消，其他已提交终态返回 `already_done`，仍在运行或读写失败时表达未确认。Mind `TaskService` 同时校验 `cancelled` 与 `already_done` 的状态依据，超时、离线和无法复核时保留待对账状态。沿用当前 Hand 报文字段和状态枚举。
-- 验收覆盖排队取消的零执行、完成与取消竞态、超时、重复取消、断线和重启。注入 SQLite 终态写入失败，验证结果与状态一起回滚，状态查询、取消响应及后续 E2E 都无法将它认成已成功提交的终态。另测结果投影失败时的真实执行状态及证据不可用原因。 [Mind TaskService](../modules/half-pi-mind/internal/remoteexec/task_service.go) [Hand 任务协议](../modules/gateway-core/protocol/task.go)
+- 验收覆盖排队取消的零执行、完成与取消竞态、超时、重复取消、断线和重启。注入持续 SQLite 写入故障，确认状态和结果保持原样，取消继续待确认。注入一次性故障，确认同一 Hand 进程在恢复写入后只执行一次工具、提交一个终态，Mind 只生成一份报告。另测结果投影失败时的真实执行状态及证据不可用原因。 [Mind TaskService](../modules/half-pi-mind/internal/remoteexec/task_service.go) [Hand 任务协议](../modules/gateway-core/protocol/task.go)
 
 ## 阶段验收
 
-Linux 已通过五个模块的 `make test`，覆盖加密历史分页、Chat 重启的三个提交节点、活跃 Chat 重连和真实 Hand 进程争用。Windows amd64 与 macOS arm64 的 Hand 任务管理器测试已交叉编译。Windows 与 macOS 原生运行由 Go CI 的 `task-directory-lock` 作业验收。 [Go 工作流](../.github/workflows/go.yml)
+Linux 已通过五个模块的 `make test`，覆盖加密历史分页、Chat 重启的三个提交节点、活跃 Chat 重连和真实 Hand 进程争用。Windows amd64 与 macOS arm64 的 Hand 任务管理器测试已交叉编译。Go CI 的 `task-directory-lock` 作业验证 Windows 与 macOS 上的目录锁和强制退出恢复。两平台的真实 Hand CLI 争用和原任务继续完成场景单独记录为原生发布验收。 [Go 工作流](../.github/workflows/go.yml)
 
 - 各 PR 对受影响模块运行 `go test -race -count=1 ./...` 和 `go vet ./...`。阶段合并后运行 `make test`，并在现有真实进程用例中串起长会话分页、原 Chat 回执和远程任务终态读取。Chat 重启和 Hand 竞争分别由进程级用例覆盖。 [测试入口](../Makefile) [真实进程用例](../modules/half-pi-mind/e2e/face_e2e_test.go)
 - 验证旧 SQLite 升级、Face 新旧组合和任务目录锁的三平台原生用例。新 Mind 对旧 Hand 可继续用现有接口复核取消，任务原子提交的验收以升级后的 Hand 为准。若需要回退 Mind，先暂停新 Chat 接纳并保留数据库，回退窗口内对未确认请求仅做状态检查或人工对账，升级回来的实例继续读取持久回执。

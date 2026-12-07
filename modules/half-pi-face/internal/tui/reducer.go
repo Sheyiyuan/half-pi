@@ -71,10 +71,8 @@ func (m *Model) applyAccepted(value protocol.FaceAccepted) tea.Cmd {
 	}
 	if value.Operation == protocol.FaceOperationChat {
 		if conversation := m.conversations[value.ConversationID]; conversation != nil {
-			if chat := conversation.Chats[value.RequestID]; chat != nil {
-				chat.Accepted = true
-				chat.Sending = false
-			}
+			chat := m.bindOutgoingChat(conversation, value.RequestID, value.ChatID)
+			chat.Accepted, chat.Sending = true, false
 		}
 		return nil
 	}
@@ -94,7 +92,11 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 	pending, ok := m.pending[value.RequestID]
 	if !ok && len(value.Data) == 0 {
 		if conversation := m.conversations[value.ConversationID]; conversation != nil {
-			if chat := conversation.Chats[value.RequestID]; chat != nil && chat.Confirmed {
+			chatID := value.ChatID
+			if chatID == "" {
+				chatID = m.outgoingChatKey(value.RequestID)
+			}
+			if chat := conversation.Chats[chatID]; chat != nil && chat.Confirmed {
 				return nil
 			}
 		}
@@ -173,6 +175,18 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			return m.disconnect(err)
 		}
 		return m.installReportPage(pending, data)
+	case protocol.FaceOperationDelegationList:
+		data, err := decodeResult[protocol.FaceDelegationListResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		return m.installDelegationPage(pending, data)
+	case protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
+		data, err := decodeResult[protocol.FaceDelegation](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		return m.installDelegationView(pending, data)
 	case protocol.FaceOperationChat:
 		return m.finishChat(pending.ConversationID, value)
 	case protocol.FaceOperationChatReceiptGet:
@@ -317,11 +331,15 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 	if pending.Operation == protocol.FaceOperationReportList {
 		return m.failReportPage(pending, value.ErrorCode)
 	}
+	switch pending.Operation {
+	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
+		m.failDelegationRequest(pending, value.ErrorCode)
+	}
 	if pending.Operation == protocol.FaceOperationChat {
 		return m.finishChat(pending.ConversationID, value)
 	}
 	if pending.Operation == protocol.FaceOperationChatReceiptGet {
-		markChatUnconfirmed(m.conversations[pending.ConversationID], pending.TargetID, chatOutcomeUnconfirmed)
+		markChatUnconfirmed(m.conversations[pending.ConversationID], m.outgoingChatKey(pending.TargetID), chatOutcomeUnconfirmed)
 		m.refreshViewport(false)
 	}
 	if pending.Operation == protocol.FaceOperationChatStreamGet {
@@ -360,14 +378,22 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 
 func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 	pending, ok := m.pending[value.RequestID]
-	if !ok || pending.ConversationID != value.ConversationID {
+	approvalError := pending.Operation == protocol.FaceOperationApprovalResolve && value.ConversationID == ""
+	if !ok || pending.ConversationID != value.ConversationID && !approvalError {
 		m.status = sanitizeRemoteText(value.Message)
 		return nil
 	}
 	delete(m.pending, value.RequestID)
+	if pending.Operation == protocol.FaceOperationApprovalResolve {
+		m.finishFailedApproval(pending, value.Code)
+	}
 	if pending.Operation == protocol.FaceOperationReportList {
 		m.status = sanitizeRemoteText(value.Message)
 		return m.failReportPage(pending, value.Code)
+	}
+	switch pending.Operation {
+	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
+		m.failDelegationRequest(pending, value.Code)
 	}
 	if pending.Operation == protocol.FaceOperationCapabilitiesGet && value.Code == protocol.FaceErrorInvalidRequest {
 		return m.fallbackCapabilities(pending)
@@ -386,9 +412,10 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 	if pending.Operation == protocol.FaceOperationChat {
 		conversation := m.conversations[pending.ConversationID]
 		if conversation != nil {
-			chat := ensureChat(conversation, value.RequestID)
+			chatID := m.outgoingChatKey(value.RequestID)
+			chat := ensureChat(conversation, chatID)
 			if value.Code == protocol.FaceErrorRequestInProgress || chat.Accepted {
-				markChatUnconfirmed(conversation, value.RequestID, chatOutcomeUnconfirmed)
+				markChatUnconfirmed(conversation, chatID, chatOutcomeUnconfirmed)
 			} else {
 				chat.Sending, chat.Terminal, chat.Confirmed = false, true, true
 				chat.Status, chat.Error = protocol.FaceResultFailed, sanitizeRemoteText(value.Message)
@@ -398,7 +425,7 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 		m.refreshViewport(false)
 	}
 	if pending.Operation == protocol.FaceOperationChatReceiptGet {
-		markChatUnconfirmed(m.conversations[pending.ConversationID], pending.TargetID, chatOutcomeUnconfirmed)
+		markChatUnconfirmed(m.conversations[pending.ConversationID], m.outgoingChatKey(pending.TargetID), chatOutcomeUnconfirmed)
 		m.refreshViewport(false)
 	}
 	if pending.Operation == protocol.FaceOperationChatStreamGet {
@@ -431,6 +458,24 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 	}
 	m.status = sanitizeRemoteText(value.Message)
 	return nil
+}
+
+func (m *Model) finishFailedApproval(pending pendingRequest, code protocol.FaceErrorCode) {
+	terminal := code == protocol.FaceErrorApprovalExpired || code == protocol.FaceErrorApprovalNotFound || code == protocol.FaceErrorRequestConflict
+	if terminal {
+		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
+			delete(conversation.Approvals, pending.TargetID)
+		}
+	}
+	if m.modal == nil || m.modal.Approval.ApprovalID != pending.TargetID {
+		return
+	}
+	if terminal {
+		m.modal = nil
+		m.focus = focusComposer
+		return
+	}
+	m.modal.Resolving = false
 }
 
 func (m *Model) applySnapshotResponse(value protocol.FaceSnapshot) tea.Cmd {
@@ -470,7 +515,7 @@ func (m *Model) applySnapshotResponse(value protocol.FaceSnapshot) tea.Cmd {
 		m.status = "Ready"
 	}
 	if pending.TargetID == "flow" || pending.TargetID == "sync" || pending.TargetID == "open" {
-		commands = append(commands, m.syncReports(value.Snapshot.ConversationID))
+		commands = append(commands, m.syncReports(value.Snapshot.ConversationID), m.syncDelegations(value.Snapshot.ConversationID))
 	}
 	m.refreshViewport(false)
 	return tea.Batch(commands...)
@@ -497,6 +542,7 @@ func (m *Model) installCapabilities(data protocol.FaceCapabilitiesResult) {
 	if !m.hasScope(protocol.FaceScopeApprove) {
 		m.modal = nil
 	}
+	m.resetDelegations()
 	for _, conversation := range m.conversations {
 		for _, report := range conversation.Reports.byID {
 			if !m.mayReadReport(report.SubjectKind) {
@@ -612,10 +658,18 @@ func (m *Model) installSnapshot(snapshot protocol.ConversationSnapshot) {
 	if m.hasScope(protocol.FaceScopeApprove) {
 		conversation.Approvals = make(map[string]protocol.ApprovalSummary, len(snapshot.PendingApprovals))
 		for _, approval := range snapshot.PendingApprovals {
+			if !m.canReadApproval(approval) {
+				continue
+			}
 			approval.Tool = sanitizeRemoteText(approval.Tool)
 			approval.Reason = sanitizeRemoteText(approval.Reason)
 			conversation.Approvals[approval.ApprovalID] = approval
 		}
+	}
+	if m.modal != nil && m.modal.Approval.ConversationID == snapshot.ConversationID &&
+		(!m.canReadApproval(m.modal.Approval) || conversation.Approvals[m.modal.Approval.ApprovalID].ApprovalID == "") {
+		m.modal = nil
+		m.focus = focusComposer
 	}
 	if m.hasScope(protocol.FaceScopeRunsRead) {
 		for _, run := range snapshot.ActiveRuns {
@@ -635,7 +689,7 @@ func (m *Model) finishChat(conversationID string, result protocol.FaceResult) te
 	if conversation == nil {
 		return nil
 	}
-	chat := ensureChat(conversation, result.RequestID)
+	chat := m.bindOutgoingChat(conversation, result.RequestID, result.ChatID)
 	chat.Terminal, chat.Confirmed, chat.Unconfirmed, chat.Status = true, true, false, result.Status
 	chat.Sending, chat.Recovering, chat.Error = false, false, ""
 	delete(m.outgoingChats, result.RequestID)
@@ -815,13 +869,13 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 		}
 	case protocol.FaceEventApprovalRequested:
 		data, err := protocol.StrictDecode[protocol.ApprovalRequestedEventData](event.Data)
-		if err == nil && conversation != nil && m.hasScope(protocol.FaceScopeApprove) {
+		if err == nil && conversation != nil && m.canReadApproval(data) {
 			data.Tool, data.Reason = sanitizeRemoteText(data.Tool), sanitizeRemoteText(data.Reason)
 			conversation.Approvals[data.ApprovalID] = data
 		}
 	case protocol.FaceEventApprovalResolved:
 		data, err := protocol.StrictDecode[protocol.ApprovalResolvedEventData](event.Data)
-		if err == nil && conversation != nil {
+		if err == nil && conversation != nil && (data.Delegation == nil || m.hasFeature(protocol.FaceFeatureDelegationApprovals)) {
 			delete(conversation.Approvals, data.ApprovalID)
 			if m.modal != nil && m.modal.Approval.ApprovalID == data.ApprovalID {
 				m.modal = nil
@@ -843,6 +897,9 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 	case protocol.FaceEventReportChanged:
 		data, _ := protocol.StrictDecode[protocol.FaceReportChangedEventData](event.Data)
 		return m.applyReportChanged(event.ConversationID, data)
+	case protocol.FaceEventDelegationChanged:
+		data, _ := protocol.StrictDecode[protocol.FaceDelegationChangedEventData](event.Data)
+		return m.applyDelegationChanged(event.ConversationID, data)
 	case protocol.FaceEventHandConnected:
 		data, err := protocol.StrictDecode[protocol.HandConnectedEventData](event.Data)
 		if err == nil && m.hasScope(protocol.FaceScopeHandsRead) {

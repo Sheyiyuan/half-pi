@@ -34,7 +34,19 @@ var (
 	ErrNotOwned = errors.New("approval is not owned by conversation runtime")
 	// ErrNotAccepted 表示调用方未能发送 accepted，审批裁决已审计但不得放行工具。
 	ErrNotAccepted = errors.New("approval resolution response was not accepted")
+	// ErrOnceOnly 表示委派审批只允许对当前冻结动作作单次裁决。
+	ErrOnceOnly = errors.New("delegation approval requires a one-time decision")
+	// ErrProcessInterrupted 标记关停导致的审批等待取消。
+	ErrProcessInterrupted = errors.New("approval process interrupted")
 )
+
+// DelegationBinding 固定委派、设备、步骤及宿主策略版本。
+type DelegationBinding struct {
+	ID            string
+	HandID        string
+	PolicyVersion string
+	Step          int
+}
 
 // Request 是 Agent Core 提交给 Broker 的脱敏审批请求。
 type Request struct {
@@ -48,6 +60,7 @@ type Request struct {
 	Args              *protocol.ToolArgsView
 	ProjectionVersion string
 	ScanWarnings      []string
+	Delegation        DelegationBinding
 }
 
 // Observation 是 Approval Broker 投影给 lifecycle adapter 的权威事实。
@@ -78,6 +91,8 @@ type Resolution struct {
 	Actor             Actor
 	Reason            string
 	ResolvedAt        time.Time
+	ExpiresAt         time.Time
+	Status            Status
 	CancellationCause CancellationCause
 }
 
@@ -109,6 +124,7 @@ type AuditRecord struct {
 	ResolutionReason string
 	CreatedAt        time.Time
 	ResolvedAt       time.Time
+	Delegation       DelegationBinding
 }
 
 // Auditor 是 Broker 所需的审批审计存储接口。

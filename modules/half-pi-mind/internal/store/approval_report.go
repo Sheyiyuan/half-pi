@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
@@ -57,7 +58,19 @@ func (s *Store) recoverApprovalBatch(now time.Time) (int, error) {
 		return 0, fmt.Errorf("read recovered approvals: %w", err)
 	}
 	committed := make([]reports.Report, 0, len(sources))
+	delegations := make([]delegationApprovalTransition, 0, len(sources))
 	for _, source := range sources {
+		transition, err := finishDelegationApprovalTx(ctx, tx, source.approvalID, approval.StatusCancelled,
+			approval.Resolution{ResolvedAt: now, CancellationCause: approval.CancellationProcessInterrupted})
+		if err != nil {
+			return 0, err
+		}
+		if transition.record.ID != "" {
+			delegations = append(delegations, transition)
+		}
+		if transition.record.Status == delegation.StatusCancelled {
+			continue
+		}
 		report, created, err := insertApprovalReport(ctx, tx, source, reports.OutcomeInterrupted, now)
 		if err != nil {
 			return 0, err
@@ -68,6 +81,9 @@ func (s *Store) recoverApprovalBatch(now time.Time) (int, error) {
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit approval recovery: %w", err)
+	}
+	for _, transition := range delegations {
+		s.publishDelegationApproval(transition)
 	}
 	for _, report := range committed {
 		s.publishConversationReport(report)

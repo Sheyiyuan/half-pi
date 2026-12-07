@@ -9,6 +9,31 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
+func TestChatCorrelationKeepsRemoteAndLocalChatSeparate(t *testing.T) {
+	model, _ := readyModel(t)
+	model.activeID = "conversation-1"
+	conversation := newConversation(model.activeID)
+	model.conversations[model.activeID] = conversation
+	model.features[protocol.FaceFeatureChatCorrelation] = struct{}{}
+	model.idSource = sequenceIDSource(t, "shared-request", "refresh")
+	remote := ensureChat(conversation, "shared-request")
+	remote.Terminal, remote.Confirmed = true, true
+	remote.Responses[1] = &responseState{Index: 1, Content: "remote reply", Complete: true}
+	model.composer.SetValue("local prompt")
+	if _, err := model.submitComposer(); err != nil {
+		t.Fatal(err)
+	}
+	model.applyAccepted(protocol.FaceAccepted{RequestID: "shared-request", ChatID: "local-alias", ConversationID: model.activeID, Operation: protocol.FaceOperationChat})
+	model.applyDelta(protocol.FaceChatDelta{RequestID: "local-alias", ConversationID: model.activeID, ResponseIndex: 1, Seq: 1, Delta: "local reply"})
+	model.applyResult(protocol.FaceResult{RequestID: "shared-request", ChatID: "local-alias", ConversationID: model.activeID,
+		Status: protocol.FaceResultSucceeded, Content: "local reply"})
+	local := conversation.Chats["local-alias"]
+	if len(conversation.ChatOrder) != 2 || local == nil || !local.Confirmed || local.UserText != "local prompt" ||
+		local.Responses[1].Content != "local reply" || remote.Responses[1].Content != "remote reply" || model.outgoingChats["shared-request"] != nil {
+		t.Fatalf("local and remote Chat states merged: local=%+v remote=%+v order=%v", local, remote, conversation.ChatOrder)
+	}
+}
+
 func TestChatReconnectQueriesReceiptBeforeAttaching(t *testing.T) {
 	model, connection, flow := disconnectedChatModel(t)
 	model.features[protocol.FaceFeatureChatReceipts] = struct{}{}
@@ -97,6 +122,52 @@ func TestChatReconnectUnconfirmedPreservesInputWithoutReplay(t *testing.T) {
 			}
 			if rendered := model.renderChatContent(model.activeConversation(), 100); !strings.Contains(rendered, chat.Error) || !strings.Contains(rendered, flow.Text) {
 				t.Fatalf("unconfirmed Chat or input is hidden: %q", rendered)
+			}
+		})
+	}
+}
+
+func TestChatReconnectFailedReceiptKeepsCorrelatedOutgoingChat(t *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		chatID   string
+		accepted bool
+	}{
+		{name: "before acceptance", chatID: "\x00original-chat"},
+		{name: "after acceptance with alias", chatID: "server-chat-id", accepted: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			model, connection, flow := disconnectedChatModel(t)
+			model.features[protocol.FaceFeatureChatCorrelation] = struct{}{}
+			model.features[protocol.FaceFeatureChatReceipts] = struct{}{}
+			model.idSource = sequenceIDSource(t, "receipt", "next-chat")
+			conversation := model.activeConversation()
+			chat := model.bindOutgoingChat(conversation, flow.ChatRequestID, scenario.chatID)
+			chat.Accepted, chat.Sending = scenario.accepted, !scenario.accepted
+			runCommand(t, model.applySnapshotResponse(protocol.FaceSnapshot{
+				RequestID: "reconnect-snapshot", Snapshot: validSnapshot(flow.ConversationID),
+			}))
+			runCommand(t, model.applyResult(protocol.FaceResult{
+				RequestID: "receipt", ConversationID: flow.ConversationID,
+				Status: protocol.FaceResultFailed, ErrorCode: protocol.FaceErrorInternal, Error: "Chat receipt lookup failed",
+			}))
+
+			if !chat.Unconfirmed || chat.Error != chatOutcomeUnconfirmed || chat.UserText != flow.Text || model.hasActiveChat() {
+				t.Fatalf("the original Chat remained unsettled: %+v", chat)
+			}
+			if conversation.Chats[flow.ChatRequestID] != nil || model.outgoingChats[flow.ChatRequestID] != flow {
+				t.Fatalf("outgoing Chat changed after receipt failure: %+v", conversation.Chats)
+			}
+			if got := connection.sent; len(got) != 1 || got[0].Type != protocol.TypeFaceChatReceiptGet {
+				t.Fatalf("failed receipt unexpectedly reissued the original Chat: %+v", got)
+			}
+			cmd, err := model.submitChat("send a new message", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			runCommand(t, cmd)
+			if got := connection.sent; len(got) != 2 || got[1].Type != protocol.TypeFaceChat {
+				t.Fatalf("could not send a new Chat after receipt failure: %+v", got)
 			}
 		})
 	}

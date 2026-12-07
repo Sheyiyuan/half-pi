@@ -78,7 +78,7 @@ func TestDisabledModelReportContextSkipsReportAccessAndInjection(t *testing.T) {
 		t.Fatal("disabled model report context looked up report access")
 		return requestctx.Access{}, nil
 	})
-	ctx, err := core.freezeChatReports(ctx, "read the last report")
+	ctx, err := core.freezeChatReports(ctx, "read the last report", "read the last report")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -28,20 +28,30 @@ func WithStore(ctx context.Context, db *store.Store, session, group string) cont
 	return context.WithValue(ctx, recallAccessKey{}, recallAccess{db, session, group})
 }
 
-// CanRead 检查当前发起者是否拥有会话中的透明证据权限。
-func CanRead(ctx context.Context) bool {
+func currentAccess(ctx context.Context) (recallAccess, store.ToolOutputAccess, bool) {
 	origin, _ := ctx.Value(recallAccessKey{}).(recallAccess)
 	access, bound, err := requestctx.CurrentAccess(ctx)
-	return origin.db != nil && bound && err == nil &&
-		(access.Local || access.ToolDetailMode == protocol.FaceDetailModeTransparent) &&
-		access.Allows(origin.session, origin.group, protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeRunsOutput)
+	if origin.db == nil || !bound || err != nil || (!access.Local && access.ToolDetailMode != protocol.FaceDetailModeTransparent) ||
+		!access.Allows(origin.session, origin.group, protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeRunsOutput) {
+		return recallAccess{}, store.ToolOutputAccess{}, false
+	}
+	return origin, store.ToolOutputAccess{
+		GroupID: origin.group, ConversationID: origin.session,
+		TaskEvidence: access.Allows(origin.session, origin.group, protocol.FaceScopeTasksRead),
+	}, true
+}
+
+// CanRead 检查当前发起者是否仍有权读取指定来源的透明证据。
+func CanRead(ctx context.Context, taskEvidence bool) bool {
+	_, access, ok := currentAccess(ctx)
+	return ok && (!taskEvidence || access.TaskEvidence)
 }
 
 // Read 复核权限并读取当前 Chat 中的工具证据。
-func Read(ctx context.Context, outputID string, offset, limit int) (protocol.ToolOutputPage, error) {
-	if !CanRead(ctx) {
-		return protocol.ToolOutputPage{}, store.ErrToolOutputNotFound
+func Read(ctx context.Context, outputID string, offset, limit int) (store.ToolOutputPage, error) {
+	origin, access, ok := currentAccess(ctx)
+	if !ok {
+		return store.ToolOutputPage{}, store.ErrToolOutputNotFound
 	}
-	origin, _ := ctx.Value(recallAccessKey{}).(recallAccess)
-	return origin.db.ReadToolOutput(ctx, origin.group, origin.session, outputID, offset, limit)
+	return origin.db.ReadToolOutput(ctx, access, outputID, offset, limit)
 }

@@ -25,16 +25,18 @@ const (
 var errFaceHistoryBudget = errors.New("Face history exceeds response budget")
 
 type faceHistoryView struct {
-	detailMode   protocol.FaceDetailMode
-	resultBlocks bool
-	paging       bool
+	detailMode          protocol.FaceDetailMode
+	resultBlocks        bool
+	paging              bool
+	delegationApprovals bool
 }
 
 func (g *Gateway) historyView(state *connection, identity protocol.FaceIdentity) faceHistoryView {
 	view := faceHistoryView{
-		detailMode:   g.connectionDetailMode(state),
-		resultBlocks: g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks),
-		paging:       g.connectionHasFeature(state, protocol.FaceFeatureHistoryPaging),
+		detailMode:          g.connectionDetailMode(state),
+		resultBlocks:        g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks),
+		paging:              g.connectionHasFeature(state, protocol.FaceFeatureHistoryPaging),
+		delegationApprovals: g.connectionHasFeature(state, protocol.FaceFeatureDelegationApprovals) && canResolveDelegationApproval(identity),
 	}
 	if identity.Profile != protocol.FaceProfileOperator {
 		view.detailMode = protocol.FaceDetailModeSummary
