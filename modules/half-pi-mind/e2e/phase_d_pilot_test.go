@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -31,12 +32,20 @@ type pilotTrial struct {
 }
 
 type pilotRound struct {
-	Model                string `json:"model"`
-	RequestBytes         int    `json:"request_bytes"`
-	ResponseMessageBytes int    `json:"response_message_bytes"`
-	InputTokens          int    `json:"input_tokens"`
-	OutputTokens         int    `json:"output_tokens"`
-	UsageSource          string `json:"usage_source"`
+	Model                string           `json:"model"`
+	Loop                 int              `json:"loop"`
+	RequestBytes         int              `json:"request_bytes"`
+	ResponseMessageBytes int              `json:"response_message_bytes"`
+	InputTokens          int              `json:"input_tokens"`
+	OutputTokens         int              `json:"output_tokens"`
+	UsageSource          string           `json:"usage_source"`
+	Cache                *pilotCacheUsage `json:"cache,omitempty"`
+}
+
+type pilotCacheUsage struct {
+	Source          string `json:"source"`
+	HitInputTokens  int    `json:"hit_input_tokens"`
+	MissInputTokens int    `json:"miss_input_tokens"`
 }
 
 type pilotSample struct {
@@ -354,11 +363,21 @@ type pilotModel struct {
 	activeTrial string
 	steps       map[string][]pilotModelStep
 	observed    map[string][]pilotRound
+	prompts     map[string][]pilotPromptChunk
+}
+
+type pilotPromptChunk struct {
+	digest [sha256.Size]byte
+	size   int
 }
 
 func newPilotModel(t *testing.T, trials []pilotTrial) *pilotModel {
 	t.Helper()
-	m := &pilotModel{steps: make(map[string][]pilotModelStep), observed: make(map[string][]pilotRound)}
+	m := &pilotModel{
+		steps:    make(map[string][]pilotModelStep),
+		observed: make(map[string][]pilotRound),
+		prompts:  make(map[string][]pilotPromptChunk),
+	}
 	for _, trial := range trials {
 		parent := pilotModelStep{trial: trial.id, role: "user", expect: trial.prompt}
 		end := pilotModelStep{trial: trial.id, role: "tool", lastTool: trial.id}
@@ -418,24 +437,82 @@ func pilotDirectEvidence(content, hand, answer string) bool {
 func (m *pilotModel) rounds(trialID string) []pilotRound {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Clone(m.observed[trialID])
+	rounds := slices.Clone(m.observed[trialID])
+	loops := make(map[string]int)
+	for i, round := range rounds {
+		loops[round.Model]++
+		rounds[i].Loop = loops[round.Model]
+	}
+	return rounds
+}
+
+// pilotPromptChunks 按工具定义、完整消息的顺序保存摘要，不在缓存中保留请求内容。
+func pilotPromptChunks(tools json.RawMessage, messages []json.RawMessage) []pilotPromptChunk {
+	chunks := make([]pilotPromptChunk, 1+len(messages))
+	chunks[0] = pilotPromptChunk{digest: sha256.Sum256(tools), size: len(tools)}
+	for index, message := range messages {
+		chunks[index+1] = pilotPromptChunk{digest: sha256.Sum256(message), size: len(message)}
+	}
+	return chunks
+}
+
+func pilotCachedInputTokens(previous, current []pilotPromptChunk) int {
+	var matchedBytes int
+	for index := range min(len(previous), len(current)) {
+		if previous[index] != current[index] {
+			break
+		}
+		matchedBytes += current[index].size
+	}
+	return matchedBytes / 4
+}
+
+func TestDelegationPilotSyntheticPrefix(t *testing.T) {
+	tools := json.RawMessage(`[{"name":"lookup"}]`)
+	system := json.RawMessage(`{"role":"system","content":"shared"}`)
+	user := json.RawMessage(`{"role":"user","content":"before"}`)
+	otherUser := json.RawMessage(`{"role":"user","content":"after"}`)
+	answer := json.RawMessage(`{"role":"assistant","content":"answer"}`)
+	previous := pilotPromptChunks(tools, []json.RawMessage{system, user})
+	current := pilotPromptChunks(tools, []json.RawMessage{system, user, answer})
+	if got := pilotCachedInputTokens(nil, current); got != 0 {
+		t.Fatalf("cold prompt hit = %d, want zero", got)
+	}
+	if got, want := pilotCachedInputTokens(previous, current), (len(tools)+len(system)+len(user))/4; got != want {
+		t.Fatalf("extended prompt hit = %d, want %d", got, want)
+	}
+	changed := pilotPromptChunks(tools, []json.RawMessage{system, otherUser, answer})
+	if got, want := pilotCachedInputTokens(current, changed), (len(tools)+len(system))/4; got != want {
+		t.Fatalf("changed message hit = %d, want %d", got, want)
+	}
+	changedTools := pilotPromptChunks(json.RawMessage(`[]`), []json.RawMessage{system, user, answer})
+	if got := pilotCachedInputTokens(current, changedTools); got != 0 {
+		t.Fatalf("changed tools hit = %d, want zero", got)
+	}
 }
 
 func (m *pilotModel) serve(t *testing.T, w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	var request struct {
-		Model    string `json:"model"`
-		Stream   bool   `json:"stream"`
-		Messages []struct {
-			Role    string `json:"role"`
-			Content string `json:"content"`
-			ToolID  string `json:"tool_call_id"`
-		} `json:"messages"`
+		Model    string            `json:"model"`
+		Stream   bool              `json:"stream"`
+		Tools    json.RawMessage   `json:"tools"`
+		Messages []json.RawMessage `json:"messages"`
 	}
 	if err != nil || json.Unmarshal(body, &request) != nil || len(request.Messages) == 0 {
 		http.Error(w, "invalid pilot request", http.StatusBadRequest)
 		return
 	}
+	var last struct {
+		Role    string `json:"role"`
+		Content string `json:"content"`
+		ToolID  string `json:"tool_call_id"`
+	}
+	if err := json.Unmarshal(request.Messages[len(request.Messages)-1], &last); err != nil {
+		http.Error(w, "invalid pilot message", http.StatusBadRequest)
+		return
+	}
+	prompt := pilotPromptChunks(request.Tools, request.Messages)
 	m.mu.Lock()
 	key := m.activeTrial + "/" + request.Model
 	steps := m.steps[key]
@@ -444,20 +521,27 @@ func (m *pilotModel) serve(t *testing.T, w http.ResponseWriter, r *http.Request)
 		http.Error(w, "unexpected pilot model call", http.StatusBadRequest)
 		return
 	}
-	step, last := steps[0], request.Messages[len(request.Messages)-1]
+	step := steps[0]
 	contentMatches := step.expect == "" || last.Content == step.expect
 	if step.directHand != "" {
 		contentMatches = pilotDirectEvidence(last.Content, step.directHand, step.expect)
 	}
 	if last.Role != step.role || last.ToolID != step.lastTool || !contentMatches {
 		m.mu.Unlock()
-		t.Logf("pilot fixture mismatch for %s: last message %+v", step.trial, last)
+		t.Logf("pilot fixture mismatch for %s with role %q and tool call %q", step.trial, last.Role, last.ToolID)
 		http.Error(w, "pilot fixture evidence mismatch", http.StatusBadRequest)
 		return
 	}
 	message, _ := json.Marshal(step.message)
 	// 记录真实请求大小。用四字节一单位的固定合成用量，不使用真实模型计费或 tokenizer。
-	round := pilotRound{request.Model, len(body), len(message), (len(body) + 3) / 4, (len(message) + 3) / 4, "synthetic_wire_bytes_div_4"}
+	inputTokens := (len(body) + 3) / 4
+	hit := pilotCachedInputTokens(m.prompts[key], prompt)
+	round := pilotRound{
+		Model: request.Model, RequestBytes: len(body), ResponseMessageBytes: len(message),
+		InputTokens: inputTokens, OutputTokens: (len(message) + 3) / 4, UsageSource: "synthetic_wire_bytes_div_4",
+		Cache: &pilotCacheUsage{Source: "synthetic_trial_model_exact_prefix", HitInputTokens: hit, MissInputTokens: inputTokens - hit},
+	}
+	m.prompts[key] = prompt
 	m.observed[step.trial] = append(m.observed[step.trial], round)
 	m.steps[key] = steps[1:]
 	m.mu.Unlock()
