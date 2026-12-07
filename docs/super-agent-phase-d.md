@@ -132,3 +132,21 @@ Headless Face 协商 `reports.v1` 与 `work.v1`。创建工作后，断线可用
 ```
 
 恢复验收让 A 完成诊断、B 离线排队后强制重启 Mind。B 上线后续跑原尝试。原凭据通过新连接读回两个结论，同会话其他授权主体可查看状态和汇总报告。 [双 Hand 恢复用例](../modules/half-pi-mind/e2e/work_recovery_test.go)
+
+### 人工接管与交还
+
+接管由启用试点的原发起主体从透明 Face 连接提交，绑定工作版本和独立请求 ID。Mind 先持久保存意图和审计，再阻止后续步骤派发。`stopping` 表示正在收束当前 Worker，`paused` 表示已停稳，Face 断线或 Mind 重启后仍保持暂停。已确认完成的步骤、来源任务和结论继续可查。取消确认缺失时，工作按 `interrupted` 收束，并生成一份终态报告。
+
+交还同样要求原主体和当前工作版本。Mind 重新校验授权和冻结来源，为当前未完成步骤创建新尝试，已完成步骤沿用原尝试及证据。两次操作都支持用原请求 ID 重放，换版本、工作单或操作即构成不同意图。遇到版本冲突先查询最新状态。来源任务为既有终态任务，人工接管期间仍按原证据权限读取其日志和状态。
+
+Headless Face 在 `reports.v1` 和 `work.v1` 的基础上协商 `work_control.v1`。列表按当前会话从新到旧分页，`next_before` 可作为下一页的 `before`。列表只返回摘要，用 `face.work.get` 获取许可范围内的证据。`control_allowed` 标识当前连接具备工作控制权限，具体操作还取决于 `control_state` 与工作状态。
+
+```json
+{"type":"face.work.list","payload":{"request_id":"work-list","conversation_id":"CONVERSATION_ID","limit":20}}
+{"type":"face.work.takeover","payload":{"request_id":"takeover-1","conversation_id":"CONVERSATION_ID","work_id":"WORK_ID","expected_version":4}}
+{"type":"face.work.resume","payload":{"request_id":"resume-1","conversation_id":"CONVERSATION_ID","work_id":"WORK_ID","expected_version":6}}
+```
+
+验收在 A 已完成、B 离线排队时执行接管，关闭原 Face，再强制重启 Mind 并连接两台 Hand。确认 B 在暂停期间领取次数为零；交还后只运行 B 的新尝试，A 的旧证据及唯一汇总报告可读。 [接管恢复用例](../modules/half-pi-mind/e2e/work_control_test.go)
+
+回退到只支持 `work.v1` 的旧 Mind 时，保持 `work_enabled = false`，直到升级回支持接管的版本或由新版完成在途工作。旧版 Work 调度器只识别原状态，无法识别持久暂停标记。

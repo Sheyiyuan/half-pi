@@ -70,11 +70,27 @@ CREATE TABLE IF NOT EXISTS work_attempts (
 		(status IN ('succeeded', 'failed', 'interrupted') AND finished_at >= created_at AND report_id <> ''))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_work_attempts_active
-	ON work_attempts(work_id, step_ordinal) WHERE status = 'running';`
+	ON work_attempts(work_id, step_ordinal) WHERE status = 'running';
+CREATE TABLE IF NOT EXISTS work_controls (
+	work_id TEXT PRIMARY KEY REFERENCES works(work_id) ON DELETE CASCADE,
+	control_state TEXT NOT NULL CHECK (control_state IN ('stopping', 'paused'))
+);
+CREATE TABLE IF NOT EXISTS work_control_receipts (
+	principal_id TEXT NOT NULL,
+	request_id TEXT NOT NULL,
+	work_id TEXT NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
+	action TEXT NOT NULL CHECK (action IN ('takeover', 'resume')),
+	expected_version INTEGER NOT NULL CHECK (expected_version >= 1),
+	digest TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY(principal_id, request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_works_conversation_sequence ON works(conversation_id, sequence DESC);`
 
-const selectWork = `SELECT work_id, conversation_id, works.group_id, principal_id, request_id, intent_digest,
-	status, version, report_id, works.created_at, works.updated_at, finished_at FROM works
-	JOIN sessions ON sessions.id = works.conversation_id AND sessions.group_id = works.group_id`
+const selectWork = `SELECT works.work_id, conversation_id, works.group_id, principal_id, request_id, intent_digest,
+	status, version, report_id, works.created_at, works.updated_at, finished_at, COALESCE(c.control_state, '') FROM works
+	JOIN sessions ON sessions.id = works.conversation_id AND sessions.group_id = works.group_id
+	LEFT JOIN work_controls c ON c.work_id = works.work_id`
 
 // AdmitWork 原子验证主体及两台设备的持久证据，绑定请求并接纳固定的诊断步骤。
 func (s *Store) AdmitWork(ctx context.Context, input work.Admission) (work.Record, error) {
@@ -222,7 +238,7 @@ func (s *Store) GetWork(ctx context.Context, conversationID, id string) (work.Re
 }
 
 func getWork(ctx context.Context, tx *sql.Tx, conversationID, id string) (work.Record, error) {
-	record, err := scanWork(tx.QueryRowContext(ctx, selectWork+` WHERE conversation_id = ? AND work_id = ?`, conversationID, id))
+	record, err := scanWork(tx.QueryRowContext(ctx, selectWork+` WHERE conversation_id = ? AND works.work_id = ?`, conversationID, id))
 	if err != nil {
 		return work.Record{}, err
 	}
@@ -234,7 +250,7 @@ func scanWork(row scanner) (work.Record, error) {
 	var createdAt, updatedAt, finishedAt int64
 	if err := row.Scan(&record.ID, &record.ConversationID, &record.GroupID, &record.PrincipalID,
 		&record.RequestID, &record.IntentDigest, &record.Status, &record.Version, &record.ReportID,
-		&createdAt, &updatedAt, &finishedAt); err != nil {
+		&createdAt, &updatedAt, &finishedAt, &record.ControlState); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return work.Record{}, work.ErrNotFound
 		}
@@ -295,20 +311,9 @@ func (s *Store) ListActiveWorks(ctx context.Context, limit int) ([]work.Record, 
 	if err != nil {
 		return nil, fmt.Errorf("query active works: %w", err)
 	}
-	defer rows.Close()
-	records := make([]work.Record, 0, limit)
-	for rows.Next() {
-		record, err := scanWork(rows)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, record)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate active works: %w", err)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, fmt.Errorf("close active work lookup: %w", err)
+	records, err := readWorkRows(rows)
+	if err != nil {
+		return nil, err
 	}
 	for i, record := range records {
 		withSteps, err := loadWorkSteps(ctx, tx, record)
@@ -328,12 +333,17 @@ func startWorkAttempt(ctx context.Context, tx *sql.Tx, record work.Record, ordin
 	if ordinal != work.FailedStepOrdinal && ordinal != work.BaselineStepOrdinal {
 		return work.ErrInvalid
 	}
+	if record.ControlState != "" {
+		return work.ErrStateChanged
+	}
 	if err := advanceWorkVersion(ctx, tx, record, now); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO work_attempts (attempt_id, work_id, step_ordinal, attempt_no,
 		delegation_id, status, version, created_at)
-		SELECT ?, w.work_id, s.ordinal, 1, d.delegation_id, 'running', 1, w.updated_at
+		SELECT ?, w.work_id, s.ordinal, 1 + COALESCE((
+			SELECT MAX(p.attempt_no) FROM work_attempts p WHERE p.work_id = w.work_id AND p.step_ordinal = s.ordinal
+		), 0), d.delegation_id, 'running', 1, w.updated_at
 		FROM work_steps s JOIN works w ON w.work_id = s.work_id
 		JOIN delegations d ON d.delegation_id = ? AND d.status = 'queued'
 			AND d.conversation_id = w.conversation_id AND d.group_id = w.group_id AND d.principal_id = w.principal_id
@@ -415,6 +425,11 @@ func finishWork(ctx context.Context, tx *sql.Tx, record work.Record, status work
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE work_steps SET status = 'skipped' WHERE work_id = ? AND status = 'pending'`, record.ID); err != nil {
 		return fmt.Errorf("skip pending work steps: %w", err)
+	}
+	if record.ControlState != "" {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM work_controls WHERE work_id = ?`, record.ID); err != nil {
+			return fmt.Errorf("clear terminal work control: %w", err)
+		}
 	}
 	return nil
 }

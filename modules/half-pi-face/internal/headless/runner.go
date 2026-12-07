@@ -26,16 +26,19 @@ type incoming struct {
 }
 
 type detailQuery struct {
-	conversation string
-	operation    protocol.FaceOperation
-	output       protocol.FaceToolOutputRead
-	outputList   protocol.FaceToolOutputList
-	delegation   string
-	delegations  protocol.FaceDelegationList
-	ruleAnalysis protocol.FaceRuleAnalysisSet
-	workID       string
-	workTasks    [2]string
-	accept       []string
+	conversation        string
+	operation           protocol.FaceOperation
+	output              protocol.FaceToolOutputRead
+	outputList          protocol.FaceToolOutputList
+	delegation          string
+	delegations         protocol.FaceDelegationList
+	ruleAnalysis        protocol.FaceRuleAnalysisSet
+	workID              string
+	workTasks           [2]string
+	workList            protocol.FaceWorkList
+	expectedWorkVersion int64
+	accepted            bool
+	accept              []string
 }
 
 type negotiatedDetails struct {
@@ -44,8 +47,16 @@ type negotiatedDetails struct {
 	ruleReports             bool
 	ruleAnalysis            bool
 	work                    bool
+	workControl             bool
 	delegationApprovals     bool
 	delegationApprovalState bool
+}
+
+type workResultFields struct {
+	ID      json.RawMessage `json:"work_id"`
+	Items   json.RawMessage `json:"works"`
+	State   json.RawMessage `json:"control_state"`
+	Allowed json.RawMessage `json:"control_allowed"`
 }
 
 // Run 将 JSONL command 转发到 Mind，并把正式入站 envelope 输出为 JSONL。
@@ -148,6 +159,17 @@ func pendingDetailQuery(env protocol.Envelope) (string, detailQuery, bool) {
 	case protocol.TypeFaceWorkGet:
 		query, _ := protocol.DecodePayload[protocol.FaceWorkGet](&env)
 		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationWorkGet, workID: query.WorkID}, true
+	case protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkResume:
+		query, _ := protocol.DecodePayload[protocol.FaceWorkControl](&env)
+		operation := protocol.FaceOperationWorkTakeover
+		if env.Type == protocol.TypeFaceWorkResume {
+			operation = protocol.FaceOperationWorkResume
+		}
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: operation, workID: query.WorkID,
+			expectedWorkVersion: query.ExpectedVersion}, true
+	case protocol.TypeFaceWorkList:
+		query, _ := protocol.DecodePayload[protocol.FaceWorkList](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationWorkList, workList: query}, true
 	case protocol.TypeFaceToolOutputRead:
 		query, _ := protocol.DecodePayload[protocol.FaceToolOutputRead](&env)
 		return query.RequestID, detailQuery{
@@ -168,21 +190,36 @@ func validateDetailResponse(env protocol.Envelope, pending map[string]detailQuer
 	case protocol.TypeFaceAccepted:
 		accepted, _ := protocol.DecodePayload[protocol.FaceAccepted](&env)
 		detail, expected := pending[accepted.RequestID]
+		control := workControlOperation(accepted.Operation)
 		if (expected || delegationOperation(accepted.Operation) || accepted.Operation == protocol.FaceOperationReportList ||
 			accepted.Operation == protocol.FaceOperationRuleAnalysisSet ||
-			accepted.Operation == protocol.FaceOperationWorkCreate || accepted.Operation == protocol.FaceOperationWorkGet ||
+			accepted.Operation == protocol.FaceOperationWorkCreate || accepted.Operation == protocol.FaceOperationWorkGet || control ||
 			accepted.Operation == protocol.FaceOperationToolOutputRead || accepted.Operation == protocol.FaceOperationToolOutputList) &&
 			(!expected || accepted.Operation != detail.operation || detail.conversation != accepted.ConversationID) {
 			return fmt.Errorf("Mind sent an uncorrelated detail acceptance")
+		}
+		if control {
+			if !negotiated.workControl || detail.accepted {
+				return fmt.Errorf("Mind sent an unnegotiated or repeated work control acceptance")
+			}
+			detail.accepted = true
+			pending[accepted.RequestID] = detail
 		}
 	case protocol.TypeFaceResult:
 		result, _ := protocol.DecodePayload[protocol.FaceResult](&env)
 		detail, expected := pending[result.RequestID]
 		if !expected {
+			var fields workResultFields
+			if len(result.Data) != 0 && json.Unmarshal(result.Data, &fields) == nil && (fields.ID != nil || fields.Items != nil) {
+				return fmt.Errorf("Mind sent an uncorrelated work result")
+			}
 			return nil
 		}
 		if result.ConversationID != detail.conversation {
 			return fmt.Errorf("Mind sent an uncorrelated detail result")
+		}
+		if workControlOperation(detail.operation) && !detail.accepted {
+			return fmt.Errorf("Mind sent a work control result before acceptance")
 		}
 		if result.Status == protocol.FaceResultSucceeded {
 			if err := validateDetailResult(result.Data, detail); err != nil {
@@ -191,6 +228,9 @@ func validateDetailResponse(env protocol.Envelope, pending map[string]detailQuer
 			if err := negotiated.validateResult(result.Data, detail); err != nil {
 				return err
 			}
+		} else if len(result.Data) != 0 && (workControlOperation(detail.operation) ||
+			detail.operation == protocol.FaceOperationWorkCreate || detail.operation == protocol.FaceOperationWorkGet) {
+			return fmt.Errorf("Mind sent work data with a failed result")
 		}
 		delete(pending, result.RequestID)
 	case protocol.TypeFaceError:
@@ -282,10 +322,21 @@ func validateDetailResult(data json.RawMessage, detail detailQuery) error {
 		if item.Steps[0].TaskID != detail.workTasks[0] || item.Steps[1].TaskID != detail.workTasks[1] {
 			return fmt.Errorf("Mind returned a work result for different tasks")
 		}
-	case protocol.FaceOperationWorkGet:
+	case protocol.FaceOperationWorkGet, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
 		item, _ := protocol.StrictDecode[protocol.FaceWork](data)
-		if item.WorkID != detail.workID {
+		if item.WorkID != detail.workID || item.Version < detail.expectedWorkVersion {
 			return fmt.Errorf("Mind sent an uncorrelated work result")
+		}
+	case protocol.FaceOperationWorkList:
+		page, _ := protocol.StrictDecode[protocol.FaceWorkListResult](data)
+		limit := detail.workList.Limit
+		if limit == 0 {
+			limit = protocol.DefaultFaceWorkListLimit
+		}
+		if len(page.Works) > limit || slices.ContainsFunc(page.Works, func(item protocol.FaceWork) bool {
+			return item.WorkID == detail.workList.Before
+		}) {
+			return fmt.Errorf("Mind sent an uncorrelated work page")
 		}
 	}
 	if detail.operation == protocol.FaceOperationToolOutputRead {
@@ -328,6 +379,15 @@ func delegationOperation(operation protocol.FaceOperation) bool {
 	}
 }
 
+func workControlOperation(operation protocol.FaceOperation) bool {
+	switch operation {
+	case protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume, protocol.FaceOperationWorkList:
+		return true
+	default:
+		return false
+	}
+}
+
 func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQuery) error {
 	switch detail.operation {
 	case protocol.FaceOperationCapabilitiesGet:
@@ -337,6 +397,7 @@ func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQu
 		n.ruleReports = n.reports && (n.ruleReports || slices.Contains(detail.accept, string(protocol.FaceFeatureRuleReports))) && slices.Contains(caps.Features, protocol.FaceFeatureRuleReports)
 		n.ruleAnalysis = n.ruleReports && n.delegations && (n.ruleAnalysis || slices.Contains(detail.accept, string(protocol.FaceFeatureRuleAnalysis))) && slices.Contains(caps.Features, protocol.FaceFeatureRuleAnalysis)
 		n.work = n.reports && (n.work || slices.Contains(detail.accept, string(protocol.FaceFeatureWork))) && slices.Contains(caps.Features, protocol.FaceFeatureWork)
+		n.workControl = n.work && (n.workControl || slices.Contains(detail.accept, string(protocol.FaceFeatureWorkControl))) && slices.Contains(caps.Features, protocol.FaceFeatureWorkControl)
 		n.delegationApprovals = n.delegations && (n.delegationApprovals || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegationApprovals))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegationApprovals)
 		n.delegationApprovalState = n.delegationApprovals && (n.delegationApprovalState || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegationApprovalState))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegationApprovalState)
 	case protocol.FaceOperationReportList:
@@ -375,6 +436,19 @@ func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQu
 	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet:
 		if !n.work {
 			return fmt.Errorf("Mind sent an unnegotiated work result")
+		}
+		if !n.workControl {
+			var fields workResultFields
+			if err := json.Unmarshal(data, &fields); err != nil {
+				return fmt.Errorf("decode work control fields: %w", err)
+			}
+			if fields.State != nil || fields.Allowed != nil {
+				return fmt.Errorf("Mind sent unnegotiated work control fields")
+			}
+		}
+	case protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume, protocol.FaceOperationWorkList:
+		if !n.workControl {
+			return fmt.Errorf("Mind sent an unnegotiated work control result")
 		}
 	}
 	return nil

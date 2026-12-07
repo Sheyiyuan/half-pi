@@ -15,6 +15,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/work"
 )
 
 func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
@@ -49,6 +50,12 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleWorkCreate(state, identity, env)
 	case protocol.TypeFaceWorkGet:
 		g.handleWorkGet(state, identity, env)
+	case protocol.TypeFaceWorkTakeover:
+		g.handleWorkControl(state, identity, env, work.ControlTakeover, protocol.FaceOperationWorkTakeover)
+	case protocol.TypeFaceWorkResume:
+		g.handleWorkControl(state, identity, env, work.ControlResume, protocol.FaceOperationWorkResume)
+	case protocol.TypeFaceWorkList:
+		g.handleWorkList(state, identity, env)
 	case protocol.TypeFaceDelegationList:
 		g.handleDelegationList(state, identity, env)
 	case protocol.TypeFaceDelegationGet:
@@ -131,6 +138,10 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureWork)) {
 		nextFeatures[protocol.FaceFeatureWork] = struct{}{}
 	}
+	if _, hasWork := nextFeatures[protocol.FaceFeatureWork]; hasWork &&
+		slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureWorkControl)) {
+		nextFeatures[protocol.FaceFeatureWorkControl] = struct{}{}
+	}
 	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureRuleReports)) {
 		nextFeatures[protocol.FaceFeatureRuleReports] = struct{}{}
 	}
@@ -159,6 +170,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
 		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis, protocol.FaceFeatureWork,
+		protocol.FaceFeatureWorkControl,
 	} {
 		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
@@ -758,9 +770,9 @@ func commandScope(messageType string) protocol.FaceScope {
 		return protocol.FaceScopeSkillsUse
 	case protocol.TypeFaceRuleAnalysisSet:
 		return protocol.FaceScopeRulesManage
-	case protocol.TypeFaceWorkCreate:
+	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkResume:
 		return protocol.FaceScopeChat
-	case protocol.TypeFaceWorkGet:
+	case protocol.TypeFaceWorkGet, protocol.TypeFaceWorkList:
 		return protocol.FaceScopeTasksRead
 	case protocol.TypeFaceTaskList, protocol.TypeFaceTaskGet, protocol.TypeFaceTaskLog:
 		return protocol.FaceScopeTasksRead

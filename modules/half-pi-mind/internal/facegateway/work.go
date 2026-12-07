@@ -17,8 +17,7 @@ func (g *Gateway) handleWorkCreate(state *connection, identity protocol.FaceIden
 	}
 	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
 	defer cancel()
-	if !g.workEnabled || g.delegationAllowed == nil || !g.delegationAllowed(ctx, meta.ConversationID, identity.ID) ||
-		identity.Profile == protocol.FaceProfileObserver || g.connectionDetailMode(state) != protocol.FaceDetailModeTransparent {
+	if !g.workPilotAllows(ctx, state, identity, meta.ConversationID) {
 		g.sendError(state, meta, protocol.FaceErrorForbidden, "work requires an enabled pilot and transparent access", false)
 		return
 	}
@@ -53,10 +52,73 @@ func (g *Gateway) handleWorkGet(state *connection, identity protocol.FaceIdentit
 	g.sendWork(state, identity, meta, protocol.FaceOperationWorkGet, record)
 }
 
+func (g *Gateway) handleWorkControl(state *connection, identity protocol.FaceIdentity, env protocol.Envelope, action work.ControlAction, op protocol.FaceOperation) {
+	request, _ := protocol.DecodePayload[protocol.FaceWorkControl](&env)
+	meta := request.FaceCommandMeta
+	if !g.requireWorkAccess(state, identity, meta) || !g.requireFeature(state, meta, protocol.FaceFeatureWorkControl) ||
+		!g.requireScope(state, identity, meta, protocol.FaceScopeChat) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
+	defer cancel()
+	if !g.workPilotAllows(ctx, state, identity, meta.ConversationID) {
+		g.sendWorkError(state, meta, work.ErrForbidden)
+		return
+	}
+	record, err := g.store.ControlWork(ctx, work.ControlRequest{
+		ConversationID: meta.ConversationID, GroupID: g.conversations.GroupID(), PrincipalID: identity.ID, RequestID: meta.RequestID,
+		WorkID: request.WorkID, ExpectedVersion: request.ExpectedVersion, Action: action,
+	})
+	if err != nil {
+		g.sendWorkError(state, meta, err)
+		return
+	}
+	g.sendWork(state, identity, meta, op, record)
+}
+
+func (g *Gateway) handleWorkList(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
+	request, _ := protocol.DecodePayload[protocol.FaceWorkList](&env)
+	meta := request.FaceCommandMeta
+	if !g.requireWorkAccess(state, identity, meta) || !g.requireFeature(state, meta, protocol.FaceFeatureWorkControl) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
+	defer cancel()
+	records, next, err := g.store.ListWorks(ctx, meta.ConversationID, request.Before, request.Limit)
+	if err != nil {
+		g.sendWorkError(state, meta, err)
+		return
+	}
+	if !g.sendAccepted(state, meta, protocol.FaceOperationWorkList, 0) {
+		return
+	}
+	page := protocol.FaceWorkListResult{Works: make([]protocol.FaceWork, 0, len(records)), NextBefore: next}
+	var extraScopes []protocol.FaceScope
+	for _, record := range records {
+		if record.GroupID != g.conversations.GroupID() {
+			g.sendWorkError(state, meta, work.ErrForbidden)
+			return
+		}
+		view := g.projectWork(ctx, state, identity, record, false)
+		if view.ControlAllowed {
+			extraScopes = []protocol.FaceScope{protocol.FaceScopeChat}
+		}
+		page.Works = append(page.Works, view)
+	}
+	if g.recheckReportAccess(state, meta, identity, []reports.SubjectKind{reports.SubjectWork}, len(extraScopes) != 0, extraScopes...) {
+		g.sendResult(state, meta, protocol.FaceOperationWorkList, page)
+	}
+}
+
 func (g *Gateway) requireWorkAccess(state *connection, identity protocol.FaceIdentity, meta protocol.FaceCommandMeta) bool {
 	return g.requireFeature(state, meta, protocol.FaceFeatureWork) &&
 		g.requireScope(state, identity, meta, protocol.FaceScopeSessionsRead) &&
 		g.requireScope(state, identity, meta, protocol.FaceScopeTasksRead) && g.requireConversation(state, meta)
+}
+
+func (g *Gateway) workPilotAllows(ctx context.Context, state *connection, identity protocol.FaceIdentity, conversationID string) bool {
+	return g.workEnabled && g.delegationAllowed != nil && g.delegationAllowed(ctx, conversationID, identity.ID) &&
+		identity.Profile != protocol.FaceProfileObserver && g.connectionDetailMode(state) == protocol.FaceDetailModeTransparent
 }
 
 func (g *Gateway) sendWork(state *connection, identity protocol.FaceIdentity, meta protocol.FaceCommandMeta, op protocol.FaceOperation, record work.Record) {
@@ -65,11 +127,26 @@ func (g *Gateway) sendWork(state *connection, identity protocol.FaceIdentity, me
 	}
 	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
 	defer cancel()
-	view := protocol.FaceWork{WorkID: record.ID, Version: record.Version, Status: string(record.Status), ReportID: record.ReportID,
-		Steps: make([]protocol.FaceWorkStep, 0, len(record.Steps))}
 	transparent := identity.ID == record.PrincipalID && hasScope(identity, protocol.FaceScopeChat) &&
 		identity.Profile != protocol.FaceProfileObserver && g.connectionDetailMode(state) == protocol.FaceDetailModeTransparent
+	view := g.projectWork(ctx, state, identity, record, transparent)
 	var extraScopes []protocol.FaceScope
+	if transparent {
+		extraScopes = []protocol.FaceScope{protocol.FaceScopeChat}
+	}
+	if g.recheckReportAccess(state, meta, identity, []reports.SubjectKind{reports.SubjectWork}, transparent, extraScopes...) {
+		g.sendResult(state, meta, op, view)
+	}
+}
+
+func (g *Gateway) projectWork(ctx context.Context, state *connection, identity protocol.FaceIdentity, record work.Record, details bool) protocol.FaceWork {
+	view := protocol.FaceWork{WorkID: record.ID, Version: record.Version, Status: string(record.Status), ReportID: record.ReportID,
+		Steps: make([]protocol.FaceWorkStep, 0, len(record.Steps))}
+	if g.connectionHasFeature(state, protocol.FaceFeatureWorkControl) {
+		view.ControlState = string(record.ControlState)
+		view.ControlAllowed = !record.Status.Terminal() && identity.ID == record.PrincipalID && hasScope(identity, protocol.FaceScopeChat) &&
+			g.workPilotAllows(ctx, state, identity, record.ConversationID)
+	}
 	for _, step := range record.Steps {
 		projection := protocol.FaceWorkStep{Ordinal: step.Ordinal, HandID: step.HandID, TaskID: step.TaskID, Status: string(step.Status)}
 		if step.Attempt != nil {
@@ -77,18 +154,13 @@ func (g *Gateway) sendWork(state *connection, identity protocol.FaceIdentity, me
 			if step.Attempt.Queued {
 				projection.Status = "queued"
 			}
-			if transparent && step.Attempt.ReportID != "" {
+			if details && step.Attempt.ReportID != "" {
 				g.readWorkStepConclusion(ctx, identity.ID, record, step, &projection)
 			}
 		}
 		view.Steps = append(view.Steps, projection)
 	}
-	if transparent {
-		extraScopes = []protocol.FaceScope{protocol.FaceScopeChat}
-	}
-	if g.recheckReportAccess(state, meta, identity, []reports.SubjectKind{reports.SubjectWork}, transparent, extraScopes...) {
-		g.sendResult(state, meta, op, view)
-	}
+	return view
 }
 
 func (g *Gateway) readWorkStepConclusion(ctx context.Context, principalID string, record work.Record, step work.Step, view *protocol.FaceWorkStep) {
@@ -112,9 +184,11 @@ func (g *Gateway) sendWorkError(state *connection, meta protocol.FaceCommandMeta
 	case errors.Is(err, work.ErrNotFound), errors.Is(err, work.ErrForbidden):
 		g.sendError(state, meta, protocol.FaceErrorForbidden, "work or task scope is unavailable", false)
 	case errors.Is(err, work.ErrInvalid):
-		g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "work requires a failed task and a successful baseline on different Hands", false)
+		g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "invalid work request or list cursor", false)
 	case errors.Is(err, work.ErrConflict):
 		g.sendError(state, meta, protocol.FaceErrorRequestConflict, "work request has different inputs", false)
+	case errors.Is(err, work.ErrStateChanged):
+		g.sendError(state, meta, protocol.FaceErrorRequestConflict, "work changed; refresh its state before acting", false)
 	case errors.Is(err, work.ErrCapacity):
 		g.sendError(state, meta, protocol.FaceErrorBusy, "work capacity is full", true)
 	default:

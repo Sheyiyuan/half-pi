@@ -23,7 +23,7 @@ func TestWorkRecoversAcrossTwoHands(t *testing.T) {
 	runDelegationBuildCommands(t, binaries, fixture, conversationID, builds,
 		[2]string{"cat build-result.txt && exit 1", "cat build-result.txt"})
 
-	writeWorkWorkerScript(t, fixture, conversationID, principal, builds[0])
+	writeWorkWorkerScript(t, fixture, conversationID, builds[0], principal)
 	mind, ready := startReportMind(t, binaries, fixture)
 	hands := startPilotHands(t, binaries, fixture, ready, builds[:1])
 	owner := startWorkFace(t, binaries, fixture, "face-a")
@@ -48,7 +48,7 @@ func TestWorkRecoversAcrossTwoHands(t *testing.T) {
 	}
 
 	// 重启后的模型仅接受 B 的读取请求，A 的任何重放都会令用例失败。
-	writeWorkWorkerScript(t, fixture, conversationID, principal, builds[1])
+	writeWorkWorkerScript(t, fixture, conversationID, builds[1], principal)
 	mind, ready = startReportMind(t, binaries, fixture)
 	hands = startPilotHands(t, binaries, fixture, ready, builds[:1])
 	reader := startWorkFace(t, binaries, fixture, "face-a")
@@ -122,7 +122,7 @@ func TestWorkRecoversAcrossTwoHands(t *testing.T) {
 	stopDelegationProcesses(t, mind, hands)
 }
 
-func writeWorkWorkerScript(t *testing.T, fixture processFixture, conversationID, principal string, build delegationBuildFixture) {
+func writeWorkWorkerScript(t *testing.T, fixture processFixture, conversationID string, build delegationBuildFixture, principals ...string) {
 	t.Helper()
 	logData := workTestJSON(t, map[string]any{
 		"text": string(build.log.Data), "offset": build.log.Offset, "next_offset": build.log.NextOffset,
@@ -157,8 +157,8 @@ enabled = true
 work_enabled = true
 model = "work-worker"
 conversation_ids = [%q]
-principal_ids = [%q]
-`, conversationID, principal), 0600)
+principal_ids = %s
+`, conversationID, workTestJSON(t, principals)), 0600)
 }
 
 func workTestJSON(t *testing.T, value any) string {
@@ -170,12 +170,16 @@ func workTestJSON(t *testing.T, value any) string {
 	return string(data)
 }
 
-func startWorkFace(t *testing.T, binaries testBinaries, fixture processFixture, label string) *faceClient {
+func startWorkFace(t *testing.T, binaries testBinaries, fixture processFixture, label string, extra ...protocol.FaceFeature) *faceClient {
 	t.Helper()
 	face := startHeadlessFace(t, binaries.face, fixture.workDir, fixture.home, fixture.faceConfig[label], label)
 	const requestID = "work-capabilities"
+	features := []string{string(protocol.FaceFeatureReports), string(protocol.FaceFeatureWork)}
+	for _, feature := range extra {
+		features = append(features, string(feature))
+	}
 	face.send(t, protocol.TypeFaceCapabilitiesGet, protocol.FaceCapabilitiesGet{
-		RequestID: requestID, AcceptFeatures: []string{string(protocol.FaceFeatureReports), string(protocol.FaceFeatureWork)},
+		RequestID: requestID, AcceptFeatures: features,
 	})
 	awaitAccepted(t, face, requestID, protocol.FaceOperationCapabilitiesGet)
 	result := awaitResult(t, face, requestID)
@@ -183,6 +187,11 @@ func startWorkFace(t *testing.T, binaries testBinaries, fixture processFixture, 
 	capabilities, err := protocol.StrictDecode[protocol.FaceCapabilitiesResult](result.Data)
 	if err != nil || !containsFaceFeature(capabilities.Features, protocol.FaceFeatureWork) {
 		t.Fatalf("work capability missing: %+v, %v", capabilities, err)
+	}
+	for _, feature := range extra {
+		if !containsFaceFeature(capabilities.Features, feature) {
+			t.Fatalf("work capability %s missing: %+v", feature, capabilities)
+		}
 	}
 	return face
 }

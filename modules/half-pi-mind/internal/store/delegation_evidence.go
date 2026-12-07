@@ -49,11 +49,18 @@ func prepareDelegationResult(ctx context.Context, tx *sql.Tx, record delegation.
 		return "", outcome, nil
 	}
 	result := *outcome.Result
-	if err := verifyDelegationClaim(ctx, tx, record); err != nil {
-		if errors.Is(err, delegation.ErrForbidden) {
+	var claimErr error
+	if record.WorkOrigin != nil {
+		// 接管阻断新读取，已经取得的结论仍须按原绑定和当前权限提交。
+		claimErr = verifyWorkDelegation(ctx, tx, record, true)
+	} else {
+		claimErr = verifyDelegationClaim(ctx, tx, record)
+	}
+	if claimErr != nil {
+		if errors.Is(claimErr, delegation.ErrForbidden) {
 			return "", discardDelegationResult(outcome, delegation.ReasonPermissionRevoked), nil
 		}
-		return "", outcome, err
+		return "", outcome, claimErr
 	}
 	if err := validateDelegationResult(ctx, tx, record, result); err != nil {
 		if errors.Is(err, delegation.ErrInvalid) || errors.Is(err, delegation.ErrEvidenceUnavailable) {
