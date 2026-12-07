@@ -76,13 +76,15 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 		return usage("unknown command %q", args[0])
 	}
 	var (
-		showVersion bool
-		replMode    bool
+		showVersion  bool
+		replMode     bool
+		composeLocal bool
 	)
 	flags := flag.NewFlagSet("half-pi-mind", flag.ContinueOnError)
 	flags.SetOutput(logs)
 	flags.BoolVar(&showVersion, "version", false, "打印版本号")
 	flags.BoolVar(&replMode, "repl", false, "交互式 REPL 模式")
+	flags.BoolVar(&composeLocal, "compose-local", false, "启动仅由宿主回环接口发布的 Compose 演示服务")
 	if err := flags.Parse(args); err != nil {
 		return usage("%v", err)
 	}
@@ -119,6 +121,11 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	cfg, err := config.Load(env.Config)
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
+	}
+	if composeLocal {
+		if err := configureComposeLocalServer(env.RunDir, &cfg.Server); err != nil {
+			return err
+		}
 	}
 	if err := management.ValidateConfig(cfg); err != nil {
 		return fmt.Errorf("validate config: %w", err)

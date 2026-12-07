@@ -39,6 +39,15 @@ func ServerTLS(runDir, host, certFile, keyFile string) (*tls.Config, error) {
 	return &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13}, nil
 }
 
+// LocalGatewayTLSFile 准备本机演示用的持久证书、私钥和公开信任文件，返回证书与私钥的合并路径。
+// 调用方必须持有 Mind 状态锁。
+func LocalGatewayTLSFile(runDir string) (string, error) {
+	if _, err := localCertificate(runDir); err != nil {
+		return "", fmt.Errorf("prepare local gateway certificate: %w", err)
+	}
+	return filepath.Join(runDir, "gateway-tls.pem"), nil
+}
+
 func localCertificate(runDir string) (tls.Certificate, error) {
 	privateFile := filepath.Join(runDir, "gateway-tls.pem")
 	publicFile := filepath.Join(runDir, "gateway-ca.pem")

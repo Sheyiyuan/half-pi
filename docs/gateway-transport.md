@@ -16,6 +16,30 @@ SSE 的 `event` 是消息类型，`data` 是对应的 JSON 业务载荷。重连
 
 Face 配置使用 `[server].url`、`token`、`application_key` 和可选 `tls_ca_file`。命令行可以用 `--server` 和 `--tls-ca-file` 覆盖地址与 CA。
 
+## Docker Compose 本机演示
+
+仓库自带的 Compose 配置将 Face HTTPS 和 Hand gRPC 发布到宿主的 `127.0.0.1`。通过 `HALF_PI_FACE_PORT` 和 `HALF_PI_HAND_PORT` 可修改宿主端口，容器内仍使用 `15707` 和 `15708`。Mind 数据卷持久保存配置、会话、凭据和演示证书。如果卷内已有模型密钥，启动时可省略环境变量。
+
+```bash
+LLM_DEEPSEEK_API_KEY='<key>' docker compose up --build --wait
+umask 077
+mkdir -p "$HOME/.half-pi/compose"
+docker compose cp mind:/home/half-pi/.half-pi/run/gateway-ca.pem "$HOME/.half-pi/compose/gateway-ca.pem"
+docker compose exec -T mind half-pi-mind hand add compose-hand --format toml > "$HOME/.half-pi/compose/hand.toml"
+docker compose exec -T mind half-pi-mind face add compose-face --profile operator --format toml > "$HOME/.half-pi/compose/face.toml"
+```
+
+在宿主运行 Hand 和 Face，使用刚导出的公开证书验证 Mind。
+
+```bash
+half-pi-hand --config "$HOME/.half-pi/compose/hand.toml" \
+  --server grpcs://127.0.0.1:15708 --ca-file "$HOME/.half-pi/compose/gateway-ca.pem"
+half-pi-face --config "$HOME/.half-pi/compose/face.toml" \
+  --server https://127.0.0.1:15707 --tls-ca-file "$HOME/.half-pi/compose/gateway-ca.pem"
+```
+
+Compose 健康检查通过 `half-pi-mind ready` 验证 TLS 后访问 Face OpenAPI，并查询 Hand 的标准 gRPC 健康服务。跨设备部署应按下文配置受信证书和监听地址。Linux 上的 `python3 scripts/test-compose-gateway.py` 使用临时 Compose 项目和自动分配的端口验证真实 Face、Hand，以及重建容器后的证书和会话恢复。
+
 ## TLS 与发布
 
 默认回环部署会在 Mind 运行目录生成并保留 `gateway-ca.pem`，同机客户端用它验证 Mind。远程部署在 Mind 配置 `tls_cert_file` 和 `tls_key_file`，证书的名称必须与客户端配置地址一致。若证书由私有 CA 签发，再把 CA 文件放到 Hand 和 Face，按各自配置指定路径。

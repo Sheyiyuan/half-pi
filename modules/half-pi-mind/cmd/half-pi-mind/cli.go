@@ -39,7 +39,7 @@ func isManagementCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "config", "face", "hand", "status", "peers":
+	case "config", "face", "hand", "status", "ready", "peers":
 		return true
 	default:
 		return false
@@ -59,6 +59,8 @@ func runCLI(args []string, output, logs io.Writer) error {
 		return runCredentialCLI("hand", args[1:], output, logs)
 	case "status":
 		return runStatusCLI(args[1:], output)
+	case "ready":
+		return runReadyCLI(args[1:], output)
 	case "peers":
 		return runPeersCLI(args[1:], output)
 	default:

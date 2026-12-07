@@ -1,25 +1,25 @@
-# Half-Pi 一键演示环境
-# 启动: docker compose up -d
-# 访问: http://localhost:15707 (WebUI) 或 ws://localhost:15707/ws (Face/Hand)
+# 本机演示：docker compose up --build --wait
+# Face：https://127.0.0.1:15707，Hand：grpcs://127.0.0.1:15708
 
 services:
   mind:
     build: .
-    container_name: half-pi-mind
+    command: ["--compose-local"]
     ports:
-      - "15707:15707"
+      - "127.0.0.1:${HALF_PI_FACE_PORT:-15707}:15707"
+      - "127.0.0.1:${HALF_PI_HAND_PORT:-15708}:15708"
     volumes:
       - mind-data:/home/half-pi/.half-pi
     environment:
-      - HALF_PI_SERVER_HOST=0.0.0.0
       - LLM_DEEPSEEK_API_KEY=${LLM_DEEPSEEK_API_KEY:-}
       - LLM_ANTHROPIC_API_KEY=${LLM_ANTHROPIC_API_KEY:-}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "half-pi-mind", "status"]
-      interval: 30s
+      test: ["CMD", "half-pi-mind", "ready", "--ca-file", "/home/half-pi/.half-pi/run/gateway-ca.pem"]
+      interval: 5s
       timeout: 5s
       retries: 3
+      start_period: 15s
 
 volumes:
   mind-data:

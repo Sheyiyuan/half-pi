@@ -8,6 +8,10 @@ on:
       - "go.work"
       - "go.work.sum"
       - "Makefile"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker-compose.yml"
+      - "scripts/test-compose-gateway.py"
       - ".github/workflows/go.yml"
   pull_request:
     branches: [main]
@@ -16,6 +20,10 @@ on:
       - "go.work"
       - "go.work.sum"
       - "Makefile"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "docker-compose.yml"
+      - "scripts/test-compose-gateway.py"
       - ".github/workflows/go.yml"
   workflow_dispatch:
 
@@ -102,6 +110,15 @@ jobs:
           bin/half-pi-mind --version
           bin/half-pi-face --version 2>&1 || true
           bin/half-pi-hand --version 2>&1 || true
+
+  compose-gateway:
+    name: Compose gateway
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify published Face and Hand TLS endpoints
+        run: python3 scripts/test-compose-gateway.py
 
   # ── Cross-compile check ──
   cross-compile:

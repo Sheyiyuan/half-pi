@@ -162,6 +162,57 @@ func TestStandardGatewayEndpoints(t *testing.T) {
 	}
 }
 
+func TestGatewayReadyRequiresBothVerifiedEndpoints(t *testing.T) {
+	tlsConfig, caFile := testGatewayTLS(t)
+	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, hub.New(), tlsConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = server.shutdown(context.Background()) })
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	if err := checkGatewayReady(ctx, server.faceURL, server.handURL, caFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkGatewayReady(ctx, server.faceURL, server.handURL, ""); err == nil || !strings.Contains(err.Error(), "probe Face HTTPS") {
+		t.Fatalf("readiness accepted an untrusted Face certificate: %v", err)
+	}
+	server.handServer.Stop()
+	if err := checkGatewayReady(ctx, server.faceURL, server.handURL, caFile); err == nil || !strings.Contains(err.Error(), "probe Hand gRPC") {
+		t.Fatalf("readiness accepted a stopped Hand endpoint: %v", err)
+	}
+}
+
+func TestComposeLocalServerPinsPersistentCertificate(t *testing.T) {
+	runDir := t.TempDir()
+	cfg := config.ServerConfig{Enabled: true, Host: "127.0.0.1", Port: 15707, HandGRPCPort: 15708}
+	restarted := cfg
+	if err := configureComposeLocalServer(runDir, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Host != "0.0.0.0" || cfg.TLSCertFile == "" || cfg.TLSKeyFile != cfg.TLSCertFile {
+		t.Fatalf("invalid Compose listener config: %+v", cfg)
+	}
+	caFile := filepath.Join(runDir, "gateway-ca.pem")
+	before, err := os.ReadFile(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := configureComposeLocalServer(runDir, &restarted); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(caFile)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("Compose restart changed the trust anchor: %v", err)
+	}
+	if _, err := setup.ServerTLS(runDir, cfg.Host, cfg.TLSCertFile, cfg.TLSKeyFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup.ServerTLS(runDir, cfg.Host, "", ""); err == nil {
+		t.Fatal("ordinary non-loopback listener accepted automatic TLS")
+	}
+}
+
 func testGatewayTLS(t *testing.T) (*tls.Config, string) {
 	t.Helper()
 	runDir := t.TempDir()

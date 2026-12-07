@@ -16,11 +16,14 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/health"
+	"google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
 )
 
 type runningHubServer struct {
@@ -39,6 +42,23 @@ type mindReady struct {
 	Address string `json:"address"`
 	FaceURL string `json:"face_url"`
 	HandURL string `json:"hand_url"`
+}
+
+func configureComposeLocalServer(runDir string, cfg *config.ServerConfig) error {
+	if !cfg.Enabled || cfg.Port != 15707 || cfg.HandGRPCPort != 15708 {
+		return fmt.Errorf("--compose-local requires enabled server ports 15707 and 15708")
+	}
+	if cfg.TLSCertFile != "" || cfg.TLSKeyFile != "" {
+		return fmt.Errorf("--compose-local uses the generated local TLS certificate")
+	}
+	tlsFile, err := setup.LocalGatewayTLSFile(runDir)
+	if err != nil {
+		return err
+	}
+	cfg.Host = "0.0.0.0"
+	cfg.TLSCertFile = tlsFile
+	cfg.TLSKeyFile = tlsFile
+	return nil
 }
 
 func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Config) (*runningHubServer, error) {
@@ -81,6 +101,7 @@ func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Conf
 			return err
 		}
 	})
+	grpc_health_v1.RegisterHealthServer(handServer, health.NewServer())
 	face := newFaceHTTPGateway(wsHub)
 	server := &runningHubServer{
 		server:   &http.Server{Handler: face.routes(), TLSConfig: tlsConfig.Clone(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second},

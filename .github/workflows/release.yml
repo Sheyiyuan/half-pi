@@ -82,6 +82,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Verify published Face and Hand TLS endpoints
+        run: python3 scripts/test-compose-gateway.py
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
