@@ -4,7 +4,7 @@
 
 ## 状态
 
-Face Alpha P0-P4 runtime 和应用协议 revision 3 已落地。`gateway-core` 已提供 Web、TUI、IM Bot 和 Headless Agent Face 共用的 typed payload、独立凭据、四步挑战握手、强制加密、严格验证和 transparent/summary 工具详情；Mind 已提供 Conversation Manager、scope 驱动的 Face Gateway、快照、订阅、分级有界队列、可恢复 Chat 流、工具/run progress、Chat/cancel、异步审批、run/task cancel 以及结构化事件。工具可见性、展示策略和个人 operator 风险以 [`tool-visibility.md`](tool-visibility.md) 为准；流式细节见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)，AI/自动化客户端接入约定见 [`ai-face-protocol.md`](ai-face-protocol.md)。
+Face Alpha P0-P4 runtime 已落地，当前 Face 应用协议为 revision 4。`gateway-core` 已提供 Web、TUI、IM Bot 和 Headless Agent Face 共用的 typed payload、独立凭据、四步挑战握手、强制加密、严格验证和 transparent/summary 工具详情；Mind 已提供 Conversation Manager、scope 驱动的 Face Gateway、快照、订阅、分级有界队列、可恢复 Chat 流、工具/run progress、Chat/cancel、异步审批、run/task cancel 以及结构化事件。工具可见性、展示策略和个人 operator 风险以 [`tool-visibility.md`](tool-visibility.md) 为准；流式细节见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)，AI/自动化客户端接入约定见 [`ai-face-protocol.md`](ai-face-protocol.md)。
 
 2026-07-19 的 v2 安全升级已通过 Unix 五模块 race/E2E、Windows `386/amd64/arm64` 交叉编译，以及 WinBoat Windows 11 Pro AMD64 原生 protocol/wss/hub/dispatcher race 测试和 Mind/Hand/Face 进程链路。原生链路验证 version 2 encrypted `registered`、Face/Hand 同时在线、凭据撤销立即断连和日志秘密扫描；更新后的官方 `scripts/test-windows.ps1 -PrebuiltDir` 使用当前源码运行，11 组测试全部 PASS 且 stderr 为空。
 
@@ -593,6 +593,26 @@ type FaceRunCancel struct {
 Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取消只能通过 RemoteRun Authority 发起。
 
 后台任务取消通过 `face.task.cancel` 发起，同时要求 `face:tasks:read` 与 `face:tasks:cancel`。Gateway 校验会话归属后通过 TaskService 请求取消并回查。`cancelled` 对应 Hand 已提交的取消终态，`already_done` 对应 Hand 已提交的其他终态。成功的 `face.result.data` 返回取消 outcome 与脱敏 task 快照，无法确认时保留待对账状态。
+
+## Mind 与 Hand 的版本兼容和部署
+
+Gateway 握手版本与 Hand 的业务消息各自演化。`6e709f9` 引入的 Gateway v3 仍是当前握手基线。Hand 采用严格 JSON 解码，业务兼容由部署版本决定。同样通过 v3 握手的构建仍可能使用不同的 RPC 消息。 [Gateway 握手](gateway-handshake-v3.md) [兼容规划](super-agent-roadmap.md#独立发布项与兼容性)
+
+| 使用范围 | 源码最低基线 |
+| --- | --- |
+| 接收当前 Hand 的前台 RPC 终态 | Mind 从 `6b3b7a7` 起可解码 `RPCResult.blocks`。Hand 从 `0c7c68b` 起随有结构化结果的前台调用发送该字段 |
+| 通过 Face 读取结构化结果和后台任务结果 | Mind 从 `5839d1c` 起处理结构化输出和 `task_result_resp`，Hand 从 `0c7c68b` 起提供保留的后台结果。证据能否读取仍取决于任务接纳模式、当前权限和 Hand 的留存状态 |
+| 当前工作区路径补全与设备契约复核 | Hand 须能返回匹配注册工作区的 `hand_info_resp` 和动态工具 schema。补全要求 `32d966b` 引入的 `list_files` 工作区限制与结构化返回。Mind 在派发前复核原认证连接、工作区和工具定义 |
+| 后台任务目录独占、持久取消确认及可靠报告 | 使用已纳入 A5/A6 的 Hand 构建和支持 B 阶段报告的 Mind。上述提交提供协议基线，完整恢复语义以对应阶段的验收结果为准 |
+
+早于 `6b3b7a7` 的 v3 Mind 会拒绝带 `blocks` 的前台终态并最终超时，此时 Hand 可能已完成文件修改。早于 `0c7c68b` 的 Hand 对结构化任务结果查询可能超时。确认部署组合时应核对实际二进制来源。 [RPC 定义](../modules/gateway-core/protocol/rpc.go) [设备契约](../modules/half-pi-mind/internal/remoteexec/device_binding.go) [A 阶段验收](super-agent-phase-a.md#阶段验收) [B 阶段验收](super-agent-phase-b.md#阶段验收与发布)
+
+1. 切换前暂停新派发并让在途操作收束。若仍有 v1/v2 节点，按 Gateway v3 切换流程停机升级。
+2. 先升级 Mind，再分批升级 Hand。先确认 Mind 已能处理结构化终态，再把会返回 `blocks` 的 Hand 接入。逐台确认注册、动态工作区与工具定义、前台调用和终态、后台状态查询，以及需要的结构化结果。
+3. 升级到 A5 时，先停止同一 `tasks.dir` 的旧进程，再以原有目录启动新 Hand。Hand 进程重启后把遗留非终态任务收束为 `lost`，仍待执行的工作需要重新判断后发起。
+4. 回退 Mind 时按对应阶段的回退流程备份数据库，再确认目标构建和库的兼容性。若目标 Mind 早于 `6b3b7a7`，先停止会发送 `blocks` 的 Hand，恢复已验证的组合后再开放派发。升级或回退期间发生超时的操作，先查询 Run 或 Task 及其证据，再决定是否重试。
+
+Linux 真实进程测试使用当前 Face，分别验证了当前 Mind 与 D5 Hand、D5 Mind 与当前 Hand。两种组合均通过远程文件写入及终态查询、前台取消、后台任务状态及日志、后台报告及恢复、无模型路径补全。 [进程执行用例](../modules/half-pi-mind/e2e/face_e2e_test.go) [后台报告用例](../modules/half-pi-mind/e2e/phase_b_reports_test.go) [路径补全用例](../modules/half-pi-mind/e2e/phase_c_device_test.go)
 
 ## 顺序、背压与断线
 

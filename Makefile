@@ -1,4 +1,4 @@
-.PHONY: all build run-mind run-face run-hand clean test lint
+.PHONY: all build run-mind run-face run-hand clean test test-release-compat lint
 
 # ── Default ──
 all: build
@@ -31,6 +31,9 @@ test:
 	cd modules/half-pi-mind && go test -race -count=1 ./...
 	cd modules/half-pi-face && go test -race -count=1 ./...
 	cd modules/half-pi-hand && go test -race -count=1 ./...
+
+test-release-compat:
+	bash scripts/test-release-compat.sh
 
 # ── Lint ──
 lint:

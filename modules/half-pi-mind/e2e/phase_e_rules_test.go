@@ -22,18 +22,26 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	t.Parallel()
 	const ruleID, toolID, release = "failed-builds", "start-build", "release-phase-e"
 	const prompt, answer = "Start build", "Build accepted"
+	const rollbackTool, rollbackRelease = "start-rollback-build", "release-phase-e-rollback"
+	const rollbackPrompt, rollbackRequest = "Start rollback build", "phase-e-rollback-build"
 	root := t.TempDir()
 	binaries := buildTestBinaries(t, filepath.Join(root, "bin"))
 	fixture := prepareProcessFixture(t, root)
 	principal := addRuleFace(t, fixture, root)
-	command := fmt.Sprintf("printf 'start\\n' >> phase-e-executions; while [ ! -f %s ]; do sleep 0.05; done; exit 1", release)
-	writeReportScript(t, fixture, scriptStep("user", prompt, "", toolResponse(toolID, "use_hand", map[string]any{
-		"hand_id": handID, "tool": "exec_command", "confirm": true, "background": true,
-		"task_timeout_ms": 60000, "args": map[string]any{"command": command},
-	})), scriptStep("tool", "", toolID, map[string]any{"content": answer}))
+	startBuild := func(prompt, tool, release string) map[string]any {
+		command := fmt.Sprintf("while [ ! -f %s ]; do sleep 0.05; done; exit 1", release)
+		return scriptStep("user", prompt, "", toolResponse(tool, "use_hand", map[string]any{
+			"hand_id": handID, "tool": "exec_command", "confirm": true, "background": true,
+			"task_timeout_ms": 120000, "args": map[string]any{"command": command, "timeout": 120},
+		}))
+	}
+	writeReportScript(t, fixture,
+		startBuild(prompt, toolID, release), scriptStep("tool", "", toolID, map[string]any{"content": answer}),
+		startBuild(rollbackPrompt, rollbackTool, rollbackRelease), scriptStep("tool", "", rollbackTool, map[string]any{"content": answer}))
 	mind, ready := startReportMind(t, binaries, fixture)
 	relay := newReportRelay(t, ready.Address)
-	writeHandConfig(t, fixture.handConfig, relay.wsURL(), fixture.handCredential, fixture.workDir, filepath.Join(root, "tasks"))
+	tasksDir := filepath.Join(root, "tasks")
+	writeHandConfig(t, fixture.handConfig, relay.wsURL(), fixture.handCredential, fixture.workDir, tasksDir)
 	hand := startTestProcess(t, "phase-e-hand", binaries.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	author := startReportFace(t, binaries, fixture, "face-a")
@@ -45,6 +53,12 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	approval := awaitApproval(t, approver, "phase-e-build", "exec_command")
 	resolveApproval(t, approver, "phase-e-allow", approval.ApprovalID)
 	requireChatResult(t, awaitResult(t, author, "phase-e-build"), answer)
+	author.send(t, protocol.TypeFaceChat, protocol.FaceChat{RequestID: rollbackRequest, ConversationID: conversation, Content: rollbackPrompt})
+	awaitAccepted(t, author, rollbackRequest, protocol.FaceOperationChat)
+	rollback := awaitApproval(t, approver, rollbackRequest, "exec_command")
+	resolveApproval(t, approver, "phase-e-allow-rollback", rollback.ApprovalID)
+	requireChatResult(t, awaitResult(t, author, rollbackRequest), answer)
+	tasks := []string{approval.RunID, rollback.RunID}
 	author.stop(t)
 	approver.stop(t)
 	db := openReportTestDB(t, fixture.database)
@@ -52,7 +66,7 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	mind.forceStop()
 
 	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
-	writeRuleProcessConfig(t, fixture, ruleID, conversation, principal, approval.RunID, expires, true)
+	writeRuleProcessConfig(t, fixture, ruleID, conversation, principal, tasks, expires, true)
 	mind, ready = startReportMind(t, binaries, fixture)
 	relay.forwardTo(ready.Address)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
@@ -86,7 +100,7 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	})
 	started := time.Now()
 	writeFile(t, filepath.Join(fixture.workDir, release), "release\n", 0600)
-	ids := readRuleFollowReports(t, follow)
+	ids := readRuleFollowReports(t, follow, 3)
 	waitForRuleCursor(t, cursorPath, ids[protocol.FaceReportSubjectDelegation])
 	t.Logf("three persisted reports after Hand release in %s", time.Since(started).Round(time.Millisecond))
 	if err := follow.interruptAndWait(); err != nil {
@@ -110,22 +124,42 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	checkRuleReportsTUI(t, binaries, fixture, ready.WSURL, conversation)
 
 	relay.forwardTo("")
-	mind.forceStop()
-	writeRuleProcessConfig(t, fixture, ruleID, conversation, principal, approval.RunID, expires, false)
-	mind, ready = startReportMind(t, binaries, fixture)
-	relay.forwardTo(ready.Address)
-	follow = startRuleFollow(t, binaries, fixture, relay.wsURL(), conversation, cursorPath)
-	t.Cleanup(func() {
-		if follow.stdout.String() != "" {
-			t.Errorf("follower replayed checkpointed records: %s", follow.stdout.String())
-		}
+	if err := mind.interruptAndWait(); err != nil {
+		t.Fatalf("stop the active analysis producer: %v\n%s", err, mind.diagnostics())
+	}
+	// 第二条已获授权的任务在 Mind 离线时结束，回退后的报告评估应重新发现它。
+	handDB := openReportTestDB(t, filepath.Join(tasksDir, "tasks.db"))
+	writeFile(t, filepath.Join(fixture.workDir, rollbackRelease), "release\n", 0600)
+	awaitReportCondition(t, "Hand persisted the second failure while Mind was offline", func() bool {
+		var status string
+		err := handDB.QueryRow(`SELECT status FROM tasks WHERE id = ?`, rollback.RunID).Scan(&status)
+		return err == nil && status == string(protocol.TaskFailed)
 	})
+	writeRuleProcessConfig(t, fixture, ruleID, conversation, principal, tasks, expires, false)
+	rollbackBinaries := binaries
+	if e2aMind := os.Getenv("HALF_PI_E2E_PHASE_E2A_MIND"); e2aMind != "" {
+		rollbackBinaries.mind = e2aMind
+		t.Logf("rollback uses the supplied E2a Mind: %s", e2aMind)
+	} else {
+		t.Log("rollback uses the candidate Mind with rule.auto_analysis=false")
+	}
+	mind, ready = startReportMind(t, rollbackBinaries, fixture)
+	relay.forwardTo(ready.Address)
+	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
+	follow = startRuleFollow(t, binaries, fixture, relay.wsURL(), conversation, cursorPath)
+	newIDs := readRuleFollowReports(t, follow, 2)
+	assertRuleFollowAfterRollback(t, newIDs, ids)
+	waitForRuleCursor(t, cursorPath, newIDs[protocol.FaceReportSubjectRuleTrigger])
 	owner = startRuleFace(t, binaries, fixture, "face-rule")
 	recovered := listProcessReports(t, owner, conversation)
-	if len(recovered.Reports) != 3 || slices.ContainsFunc(recovered.Reports, func(r protocol.FaceReport) bool {
-		return ids[r.SubjectKind] != r.ReportID
-	}) {
-		t.Fatalf("disabling the producer changed report history: %+v", recovered)
+	assertRuleReportsAfterRollback(t, recovered, page, newIDs, rollback.RunID)
+	assertRuleDelegation(t, owner, conversation, ids[protocol.FaceReportSubjectDelegation])
+	var revision int64
+	var grantEnabled bool
+	var storedPrincipal string
+	if err := db.QueryRow(`SELECT revision, enabled, principal_id FROM rule_analysis_grants WHERE rule_id = ?`, ruleID).
+		Scan(&revision, &grantEnabled, &storedPrincipal); err != nil || revision != 1 || grantEnabled || storedPrincipal != principal {
+		t.Fatalf("persisted authorization after rollback: revision=%d enabled=%t principal=%q (%v)", revision, grantEnabled, storedPrincipal, err)
 	}
 	grant.RequestID, grant.ExpectedRevision = "phase-e-reenable-disabled", 1
 	owner.send(t, protocol.TypeFaceRuleAnalysisSet, grant)
@@ -137,20 +171,23 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	awaitAccepted(t, owner, grant.RequestID, protocol.FaceOperationRuleAnalysisSet)
 	requireSuccessfulResult(t, awaitResult(t, owner, grant.RequestID), protocol.FaceOperationRuleAnalysisSet)
 	owner.stop(t)
-	var triggers, jobs, modelCalls, runs int
+	var triggers, analyzed, models, runs int
 	if err := db.QueryRow(`SELECT
-		(SELECT COUNT(*) FROM rule_triggers), (SELECT COUNT(*) FROM rule_analysis_runs WHERE disposition = 'queued'),
+		(SELECT COUNT(*) FROM rule_triggers), (SELECT COUNT(*) FROM rule_analysis_runs),
 		(SELECT COUNT(*) FROM security_decisions WHERE action_kind = 'model_request' AND
-			request_id IN (SELECT delegation_id FROM rule_analysis_runs WHERE disposition = 'queued')),
-		(SELECT COUNT(*) FROM remote_runs WHERE session_id = ?)`, conversation).Scan(&triggers, &jobs, &modelCalls, &runs); err != nil {
+			request_id IN (SELECT delegation_id FROM delegations WHERE rule_origin <> '')),
+		(SELECT COUNT(*) FROM remote_runs WHERE session_id = ?)`, conversation).Scan(&triggers, &analyzed, &models, &runs); err != nil {
 		t.Fatal(err)
 	}
-	if triggers != 1 || jobs != 1 || modelCalls != 2 || runs != 1 || reportRows(t, db, conversation) != 3 {
-		t.Fatalf("unexpected replay or execution: triggers=%d jobs=%d models=%d runs=%d", triggers, jobs, modelCalls, runs)
+	if triggers != 2 || analyzed != 1 || models != 2 || runs != 2 || reportRows(t, db, conversation) != 5 {
+		t.Fatalf("unexpected replay or execution after rollback: triggers=%d analyzed=%d models=%d runs=%d", triggers, analyzed, models, runs)
 	}
-	t.Logf("triggers=%d analysis jobs=%d durable reports=%d model rounds=%d task dispatches=%d", triggers, jobs, 3, modelCalls, runs)
+	t.Logf("rollback recovered the offline failure: triggers=%d analyzed=%d durable reports=%d worker model rounds=%d task dispatches=%d", triggers, analyzed, 5, models, runs)
 	if err := follow.interruptAndWait(); err != nil {
 		t.Fatalf("stop resumed report follow: %v\n%s", err, follow.diagnostics())
+	}
+	if output := follow.stdout.String(); strings.Count(output, "\n") != 1 {
+		t.Fatalf("follower replayed or duplicated reports: %s", output)
 	}
 	stopDelegationProcesses(t, mind, []*testProcess{hand})
 }
@@ -179,13 +216,54 @@ func addRuleFace(t *testing.T, fixture processFixture, root string) string {
 	return strconv.FormatInt(credential.ID, 10)
 }
 
-func writeRuleProcessConfig(t *testing.T, fixture processFixture, rule, conversation, principal, task string, expiry time.Time, autoAnalysis bool) {
+func assertRuleFollowAfterRollback(t *testing.T, current, previous map[protocol.FaceReportSubjectKind]string) {
+	t.Helper()
+	for _, kind := range []protocol.FaceReportSubjectKind{protocol.FaceReportSubjectTask, protocol.FaceReportSubjectRuleTrigger} {
+		if current[kind] == "" || current[kind] == previous[kind] {
+			t.Fatalf("report-follow did not resume at the new %s report: %v", kind, current)
+		}
+	}
+}
+
+func assertRuleReportsAfterRollback(t *testing.T, current, previous protocol.FaceReportListResult, newIDs map[protocol.FaceReportSubjectKind]string, taskID string) {
+	t.Helper()
+	if len(current.Reports) != len(previous.Reports)+2 || current.HasMore {
+		t.Fatalf("report history after rollback = %+v", current)
+	}
+	for _, old := range previous.Reports {
+		if !slices.ContainsFunc(current.Reports, func(report protocol.FaceReport) bool {
+			return report.ReportID == old.ReportID && report.SubjectID == old.SubjectID &&
+				report.SubjectKind == old.SubjectKind && report.ReportKind == old.ReportKind && report.Outcome == old.Outcome
+		}) {
+			t.Fatalf("report history lost or changed a previous report: %+v", old)
+		}
+	}
+	for kind, id := range newIDs {
+		if !slices.ContainsFunc(current.Reports, func(report protocol.FaceReport) bool {
+			if report.ReportID != id || report.SubjectKind != kind || report.Outcome != protocol.FaceReportOutcomeFailed {
+				return false
+			}
+			if kind == protocol.FaceReportSubjectTask {
+				return report.SubjectID == taskID
+			}
+			return slices.Contains(report.Evidence, protocol.FaceReportEvidenceRef{Kind: protocol.FaceReportEvidenceTaskStatus, ID: taskID})
+		}) {
+			t.Fatalf("new %s report %s does not describe the offline failure %s: %+v", kind, id, taskID, current)
+		}
+	}
+}
+
+func writeRuleProcessConfig(t *testing.T, fixture processFixture, rule, conversation, principal string, tasks []string, expiry time.Time, autoAnalysis bool) {
 	t.Helper()
 	worker := []map[string]any{
-		scriptStep("user", "", "", toolResponse("rule-status", "get_task_status", map[string]any{"task_id": task})),
+		scriptStep("user", "", "", toolResponse("rule-status", "get_task_status", map[string]any{"task_id": tasks[0]})),
 		scriptStep("tool", "", "rule-status", map[string]any{"content": `{"summary":"Build failure observed","needs_user":false,"references":["e1"]}`}),
 	}
 	workerJSON, err := json.Marshal(map[string]any{"version": 1, "steps": worker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	taskJSON, err := json.Marshal(tasks)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -218,9 +296,9 @@ revision = 1
 conversation_id = %q
 principal_id = %q
 hand_id = %q
-task_ids = [%q]
+task_ids = %s
 expires_at = %s
-`, conversation, principal, autoAnalysis, rule, conversation, principal, handID, task, expiry.Format(time.RFC3339)), 0600)
+`, conversation, principal, autoAnalysis, rule, conversation, principal, handID, taskJSON, expiry.Format(time.RFC3339)), 0600)
 }
 
 func startRuleFace(t *testing.T, binaries testBinaries, fixture processFixture, label string) *faceClient {
@@ -247,10 +325,10 @@ func startRuleFollow(t *testing.T, binaries testBinaries, fixture processFixture
 		"--conversation", conversation, "--cursor-file", cursor)
 }
 
-func readRuleFollowReports(t *testing.T, follow *testProcess) map[protocol.FaceReportSubjectKind]string {
+func readRuleFollowReports(t *testing.T, follow *testProcess, count int) map[protocol.FaceReportSubjectKind]string {
 	t.Helper()
-	ids := make(map[protocol.FaceReportSubjectKind]string)
-	for range 3 {
+	ids := make(map[protocol.FaceReportSubjectKind]string, count)
+	for range count {
 		line, err := follow.stdout.next(processWaitTimeout)
 		if err != nil {
 			t.Fatalf("wait for followed report: %v\n%s", err, follow.diagnostics())
@@ -268,7 +346,7 @@ func readRuleFollowReports(t *testing.T, follow *testProcess) map[protocol.FaceR
 func waitForRuleCursor(t *testing.T, cursorPath, reportID string) {
 	t.Helper()
 	if reportID == "" {
-		t.Fatal("follower did not receive delegation report")
+		t.Fatal("follower did not receive the expected report")
 	}
 	awaitReportCondition(t, "follower checkpoint", func() bool {
 		value, err := os.ReadFile(cursorPath)

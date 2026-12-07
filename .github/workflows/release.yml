@@ -11,9 +11,15 @@ permissions:
   packages: write
 
 jobs:
+  compat:
+    uses: ./.github/workflows/release-compat.yml
+    permissions:
+      contents: read
+
   # ── Cross-compile binaries ──
   binaries:
     name: build / ${{ matrix.goos }}-${{ matrix.goarch }}
+    needs: compat
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -70,6 +76,7 @@ jobs:
   # ── Docker image ──
   docker:
     name: docker
+    needs: compat
     runs-on: ubuntu-latest
     steps:
       - name: Checkout

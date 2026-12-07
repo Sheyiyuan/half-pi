@@ -1,0 +1,62 @@
+name: Release compatibility
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      D5_BASELINE_URL: ${{ vars.HALF_PI_D5_BASELINE_URL }}
+      E2A_COMMIT: ${{ vars.HALF_PI_E2A_COMMIT }}
+    steps:
+      - name: Checkout candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Validate baseline configuration
+        run: |
+          if [[ "$D5_BASELINE_URL" != https://* ]]; then
+            echo '::error::Set HALF_PI_D5_BASELINE_URL to the HTTPS location of the pinned D5 archive.'
+            exit 1
+          fi
+          if [[ ! "$E2A_COMMIT" =~ ^[0-9a-f]{40}$ || "$E2A_COMMIT" == "$(git rev-parse HEAD)" ]]; then
+            echo '::error::Set HALF_PI_E2A_COMMIT to the full commit SHA of the independent E2a rollback baseline.'
+            exit 1
+          fi
+
+      - name: Check out E2a rollback baseline
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.E2A_COMMIT }}
+          path: .compat-e2a
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: modules/half-pi-core/go.mod
+          cache-dependency-path: '**/go.sum'
+
+      - name: Build E2a Mind
+        working-directory: .compat-e2a
+        run: |
+          test "$(git rev-parse HEAD)" = "$E2A_COMMIT"
+          go build -race -o "$RUNNER_TEMP/half-pi-e2a-mind" ./modules/half-pi-mind/cmd/half-pi-mind
+
+      - name: Download D5 binaries
+        run: |
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --retry 3 --max-time 120 --output "$RUNNER_TEMP/half-pi-d5-linux-amd64.tar.gz" -- "$D5_BASELINE_URL"
+
+      - name: Run migration, mixed Face and E2a rollback tests
+        run: |
+          HALF_PI_D5_BASELINE_ARCHIVE="$RUNNER_TEMP/half-pi-d5-linux-amd64.tar.gz" \
+          HALF_PI_E2E_PHASE_E2A_MIND="$RUNNER_TEMP/half-pi-e2a-mind" \
+          make test-release-compat
