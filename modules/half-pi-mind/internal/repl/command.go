@@ -298,7 +298,9 @@ func (r *Repl) handleHandAdd(label string) {
 	fmt.Println()
 	fmt.Printf("Hand 配置参考:\n")
 	fmt.Printf("  [server]\n")
-	fmt.Printf("  url = \"ws://127.0.0.1:15707/ws\"\n")
+	if address := r.management.Status().HandURL; address != "" {
+		fmt.Printf("  url = %q\n", address)
+	}
 	fmt.Printf("  token = \"%s\"\n", credential.Token)
 	fmt.Printf("  application_key = \"%s\"\n", credential.ApplicationKey)
 }

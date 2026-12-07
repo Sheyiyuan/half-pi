@@ -1,0 +1,257 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"mime"
+	"net/http"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+)
+
+const faceHTTPQueue = 32
+
+type faceHTTPGateway struct {
+	hub *hub.Hub
+
+	mu      sync.RWMutex
+	streams map[string]*faceHTTPStream
+	closed  bool
+}
+
+func newFaceHTTPGateway(h *hub.Hub) *faceHTTPGateway {
+	return &faceHTTPGateway{hub: h, streams: make(map[string]*faceHTTPStream)}
+}
+
+func (g *faceHTTPGateway) routes() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+facehttp.EventsPath, g.events)
+	mux.HandleFunc("GET "+facehttp.OpenAPIPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(facehttp.OpenAPI())
+	})
+	mux.HandleFunc("POST /api/v1/", g.command)
+	return mux
+}
+
+func (g *faceHTTPGateway) events(w http.ResponseWriter, r *http.Request) {
+	label, token, key, ok := facehttp.ReadCredentials(r)
+	if !ok {
+		faceHTTPUnauthorized(w)
+		return
+	}
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	stream := &faceHTTPStream{
+		context: ctx, cancel: cancel, gateway: g,
+		ready: make(chan string, 1), commands: make(chan protocol.Envelope, faceHTTPQueue),
+		events: make(chan protocol.Envelope, faceHTTPQueue),
+	}
+	finished := make(chan error, 1)
+	go func() {
+		err := g.hub.ServeTransport(ctx, hub.PeerKey{Type: hub.PeerFace, Label: label}, token, key, nil, stream)
+		if stream.sessionID != "" {
+			g.remove(stream.sessionID)
+		}
+		finished <- err
+	}()
+	var sessionID string
+	select {
+	case sessionID = <-stream.ready:
+	case err := <-finished:
+		switch {
+		case errors.Is(err, hub.ErrTransportUnauthenticated):
+			faceHTTPUnauthorized(w)
+		case errors.Is(err, hub.ErrTransportDuplicate):
+			http.Error(w, "Face already connected", http.StatusConflict)
+		default:
+			http.Error(w, "Face gateway unavailable", http.StatusServiceUnavailable)
+		}
+		return
+	case <-ctx.Done():
+		return
+	}
+	registered, err := json.Marshal(facehttp.Session{SessionID: sessionID, ClientID: label, ServerID: g.hub.ID})
+	if err != nil {
+		http.Error(w, "Face gateway unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", facehttp.EventStreamContentType)
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.Header().Set(facehttp.SessionHeader, sessionID)
+	controller := http.NewResponseController(w)
+	if err := writeFaceServerEvent(w, controller, protocol.TypeRegistered, registered); err != nil {
+		return
+	}
+	heartbeat := time.NewTicker(20 * time.Second)
+	defer heartbeat.Stop()
+	for {
+		select {
+		case ev := <-stream.events:
+			if ctx.Err() != nil || writeFaceServerEvent(w, controller, ev.Type, ev.Payload) != nil {
+				return
+			}
+		case <-heartbeat.C:
+			if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+				return
+			}
+			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil || controller.Flush() != nil {
+				return
+			}
+			if err := controller.SetWriteDeadline(time.Time{}); err != nil {
+				return
+			}
+		case <-finished:
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+func writeFaceServerEvent(w http.ResponseWriter, controller *http.ResponseController, typ string, payload json.RawMessage) error {
+	if err := controller.SetWriteDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		return err
+	}
+	if err := facehttp.WriteEvent(w, typ, payload); err != nil {
+		return err
+	}
+	if err := controller.Flush(); err != nil {
+		return err
+	}
+	return controller.SetWriteDeadline(time.Time{})
+}
+
+func (g *faceHTTPGateway) command(w http.ResponseWriter, r *http.Request) {
+	typ, ok := facehttp.CommandType(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	label, token, key, ok := facehttp.ReadCredentials(r)
+	sessionID := r.Header.Get(facehttp.SessionHeader)
+	if !ok || !g.hub.AuthorizeTransport(hub.PeerKey{Type: hub.PeerFace, Label: label}, token, key, sessionID) {
+		faceHTTPUnauthorized(w)
+		return
+	}
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "application/json" {
+		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
+		return
+	}
+	g.mu.RLock()
+	stream := g.streams[sessionID]
+	g.mu.RUnlock()
+	if stream == nil || stream.context.Err() != nil {
+		http.Error(w, "Face stream closed", http.StatusConflict)
+		return
+	}
+	if !stream.readingBody.CompareAndSwap(false, true) {
+		http.Error(w, "Face command reader busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer stream.readingBody.Store(false)
+	if len(stream.commands) == cap(stream.commands) {
+		http.Error(w, "Face command queue full", http.StatusServiceUnavailable)
+		return
+	}
+	body := http.MaxBytesReader(w, r.Body, int64(facehttp.MaxPayloadBytes))
+	payload, err := io.ReadAll(body)
+	if err != nil {
+		var exceeded *http.MaxBytesError
+		if errors.As(err, &exceeded) {
+			http.Error(w, "command payload too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, "invalid command body", http.StatusBadRequest)
+		return
+	}
+	select {
+	case stream.commands <- protocol.Envelope{Type: typ, Payload: payload}:
+		w.WriteHeader(http.StatusAccepted)
+	case <-stream.context.Done():
+		http.Error(w, "Face stream closed", http.StatusConflict)
+	default:
+		http.Error(w, "Face command queue full", http.StatusServiceUnavailable)
+	}
+}
+
+func faceHTTPUnauthorized(w http.ResponseWriter) {
+	w.Header().Set("WWW-Authenticate", `Basic realm="Half-Pi Face"`)
+	http.Error(w, "authentication failed", http.StatusUnauthorized)
+}
+
+func (g *faceHTTPGateway) remove(sessionID string) {
+	g.mu.Lock()
+	delete(g.streams, sessionID)
+	g.mu.Unlock()
+}
+
+func (g *faceHTTPGateway) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.closed = true
+	for _, stream := range g.streams {
+		_ = stream.Close()
+	}
+}
+
+type faceHTTPStream struct {
+	context          context.Context
+	cancel           context.CancelFunc
+	gateway          *faceHTTPGateway
+	sessionID        string
+	readingBody      atomic.Bool
+	ready            chan string
+	commands, events chan protocol.Envelope
+}
+
+func (s *faceHTTPStream) Ready(sessionID string) error {
+	s.gateway.mu.Lock()
+	defer s.gateway.mu.Unlock()
+	if s.gateway.closed || s.context.Err() != nil {
+		return io.ErrClosedPipe
+	}
+	s.gateway.streams[sessionID] = s
+	s.sessionID = sessionID
+	s.ready <- sessionID
+	return nil
+}
+
+func (s *faceHTTPStream) Read() (protocol.Envelope, error) {
+	select {
+	case ev := <-s.commands:
+		return ev, s.context.Err()
+	case <-s.context.Done():
+		return protocol.Envelope{}, s.context.Err()
+	}
+}
+
+func (s *faceHTTPStream) SendContext(ctx context.Context, env protocol.Envelope) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := s.context.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.events <- env:
+		return nil
+	default:
+		_ = s.Close()
+		return io.ErrClosedPipe
+	}
+}
+
+func (s *faceHTTPStream) Close() error {
+	s.cancel()
+	return nil
+}

@@ -98,6 +98,9 @@ type SecurityReviewConfig struct {
 type ServerConfig struct {
 	Host                     string `toml:"host" json:"host"`
 	Port                     int    `toml:"port" json:"port"`
+	HandGRPCPort             int    `toml:"hand_grpc_port" json:"hand_grpc_port"`
+	TLSCertFile              string `toml:"tls_cert_file" json:"tls_cert_file"`
+	TLSKeyFile               string `toml:"tls_key_file" json:"tls_key_file"`
 	Enabled                  bool   `toml:"enabled" json:"enabled"`
 	ReconcileTasks           bool   `toml:"reconcile_tasks" json:"reconcile_tasks"`
 	DisableToolOutputCapture bool   `toml:"disable_tool_output_capture" json:"disable_tool_output_capture"`
@@ -167,12 +170,17 @@ type ResolvedModel struct {
 // ── 配置加载 ──
 
 func Load(path string) (*Config, error) {
-	cfg := Config{Compact: DefaultCompactCfg(), Server: ServerConfig{ReconcileTasks: true}}
+	cfg := Config{Compact: DefaultCompactCfg(), Server: ServerConfig{HandGRPCPort: 15708, ReconcileTasks: true}}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
 	if cfg.Delegation.WorkEnabled && (!cfg.Delegation.Enabled || cfg.Delegation.ApproveDetails) {
 		return nil, fmt.Errorf("delegation.work_enabled requires enabled delegation with approve_details disabled")
+	}
+	for _, file := range []*string{&cfg.Server.TLSCertFile, &cfg.Server.TLSKeyFile} {
+		if *file != "" && !filepath.IsAbs(*file) {
+			*file = filepath.Join(filepath.Dir(path), *file)
+		}
 	}
 
 	// 用环境变量覆盖 api_key：LLM_{NAME}_API_KEY

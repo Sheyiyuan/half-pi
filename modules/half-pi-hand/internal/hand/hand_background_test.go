@@ -3,18 +3,12 @@ package hand
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
-	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
 )
@@ -108,7 +102,7 @@ func TestHandBackgroundSurvivesDisconnectAndReconnect(t *testing.T) {
 	}})
 	manager := newTestTaskManager(t)
 	messages := make(chan protocol.Envelope, 20)
-	hubServer, wsURL, stopFirst := startReconnectableHand(t, "bbbbbbbbbbbbbbbb", manager, func(msg protocol.Envelope) { messages <- msg })
+	hubServer, dial, stopFirst := startReconnectableHand(t, "bbbbbbbbbbbbbbbb", manager, func(msg protocol.Envelope) { messages <- msg })
 	id := "1234567890abcdef"
 	rpc := approvedBackgroundRPC(t, id, "bbbbbbbbbbbbbbbb", toolName, map[string]any{}, time.Minute)
 	env, _ := protocol.NewEnvelope("", protocol.TypeRPC, rpc)
@@ -127,18 +121,10 @@ func TestHandBackgroundSurvivesDisconnectAndReconnect(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("bbbbbbbbbbbbbbbb"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := dial("bbbbbbbbbbbbbbbb")
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	t.Cleanup(func() { session.Conn.Close() })
 	go NewWithTaskManager(session, nil, manager).Serve(ctx)
-	deadline = time.Now().Add(time.Second)
-	for hubServer.PeerByType(hub.PeerHand, "bbbbbbbbbbbbbbbb") == nil && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
 	statusReq, _ := protocol.NewEnvelope("", protocol.TypeTaskStatusReq, protocol.TaskStatusReq{ID: "status-1", TaskID: id})
 	if err := hubServer.SendToType(hub.PeerHand, "bbbbbbbbbbbbbbbb", *statusReq); err != nil {
 		t.Fatal(err)
@@ -174,29 +160,17 @@ func TestHandBackgroundSurvivesDisconnectAndReconnect(t *testing.T) {
 	}
 }
 
-func startReconnectableHand(t *testing.T, handID string, manager *taskmanager.Manager, onMessage func(protocol.Envelope)) (*hub.Hub, string, func()) {
+func startReconnectableHand(t *testing.T, handID string, manager *taskmanager.Manager, onMessage func(protocol.Envelope)) (*hub.Hub, func(string) Connection, func()) {
 	t.Helper()
 	hubServer := hub.New()
-	enableTestHandshake(hubServer)
 	hubServer.OnMessage(func(_ *hub.Peer, msg protocol.Envelope) { onMessage(msg) })
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
-		if err == nil {
-			hubServer.ServeWS(conn)
-		}
-	}))
-	t.Cleanup(srv.Close)
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials(handID))
-	if err != nil {
-		t.Fatal(err)
-	}
+	dial := testHandDialer(t, hubServer)
+	session := dial(handID)
 	ctx, cancel := context.WithCancel(context.Background())
 	go NewWithTaskManager(session, nil, manager).Serve(ctx)
-	t.Cleanup(func() { cancel(); session.Conn.Close() })
-	time.Sleep(20 * time.Millisecond)
-	return hubServer, wsURL, func() {
-		session.Conn.Close()
+	t.Cleanup(cancel)
+	return hubServer, dial, func() {
+		_ = session.Close()
 		cancel()
 	}
 }

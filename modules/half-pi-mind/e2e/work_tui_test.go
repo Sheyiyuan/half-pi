@@ -8,10 +8,10 @@ import (
 	"testing"
 )
 
-func checkTUIWorkPaused(t *testing.T, binaries testBinaries, fixture processFixture, wsURL, conversationID, workID, conclusion string) {
+func checkTUIWorkPaused(t *testing.T, binaries testBinaries, fixture processFixture, faceURL, conversationID, workID, conclusion string) {
 	t.Helper()
 	configPath := filepath.Join(t.TempDir(), "face.toml")
-	writeFaceConfig(t, configPath, wsURL, fixture.credentials["face-a"], "tui")
+	writeFaceConfig(t, configPath, faceURL, fixture.credentials["face-a"], "tui")
 	tui := startTTYTestProcess(t, "work-tui", binaries.face, fixture.workDir, fixture.home, "--config", configPath)
 	awaitOutputContains(t, tui, "ready")
 	if _, err := fmt.Fprintf(tui.stdin, "/open %s\r", conversationID); err != nil {

@@ -31,9 +31,10 @@ func run(ctx context.Context, args []string, input io.Reader, output, logs io.Wr
 	flags := flag.NewFlagSet("half-pi-face", flag.ContinueOnError)
 	flags.SetOutput(logs)
 	configPath := flags.String("config", "", "Face config path")
-	server := flags.String("server", "", "Mind WebSocket URL")
+	server := flags.String("server", "", "Mind HTTPS URL")
 	token := flags.String("token", "", "Face token")
 	applicationKey := flags.String("application-key", "", "Face application key")
+	tlsCAFile := flags.String("tls-ca-file", "", "additional Mind TLS CA certificate (PEM)")
 	id := flags.String("id", "", "Face credential label")
 	mode := flags.String("mode", "", "Face mode")
 	conversation := flags.String("conversation", "", "report-follow conversation ID")
@@ -66,6 +67,9 @@ func run(ctx context.Context, args []string, input io.Reader, output, logs io.Wr
 	}
 	if *applicationKey != "" {
 		cfg.Server.ApplicationKey = *applicationKey
+	}
+	if *tlsCAFile != "" {
+		cfg.Server.TLSCAFile = *tlsCAFile
 	}
 	if *id != "" {
 		cfg.Face.ID = *id

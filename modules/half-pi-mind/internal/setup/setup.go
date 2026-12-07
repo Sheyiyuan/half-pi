@@ -78,6 +78,9 @@ func writeDefaultConfig(path string) error {
 enabled = true
 host = "127.0.0.1"
 port = 15707
+hand_grpc_port = 15708
+tls_cert_file = ""
+tls_key_file = ""
 reconcile_tasks = true
 disable_tool_output_capture = false
 disable_report_context = false

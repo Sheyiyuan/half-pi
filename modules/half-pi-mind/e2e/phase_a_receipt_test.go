@@ -161,7 +161,7 @@ func startReceiptMind(t *testing.T, binaries testBinaries, fixture processFixtur
 	mind := startTestProcess(t, "receipt-mind", binaries.mind, fixture.workDir, fixture.home)
 	ready := awaitReady(t, mind, func(value mindReady) bool { return value.Type == "mind.ready" })
 	for _, label := range []string{"face-a", "face-c"} {
-		writeFaceConfig(t, fixture.faceConfig[label], ready.WSURL, fixture.credentials[label], "headless")
+		writeFaceConfig(t, fixture.faceConfig[label], ready.FaceURL, fixture.credentials[label], "headless")
 	}
 	return mind
 }

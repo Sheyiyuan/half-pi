@@ -10,6 +10,8 @@ $core = Join-Path $root "modules\half-pi-core"
 $gateway = Join-Path $root "modules\gateway-core"
 $mind = Join-Path $root "modules\half-pi-mind"
 
+$gatewayTargets = @("protocol", "hub", "wss", "handgrpc", "facehttp")
+
 if ($CompileOnly -and $PrebuiltDir) {
     throw "-CompileOnly and -PrebuiltDir are mutually exclusive"
 }
@@ -115,10 +117,10 @@ try {
         foreach ($arch in $architectures) {
             $env:GOOS = "windows"
             $env:GOARCH = $arch
-            foreach ($target in @("protocol", "hub", "wss")) {
+            foreach ($target in $gatewayTargets) {
                 $output = Join-Path $env:TEMP "half-pi-gateway-$target-windows-$arch.test.exe"
                 Write-Host "Compiling gateway $target for windows/$arch"
-                go test -c -o $output ".\$target"
+                go test -c -o $output "./$target"
                 if ($LASTEXITCODE -ne 0) { throw "gateway $target windows/$arch compile failed" }
                 Remove-Item -Force $output
             }
@@ -128,11 +130,12 @@ try {
             throw "Native Windows mode must run on Windows. Use -CompileOnly elsewhere."
         }
         if ($PrebuiltDir) {
-            @("protocol", "hub", "wss") | ForEach-Object {
+            $gatewayTargets | ForEach-Object {
                 Invoke-PrebuiltTest $_
             }
         } else {
-            go test -race -count=1 ./protocol ./hub ./wss
+            $packages = @($gatewayTargets | ForEach-Object { "./$_" })
+            go test -race -count=1 @packages
             if ($LASTEXITCODE -ne 0) { throw "gateway native race tests failed" }
         }
     }

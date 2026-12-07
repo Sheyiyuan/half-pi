@@ -43,9 +43,10 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 		startBuild(prompt, toolID, release), scriptStep("tool", "", toolID, map[string]any{"content": answer}),
 		startBuild(rollbackPrompt, rollbackTool, rollbackRelease), scriptStep("tool", "", rollbackTool, map[string]any{"content": answer}))
 	mind, ready := startReportMind(t, binaries, fixture)
-	relay := newReportRelay(t, ready.Address)
+	handRelay := newReportRelay(t, ready.HandURL)
+	faceRelay := newReportRelay(t, ready.FaceURL)
 	tasksDir := filepath.Join(root, "tasks")
-	writeHandConfig(t, fixture.handConfig, relay.wsURL(), fixture.handCredential, fixture.workDir, tasksDir)
+	writeHandConfig(t, fixture.handConfig, handRelay.url, fixture.handCredential, fixture.workDir, tasksDir)
 	hand := startTestProcess(t, "phase-e-hand", binaries.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	author := startReportFace(t, binaries, fixture, "face-a")
@@ -66,13 +67,15 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	author.stop(t)
 	approver.stop(t)
 	db := openReportTestDB(t, fixture.database)
-	relay.forwardTo("")
+	handRelay.forwardTo(t, "")
+	faceRelay.forwardTo(t, "")
 	mind.forceStop()
 
 	expires := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
 	writeRuleProcessConfig(t, fixture, ruleID, conversation, principal, tasks, expires, true)
 	mind, ready = startReportMind(t, binaries, fixture)
-	relay.forwardTo(ready.Address)
+	handRelay.forwardTo(t, ready.HandURL)
+	faceRelay.forwardTo(t, ready.FaceURL)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	owner := startRuleFace(t, binaries, fixture, "face-rule")
 	updated := expires.Add(-time.Minute)
@@ -90,7 +93,7 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	owner.stop(t)
 	legacy := startDelegationFace(t, binaries, fixture, "face-b")
 	cursorPath := filepath.Join(root, "follow.json")
-	follow := startRuleFollow(t, binaries, fixture, relay.wsURL(), conversation, cursorPath)
+	follow := startRuleFollow(t, binaries, fixture, faceRelay.url, conversation, cursorPath)
 	t.Cleanup(func() {
 		if !t.Failed() {
 			return
@@ -125,9 +128,10 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 	assertRuleDelegation(t, owner, conversation, ids[protocol.FaceReportSubjectDelegation])
 	assertRuleReportChat(t, db, owner, conversation, ids[protocol.FaceReportSubjectDelegation])
 	owner.stop(t)
-	checkRuleReportsTUI(t, db, binaries, fixture, ready.WSURL, conversation, ids[protocol.FaceReportSubjectDelegation])
+	checkRuleReportsTUI(t, db, binaries, fixture, ready.FaceURL, conversation, ids[protocol.FaceReportSubjectDelegation])
 
-	relay.forwardTo("")
+	handRelay.forwardTo(t, "")
+	faceRelay.forwardTo(t, "")
 	if err := mind.interruptAndWait(); err != nil {
 		t.Fatalf("stop the active analysis producer: %v\n%s", err, mind.diagnostics())
 	}
@@ -140,17 +144,11 @@ func TestRulesAndReportFollowRealProcessE2E(t *testing.T) {
 		return err == nil && status == string(protocol.TaskFailed)
 	})
 	writeRuleProcessConfig(t, fixture, ruleID, conversation, principal, tasks, expires, false)
-	rollbackBinaries := binaries
-	if e2aMind := os.Getenv("HALF_PI_E2E_PHASE_E2A_MIND"); e2aMind != "" {
-		rollbackBinaries.mind = e2aMind
-		t.Logf("rollback uses the supplied E2a Mind: %s", e2aMind)
-	} else {
-		t.Log("rollback uses the candidate Mind with rule.auto_analysis=false")
-	}
-	mind, ready = startReportMind(t, rollbackBinaries, fixture)
-	relay.forwardTo(ready.Address)
+	mind, ready = startReportMind(t, binaries, fixture)
+	handRelay.forwardTo(t, ready.HandURL)
+	faceRelay.forwardTo(t, ready.FaceURL)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
-	follow = startRuleFollow(t, binaries, fixture, relay.wsURL(), conversation, cursorPath)
+	follow = startRuleFollow(t, binaries, fixture, faceRelay.url, conversation, cursorPath)
 	newIDs := readRuleFollowReports(t, follow, 2)
 	assertRuleFollowAfterRollback(t, newIDs, ids)
 	waitForRuleCursor(t, cursorPath, newIDs[protocol.FaceReportSubjectRuleTrigger])

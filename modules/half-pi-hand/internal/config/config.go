@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	// DefaultServerURL 是 Mind Hub 的默认监听地址。
-	DefaultServerURL = "ws://127.0.0.1:15707/ws"
+	// DefaultServerURL 是 Mind 的默认 Hand gRPC 地址。
+	DefaultServerURL = "grpcs://127.0.0.1:15708"
 )
 
 var handLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -28,6 +28,7 @@ type Config struct {
 // ServerConfig Mind 连接配置。
 type ServerConfig struct {
 	URL            string `toml:"url"`
+	CAFile         string `toml:"ca_file"`
 	Token          string `toml:"token"`
 	ApplicationKey string `toml:"application_key"`
 }
@@ -98,7 +99,7 @@ func DefaultPath() string {
 	return filepath.Join(home, ".half-pi", "hand", "config.toml")
 }
 
-// Load 加载 TOML 配置文件，并用环境变量覆盖凭据。
+// Load 加载 TOML 配置文件，并用环境变量覆盖连接配置和凭据。
 func Load(path string) (*Config, error) {
 	if err := secureConfigPath(path, false); err != nil {
 		return nil, fmt.Errorf("secure config: %w", err)
@@ -113,6 +114,12 @@ func Load(path string) (*Config, error) {
 	}
 	if v := os.Getenv("HALF_PI_HAND_APPLICATION_KEY"); v != "" {
 		cfg.Server.ApplicationKey = v
+	}
+	if v := os.Getenv("HALF_PI_HAND_SERVER"); v != "" {
+		cfg.Server.URL = v
+	}
+	if v := os.Getenv("HALF_PI_HAND_CA_FILE"); v != "" {
+		cfg.Server.CAFile = v
 	}
 
 	if cfg.Server.URL == "" {
@@ -188,7 +195,10 @@ func WriteDefault(path string) error {
 
 	defaultCfg := `# half-pi Hand 配置文件
 [server]
-url = "ws://127.0.0.1:15707/ws"
+url = "` + DefaultServerURL + `"
+# 留空时，本机地址优先使用 Mind 生成的本地 CA，其余使用系统信任根。
+# 使用其他私有 CA 时填写 PEM 文件路径。
+ca_file = ""
 token = ""
 application_key = ""
 

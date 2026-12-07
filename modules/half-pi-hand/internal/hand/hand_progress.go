@@ -39,8 +39,8 @@ func (p *progressPump) report(progress executor.Progress) {
 }
 
 // close discards queued progress and waits for an already-started Send to return.
-// The producer is bounded and nonblocking, but a WebSocket frame already being
-// written can delay the result until the transport write timeout.
+// The producer is bounded and nonblocking. A progress message already being
+// sent can delay the result until the transport write timeout.
 func (p *progressPump) close() {
 	p.once.Do(func() { close(p.stop) })
 	<-p.done

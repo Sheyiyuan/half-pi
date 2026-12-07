@@ -2,15 +2,14 @@ package tui
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"math/rand/v2"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/client"
 )
 
@@ -69,8 +68,7 @@ func connectCmd(ctx context.Context, connector client.Connector, generation uint
 }
 
 func permanentConnectionError(err error) bool {
-	var handshakeError *wss.HandshakeError
-	return errors.As(err, &handshakeError) && handshakeError.Permanent()
+	return facehttp.IsPermanentConnectionError(err)
 }
 
 func readCmd(conn client.Connection, generation uint64) tea.Cmd {

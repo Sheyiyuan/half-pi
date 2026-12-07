@@ -22,7 +22,7 @@ func TestVersionDoesNotRequireConfig(t *testing.T) {
 func TestTUIModeRejectsNonTerminalBeforeDial(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "face.toml")
 	content := `[server]
-url = "ws://127.0.0.1:1/ws"
+url = "https://127.0.0.1:1"
 token = "00112233445566778899aabbccddeeff"
 application_key = "ffeeddccbbaa99887766554433221100"
 

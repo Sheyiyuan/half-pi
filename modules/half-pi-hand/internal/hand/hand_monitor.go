@@ -100,7 +100,7 @@ func (h *Hand) checkAndSend(parent context.Context, m config.MonitorConfig) {
 
 	env, envErr := protocol.NewEnvelope("", protocol.TypeHandEvent, protocol.HandEvent{
 		Name:      m.Name,
-		HandID:    h.conn.Session.LocalID,
+		HandID:    h.nodeID(),
 		Status:    status,
 		Output:    output,
 		Timestamp: time.Now().Unix(),

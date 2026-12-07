@@ -15,7 +15,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
-func TestPhaseED5CompatibilityAndMigration(t *testing.T) {
+func TestPhaseED5PersistedStateMigration(t *testing.T) {
 	d5 := os.Getenv("HALF_PI_E2E_PHASE_D_DIR")
 	if d5 == "" {
 		t.Skip("D5 Mind、Face 和 Hand 由阶段 E 兼容验收环境提供")
@@ -37,9 +37,8 @@ func TestPhaseED5CompatibilityAndMigration(t *testing.T) {
 			"path": "must-stay-absent.txt", "content": "waiting for approval",
 		})))
 
-	mind, ready := startReportMind(t, legacy, fixture)
-	relay := newReportRelay(t, ready.Address)
-	writeHandConfig(t, fixture.handConfig, ready.WSURL, fixture.handCredential, fixture.workDir, filepath.Join(root, "legacy-tasks"))
+	mind, ready := startLegacyReportMind(t, legacy, fixture)
+	writeHandConfig(t, fixture.handConfig, ready.LegacyURL, fixture.handCredential, fixture.workDir, filepath.Join(root, "legacy-tasks"))
 	hand := startTestProcess(t, "phase-d-hand", legacy.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	face := startReportFace(t, legacy, fixture, "phase-d-face")
@@ -58,38 +57,6 @@ func TestPhaseED5CompatibilityAndMigration(t *testing.T) {
 	}
 	face.stop(t)
 
-	// 跟随进程通过同一回环地址在 D5 和新版 Mind 间重开原游标文件。
-	cursor, followConfig := filepath.Join(root, "follow.json"), filepath.Join(root, "follow.toml")
-	writeFaceConfig(t, followConfig, relay.wsURL(), fixture.credentials["phase-d-face"], "headless")
-	checkFollow := func(report protocol.FaceReport) {
-		t.Helper()
-		follow := startTestProcess(t, "migration-report-follow", current.face, fixture.workDir, fixture.home,
-			"--config", followConfig, "--mode", "report-follow", "--conversation", conversation, "--cursor-file", cursor)
-		line, err := follow.stdout.next(processWaitTimeout)
-		if err != nil {
-			t.Fatalf("read followed report: %v\n%s", err, follow.diagnostics())
-		}
-		var persisted struct {
-			protocol.FaceReport
-			ConversationID string `json:"conversation_id"`
-		}
-		if err := json.Unmarshal([]byte(line), &persisted); err != nil || persisted.ReportID != report.ReportID ||
-			persisted.ConversationID != conversation || persisted.SubjectID != report.SubjectID || persisted.SubjectKind != report.SubjectKind ||
-			persisted.Outcome != report.Outcome || strings.Contains(line, `"evidence"`) {
-			t.Fatalf("follow output = %q (%v), expected report %+v", line, err, report)
-		}
-		awaitReportCondition(t, "report-follow saved the persistent report ID", func() bool {
-			raw, err := os.ReadFile(cursor)
-			return err == nil && strings.Contains(string(raw), report.ReportID)
-		})
-		if err := follow.interruptAndWait(); err != nil {
-			t.Fatalf("stop report-follow: %v\n%s", err, follow.diagnostics())
-		}
-		if output := strings.TrimSpace(follow.stdout.String()); output != line {
-			t.Fatalf("report-follow repeated a report: %s", output)
-		}
-	}
-	checkFollow(first)
 	face = startReportFace(t, legacy, fixture, "phase-d-face")
 	subscribe(t, face, "legacy-pending-subscribe", conversation, []protocol.FaceEventType{protocol.FaceEventApprovalRequested})
 	face.send(t, protocol.TypeFaceChat, protocol.FaceChat{RequestID: pendingRequest, ConversationID: conversation, Content: waitPrompt})
@@ -105,9 +72,8 @@ func TestPhaseED5CompatibilityAndMigration(t *testing.T) {
 	if err := hand.interruptAndWait(); err != nil {
 		t.Fatalf("stop D5 Hand: %v\n%s", err, hand.diagnostics())
 	}
-	relay.forwardTo("")
 	mind.forceStop()
-	mind, _ = startReportMind(t, legacy, fixture)
+	mind, _ = startLegacyReportMind(t, legacy, fixture)
 	face = startReportFace(t, legacy, fixture, "phase-d-face")
 	old := listProcessReports(t, face, conversation)
 	if len(old.Reports) != 2 || !reflect.DeepEqual(old.Reports[0], first) {
@@ -143,13 +109,13 @@ func TestPhaseED5CompatibilityAndMigration(t *testing.T) {
 		}
 	}
 	checkSchema(0, 0)
+	writeFile(t, filepath.Join(fixture.home, ".half-pi", "config.toml"), mindConfig(), 0600)
 	mind, ready = startReportMind(t, current, fixture)
-	relay.forwardTo(ready.Address)
 	checkSchema(3, 1)
-	face = startReportFace(t, legacy, fixture, "phase-d-face")
+	face = startReportFace(t, current, fixture, "phase-d-face")
 	page := listProcessReports(t, face, conversation)
 	if !reflect.DeepEqual(page, old) {
-		t.Fatalf("D5 Face history changed after migration: old=%+v new=%+v", old, page)
+		t.Fatalf("stored D5 history changed after migration: old=%+v new=%+v", old, page)
 	}
 	for _, query := range []protocol.FaceReportList{
 		{RequestID: "migrated-after", ConversationID: conversation, After: earliest.NewerCursor, Limit: 1},
@@ -165,7 +131,39 @@ func TestPhaseED5CompatibilityAndMigration(t *testing.T) {
 		}
 	}
 	face.stop(t)
-	checkFollow(second)
+	cursor, followConfig := filepath.Join(root, "follow.json"), filepath.Join(root, "follow.toml")
+	writeFaceConfig(t, followConfig, ready.FaceURL, fixture.credentials["phase-d-face"], "headless")
+	checkFollow := func(reports ...protocol.FaceReport) {
+		t.Helper()
+		follow := startTestProcess(t, "migration-report-follow", current.face, fixture.workDir, fixture.home,
+			"--config", followConfig, "--mode", "report-follow", "--conversation", conversation, "--cursor-file", cursor)
+		for _, report := range reports {
+			line, err := follow.stdout.next(processWaitTimeout)
+			if err != nil {
+				t.Fatalf("read followed report: %v\n%s", err, follow.diagnostics())
+			}
+			var persisted struct {
+				protocol.FaceReport
+				ConversationID string `json:"conversation_id"`
+			}
+			if err := json.Unmarshal([]byte(line), &persisted); err != nil || persisted.ReportID != report.ReportID ||
+				persisted.ConversationID != conversation || persisted.SubjectID != report.SubjectID || persisted.SubjectKind != report.SubjectKind ||
+				persisted.Outcome != report.Outcome || strings.Contains(line, `"evidence"`) {
+				t.Fatalf("follow output = %q (%v), expected report %+v", line, err, report)
+			}
+		}
+		awaitReportCondition(t, "report-follow saved the persistent report ID", func() bool {
+			raw, err := os.ReadFile(cursor)
+			return err == nil && strings.Contains(string(raw), reports[len(reports)-1].ReportID)
+		})
+		if err := follow.interruptAndWait(); err != nil {
+			t.Fatalf("stop report-follow: %v\n%s", err, follow.diagnostics())
+		}
+		if output := strings.TrimSpace(follow.stdout.String()); len(strings.Split(output, "\n")) != len(reports) {
+			t.Fatalf("report-follow repeated a report: %s", output)
+		}
+	}
+	checkFollow(first, second)
 	if _, err := os.Stat(filepath.Join(fixture.workDir, "must-stay-absent.txt")); !os.IsNotExist(err) {
 		t.Fatalf("unapproved file changed during migration: %v", err)
 	}
@@ -191,6 +189,8 @@ func prepareD5CompatibilityFixture(t *testing.T, root, legacyMind string) proces
 	t.Helper()
 	home, workDir := prepareManagementRuntime(t, root, true)
 	// 只能使用旧版管理入口初始化 SQLite，否则测试开始时就已执行 E 迁移。
+	config := filepath.Join(home, ".half-pi", "config.toml")
+	writeFile(t, config, strings.Replace(mindConfig(), "hand_grpc_port = 0\n", "", 1), 0600)
 	const label = "phase-d-face"
 	face := runMindCLI(t, legacyMind, workDir, home, "face", "add", label, "--scopes",
 		"face:chat,face:sessions:read,face:sessions:write,face:tasks:read,face:approve", "--format", "json")

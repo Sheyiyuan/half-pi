@@ -77,7 +77,7 @@ func TestWorkTakeoverAndResumeAcrossTwoHands(t *testing.T) {
 		t.Fatalf("legacy Work client got control fields: %+v", legacyState)
 	}
 	legacy.stop(t)
-	checkTUIWorkPaused(t, binaries, fixture, ready.WSURL, conversationID, created.WorkID, builds[0].marker)
+	checkTUIWorkPaused(t, binaries, fixture, ready.FaceURL, conversationID, created.WorkID, builds[0].marker)
 	owner = startWorkFace(t, binaries, fixture, "face-a", protocol.FaceFeatureWorkControl)
 	list := protocol.FaceWorkList{FaceCommandMeta: protocol.FaceCommandMeta{RequestID: "recover-work-list", ConversationID: conversationID}}
 	owner.send(t, protocol.TypeFaceWorkList, list)

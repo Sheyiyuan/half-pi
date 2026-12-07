@@ -9,6 +9,14 @@ import (
 	"path/filepath"
 )
 
+func localMindCAFile() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".half-pi", "run", "gateway-ca.pem")
+}
+
 func secureConfigPath(path string, allowMissing bool) error {
 	dir := filepath.Dir(path)
 	info, err := os.Lstat(dir)

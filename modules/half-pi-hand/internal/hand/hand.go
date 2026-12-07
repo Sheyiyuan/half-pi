@@ -10,7 +10,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 
@@ -20,9 +19,17 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
 )
 
-// Hand 远程执行节点，通过 WebSocket 接收 Mind 的 RPC 请求。
+// Connection 提供 Hand 已认证连接的消息读写及生命周期。
+type Connection interface {
+	Read() (protocol.Envelope, error)
+	Send(protocol.Envelope) error
+	Close() error
+	LocalID() string
+}
+
+// Hand 远程执行节点，接收 Mind 派发的工具执行请求。
 type Hand struct {
-	conn        *wss.SessionConn
+	conn        Connection
 	cfg         *config.Config
 	send        func(string, any) error
 	taskManager *taskmanager.Manager
@@ -34,12 +41,12 @@ type Hand struct {
 }
 
 // New 创建 Hand 实例。
-func New(conn *wss.SessionConn, cfg *config.Config) *Hand {
+func New(conn Connection, cfg *config.Config) *Hand {
 	return NewWithTaskManager(conn, cfg, nil)
 }
 
 // NewWithTaskManager 创建共享进程级后台任务管理器的 Hand 实例。
-func NewWithTaskManager(conn *wss.SessionConn, cfg *config.Config, manager *taskmanager.Manager) *Hand {
+func NewWithTaskManager(conn Connection, cfg *config.Config, manager *taskmanager.Manager) *Hand {
 	return &Hand{
 		conn: conn, cfg: cfg, taskManager: manager, lifecycle: corelifecycle.NewRegistry(),
 		catalog: executor.DefaultCatalog(), tasks: make(map[string]*task),
@@ -58,19 +65,12 @@ func (h *Hand) toolCatalog() *executor.Catalog {
 // Serve 启动消息读取循环，阻塞直到连接断开或 ctx 取消。
 func (h *Hand) Serve(ctx context.Context) error {
 	runCtx, cancelRuns := context.WithCancel(ctx)
-	defer cancelRuns()
 	defer h.closeLifecycle()
+	defer cancelRuns()
 	h.startMonitors(runCtx)
 
-	done := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = h.conn.Conn.Close()
-		case <-done:
-		}
-	}()
-	defer close(done)
+	stopClosing := context.AfterFunc(ctx, func() { _ = h.conn.Close() })
+	defer stopClosing()
 
 	for {
 		select {

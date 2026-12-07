@@ -67,7 +67,7 @@ type runningTask struct {
 	done   chan struct{}
 }
 
-// Manager 管理跨 WebSocket 连接存活的后台任务。
+// Manager 管理跨 Hand 连接存活的后台任务。
 type Manager struct {
 	db          *sql.DB
 	dirLock     *os.File

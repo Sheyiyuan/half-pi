@@ -157,7 +157,7 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 		h.rejectRPC(rpc.RunID, protocol.RejectInternalError, "background task manager is unavailable")
 		return
 	}
-	digest, err := protocol.RPCApprovalDigest(rpc, h.conn.Session.LocalID)
+	digest, err := protocol.RPCApprovalDigest(rpc, h.nodeID())
 	if err != nil {
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
 		return

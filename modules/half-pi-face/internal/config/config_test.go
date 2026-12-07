@@ -28,15 +28,16 @@ id = "bad"
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HALF_PI_FACE_SERVER", "ws://127.0.0.1:27017/ws")
+	t.Setenv("HALF_PI_FACE_SERVER", "https://127.0.0.1:27017")
 	t.Setenv("FACE_TOKEN", testToken)
 	t.Setenv("HALF_PI_FACE_APPLICATION_KEY", testKey)
+	t.Setenv("HALF_PI_FACE_TLS_CA_FILE", "private-ca.pem")
 	t.Setenv("HALF_PI_FACE_ID", "agent-face")
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Server.URL != "ws://127.0.0.1:27017/ws" || cfg.Server.Token != testToken ||
+	if cfg.Server.URL != "https://127.0.0.1:27017" || cfg.Server.Token != testToken || cfg.Server.TLSCAFile != "private-ca.pem" ||
 		cfg.Server.ApplicationKey != testKey || cfg.Face.ID != "agent-face" || cfg.Face.Mode != ModeTUI {
 		t.Fatalf("loaded config = %+v", cfg)
 	}
@@ -59,9 +60,10 @@ func TestValidateRejectsInvalidCredentialsAndMode(t *testing.T) {
 		{name: "token", edit: func(cfg *Config) { cfg.Server.Token = "bad" }, want: "server.token"},
 		{name: "same secrets", edit: func(cfg *Config) { cfg.Server.ApplicationKey = testToken }, want: "must differ"},
 		{name: "mode", edit: func(cfg *Config) { cfg.Face.Mode = "unknown" }, want: "face.mode"},
-		{name: "URL credentials", edit: func(cfg *Config) { cfg.Server.URL = "wss://user@example.com/ws" }, want: "user info"},
-		{name: "HTTP URL", edit: func(cfg *Config) { cfg.Server.URL = "http://example.com/ws" }, want: "absolute ws:// or wss://"},
-		{name: "relative URL", edit: func(cfg *Config) { cfg.Server.URL = "/ws" }, want: "absolute ws:// or wss://"},
+		{name: "URL credentials", edit: func(cfg *Config) { cfg.Server.URL = "https://user@example.com" }, want: "user info"},
+		{name: "HTTP URL", edit: func(cfg *Config) { cfg.Server.URL = "http://example.com" }, want: "absolute https://"},
+		{name: "relative URL", edit: func(cfg *Config) { cfg.Server.URL = "/api/v1" }, want: "absolute https://"},
+		{name: "legacy URL", edit: func(cfg *Config) { cfg.Server.URL = "ws://example.com/ws" }, want: "absolute https://"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -74,13 +76,13 @@ func TestValidateRejectsInvalidCredentialsAndMode(t *testing.T) {
 	}
 }
 
-func TestValidateAcceptsRemoteApplicationEncryptedWS(t *testing.T) {
+func TestValidateAcceptsRemoteHTTPS(t *testing.T) {
 	cfg := Config{
-		Server: ServerConfig{URL: "ws://192.0.2.10:15707/ws", Token: testToken, ApplicationKey: testKey},
+		Server: ServerConfig{URL: "https://192.0.2.10:15707", Token: testToken, ApplicationKey: testKey},
 		Face:   FaceConfig{ID: "remote-face", Mode: ModeHeadless},
 	}
 	if err := cfg.Validate(); err != nil {
-		t.Fatalf("remote ws URL rejected: %v", err)
+		t.Fatalf("remote HTTPS URL rejected: %v", err)
 	}
 }
 

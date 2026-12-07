@@ -294,7 +294,7 @@ func startDelegationHands(t *testing.T, binaries testBinaries, fixture processFi
 	t.Helper()
 	var hands []*testProcess
 	for _, build := range builds {
-		writeHandConfig(t, build.config, ready.WSURL, build.credential, build.workDir, build.taskDir)
+		writeHandConfig(t, build.config, ready.HandURL, build.credential, build.workDir, build.taskDir)
 		hand := startTestProcess(t, "phase-d-"+build.credential.Label, binaries.hand, build.workDir, fixture.home, "--config", build.config)
 		awaitReady(t, hand, func(ready handReady) bool {
 			return ready.Type == "hand.ready" && ready.HandID == build.credential.Label

@@ -10,8 +10,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/client"
 )
 
@@ -61,8 +61,7 @@ func (f *follower) run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		conn, err := f.connector.Connect(ctx)
 		if err != nil {
-			var handshake *wss.HandshakeError
-			if errors.As(err, &handshake) && handshake.Permanent() {
+			if facehttp.IsPermanentConnectionError(err) {
 				return err
 			}
 		} else {

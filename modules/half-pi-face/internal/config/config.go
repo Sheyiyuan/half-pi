@@ -4,17 +4,18 @@ package config
 import (
 	"encoding/hex"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
 )
 
 const (
-	// DefaultServerURL 是 Mind Hub 的默认监听地址。
-	DefaultServerURL = "ws://127.0.0.1:15707/ws"
+	// DefaultServerURL 是 Mind Face API 的默认 HTTPS 地址。
+	DefaultServerURL = "https://127.0.0.1:15707"
 	// ModeHeadless 是机器可消费的 JSONL 客户端模式。
 	ModeHeadless = "headless"
 	// ModeTUI 是全屏人类终端工作台模式。
@@ -36,6 +37,7 @@ type ServerConfig struct {
 	URL            string `toml:"url"`
 	Token          string `toml:"token"`
 	ApplicationKey string `toml:"application_key"`
+	TLSCAFile      string `toml:"tls_ca_file"`
 }
 
 // FaceConfig 是当前 Face 的稳定 label 和运行模式。
@@ -71,6 +73,9 @@ func Load(path string) (*Config, error) {
 	if value := os.Getenv("HALF_PI_FACE_APPLICATION_KEY"); value != "" {
 		cfg.Server.ApplicationKey = value
 	}
+	if value := os.Getenv("HALF_PI_FACE_TLS_CA_FILE"); value != "" {
+		cfg.Server.TLSCAFile = value
+	}
 	if value := os.Getenv("HALF_PI_FACE_ID"); value != "" {
 		cfg.Face.ID = value
 	}
@@ -91,12 +96,8 @@ func (c *Config) Validate() error {
 	if c == nil {
 		return fmt.Errorf("Face config is required")
 	}
-	serverURL, err := url.Parse(c.Server.URL)
-	if err != nil || serverURL.Host == "" || (serverURL.Scheme != "ws" && serverURL.Scheme != "wss") {
-		return fmt.Errorf("server.url must be an absolute ws:// or wss:// URL")
-	}
-	if serverURL.User != nil {
-		return fmt.Errorf("server.url must not contain user info")
+	if _, err := facehttp.ParseServerURL(c.Server.URL); err != nil {
+		return err
 	}
 	if !faceLabelPattern.MatchString(c.Face.ID) {
 		return fmt.Errorf("face.id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
@@ -132,9 +133,10 @@ func WriteDefault(path string) error {
 		return err
 	}
 	content := `[server]
-url = "ws://127.0.0.1:15707/ws"
+url = "` + DefaultServerURL + `"
 token = ""
 application_key = ""
+tls_ca_file = ""
 
 [face]
 id = ""

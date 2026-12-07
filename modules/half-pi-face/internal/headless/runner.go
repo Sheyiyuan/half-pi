@@ -11,9 +11,10 @@ import (
 	"slices"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/client"
 )
+
+const maxInputLineBytes = 10 << 20
 
 type inputLine struct {
 	data []byte
@@ -489,7 +490,7 @@ func scanLines(ctx context.Context, input io.Reader) <-chan inputLine {
 	go func() {
 		defer close(result)
 		scanner := bufio.NewScanner(input)
-		scanner.Buffer(make([]byte, 64*1024), wss.MaxFrameSize)
+		scanner.Buffer(make([]byte, 64*1024), maxInputLineBytes)
 		for scanner.Scan() {
 			line := append([]byte(nil), scanner.Bytes()...)
 			select {

@@ -67,7 +67,8 @@ func (r *Repl) printBanner(serverEnabled bool) {
 	fmt.Println("half-pi mind ready")
 	fmt.Printf("group: %s\n", r.groupID)
 	if serverEnabled {
-		fmt.Println("hub:   ws://127.0.0.1:15707/ws")
+		status := r.management.Status()
+		fmt.Printf("face:  %s\nhand:  %s\n", status.FaceURL, status.HandURL)
 	}
 	fmt.Println("/session              list sessions")
 	fmt.Println("/session <prefix>     switch session")

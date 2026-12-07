@@ -1,5 +1,5 @@
 // Half-Pi Hand — 远程执行节点。
-// 通过 WebSocket 连接 Mind，接收 RPC 工具执行请求并返回结果。
+// 通过 gRPC 双向流连接 Mind，接收工具执行请求并返回结果。
 //
 // 配置优先级（高到低）：CLI flag → 环境变量 → 配置文件
 package main
@@ -16,8 +16,10 @@ import (
 	"os/signal"
 	"time"
 
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/hand"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
@@ -48,7 +50,8 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 	flags := flag.NewFlagSet("half-pi-hand", flag.ContinueOnError)
 	flags.SetOutput(logs)
 	cfgPath := flags.String("config", "", "配置文件路径（默认 ~/.half-pi/hand/config.toml）")
-	server := flags.String("server", "", "Mind WebSocket 地址")
+	server := flags.String("server", "", "Mind Hand gRPC 地址")
+	caFile := flags.String("ca-file", "", "验证 Mind 证书的 PEM CA 文件")
 	token := flags.String("token", "", "认证令牌")
 	applicationKey := flags.String("application-key", "", "应用密钥")
 	id := flags.String("id", "", "Hand 唯一标识")
@@ -77,6 +80,9 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 	if *server != "" {
 		cfg.Server.URL = *server
 	}
+	if *caFile != "" {
+		cfg.Server.CAFile = *caFile
+	}
 	if *token != "" {
 		cfg.Server.Token = *token
 	}
@@ -87,11 +93,12 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 		cfg.Hand.ID = *id
 	}
 
-	if cfg.Server.URL == "" {
-		cfg.Server.URL = config.DefaultServerURL
-	}
 	if err := cfg.ValidateCredentials(); err != nil {
 		return fmt.Errorf("validate Hand credentials: %w", err)
+	}
+	address, tlsConfig, err := cfg.Server.GRPCTarget()
+	if err != nil {
+		return fmt.Errorf("configure Mind gRPC connection: %w", err)
 	}
 
 	if cfg.Hand.WorkDir != "" {
@@ -100,7 +107,10 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 		}
 	}
 
-	info := hand.CollectHandInfo()
+	credentials := handgrpc.Credentials{
+		Label: cfg.Hand.ID, Token: cfg.Server.Token,
+		ApplicationKey: cfg.Server.ApplicationKey, Info: *hand.CollectHandInfo(),
+	}
 
 	manager, err := taskmanager.New(taskmanager.Config{
 		Dir: cfg.Hand.Tasks.Dir, MaxRunning: cfg.Hand.Tasks.MaxRunning,
@@ -124,16 +134,13 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 		if ctx.Err() != nil {
 			return nil
 		}
-		conn, err := wss.NewClient(cfg.Server.URL).ConnectAndRegister(wss.Credentials{
-			Label: cfg.Hand.ID, Type: protocol.PeerHand, Token: cfg.Server.Token,
-			ApplicationKey: cfg.Server.ApplicationKey, Info: info,
-		})
+		conn, err := handgrpc.Dial(ctx, address, tlsConfig, credentials)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
 			}
 			if !shouldRetry(err) {
-				return fmt.Errorf("permanent Hand handshake failure: %w", err)
+				return fmt.Errorf("permanent Hand registration failure: %w", err)
 			}
 			fmt.Fprintf(logs, "连接失败: %v，%v 后重试\n", err, backoff)
 			select {
@@ -145,7 +152,7 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 			continue
 		}
 		if err := writeHandReady(output, handReady{Type: "hand.ready", PID: os.Getpid(), HandID: cfg.Hand.ID}); err != nil {
-			_ = conn.Conn.Close()
+			_ = conn.Close()
 			return err
 		}
 		fmt.Fprintf(logs, "Hand %s 已连接\n", cfg.Hand.ID)
@@ -153,7 +160,7 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 
 		h := hand.NewWithTaskManager(conn, cfg, manager)
 		err = h.Serve(ctx)
-		_ = conn.Conn.Close()
+		_ = conn.Close()
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
 			return nil
 		}
@@ -182,8 +189,16 @@ func writeHandReady(output io.Writer, ready handReady) error {
 }
 
 func shouldRetry(err error) bool {
-	var handshakeErr *wss.HandshakeError
-	return !errors.As(err, &handshakeErr) || handshakeErr.Code == "duplicate_peer"
+	registration, ok := status.FromError(err)
+	if !ok {
+		return true
+	}
+	switch registration.Code() {
+	case codes.AlreadyExists, codes.DeadlineExceeded, codes.Unavailable:
+		return true
+	default:
+		return false
+	}
 }
 
 func sleepBackoff(current, max time.Duration) time.Duration {

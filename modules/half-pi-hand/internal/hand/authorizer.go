@@ -45,11 +45,11 @@ func (a *handAuthorizer) Authorize(_ context.Context, frozen executor.FrozenInvo
 }
 
 func (h *Hand) nodeID() string {
+	if h.conn != nil {
+		return h.conn.LocalID()
+	}
 	if h.cfg != nil && h.cfg.Hand.ID != "" {
 		return h.cfg.Hand.ID
-	}
-	if h.conn != nil {
-		return h.conn.Session.LocalID
 	}
 	return "hand"
 }

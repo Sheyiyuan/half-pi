@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,12 +15,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/client"
 )
 
-const testServer = "ws://localhost:15707/ws"
+const testServer = "https://localhost:15707"
 
 type fixtureDial func(context.Context) (client.Connection, error)
 
@@ -321,7 +322,7 @@ func TestFollowRejectsCheckpointIdentityChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, binding := range []struct{ server, conversation string }{
-		{"ws://other/ws", "conversation"}, {testServer, "another-conversation"},
+		{"https://other", "conversation"}, {testServer, "another-conversation"},
 	} {
 		if _, err := loadCheckpoint(path, binding.server, binding.conversation); err == nil {
 			t.Fatal("accepted unrelated checkpoint binding")
@@ -337,7 +338,7 @@ func TestFollowRejectsCheckpointIdentityChanges(t *testing.T) {
 		t.Fatalf("expected terminal principal mismatch, got %v", err)
 	}
 	if err := Run(ctx, fixtureDial(func(context.Context) (client.Connection, error) {
-		return nil, &wss.HandshakeError{Code: "authentication_failed"}
+		return nil, &facehttp.StatusError{StatusCode: http.StatusUnauthorized}
 	}), testServer, "conversation", path, io.Discard, io.Discard); err == nil {
 		t.Fatal("retrying authentication after credential revocation")
 	}

@@ -30,6 +30,7 @@ func startPilotHands(t *testing.T, binaries testBinaries, fixture processFixture
 	}
 	user := strconv.Itoa(os.Getuid()) + ":" + strconv.Itoa(os.Getgid())
 	runLabel := "dev.half-pi.pilot-run=" + os.Getenv("HALF_PI_PILOT_DOCKER_RUN_ID")
+	caPath := filepath.Join(fixture.home, ".half-pi", "run", "gateway-ca.pem")
 	var hands []*testProcess
 	for _, build := range builds {
 		if err := os.MkdirAll(build.taskDir, 0700); err != nil {
@@ -40,7 +41,7 @@ func startPilotHands(t *testing.T, binaries testBinaries, fixture processFixture
 		if err != nil {
 			t.Fatalf("create Hand pilot config directory: %v", err)
 		}
-		writeHandConfig(t, filepath.Join(configDir, "hand.toml"), ready.WSURL, build.credential, build.workDir, build.taskDir)
+		writeHandConfig(t, filepath.Join(configDir, "hand.toml"), ready.HandURL, build.credential, build.workDir, build.taskDir)
 
 		name := "half-pi-pilot-" + protocol.MustNewMsgID()
 		t.Cleanup(func() {
@@ -56,9 +57,10 @@ func startPilotHands(t *testing.T, binaries testBinaries, fixture processFixture
 			"--workdir", build.workDir, "--entrypoint", "/half-pi-hand",
 			"--mount", "type=bind,src=" + binaries.hand + ",dst=/half-pi-hand,readonly",
 			"--mount", "type=bind,src=" + configDir + ",dst=/hand-config",
+			"--mount", "type=bind,src=" + caPath + ",dst=/gateway-ca.pem,readonly",
 			"--mount", pilotDockerMount(build.workDir, true),
 			"--mount", pilotDockerMount(build.taskDir, false),
-			image, "--config", "/hand-config/hand.toml",
+			image, "--config", "/hand-config/hand.toml", "--ca-file", "/gateway-ca.pem",
 		}
 		process := startTestProcess(t, name, docker, build.workDir, hostHome, args...)
 		awaitReady(t, process, func(value handReady) bool {

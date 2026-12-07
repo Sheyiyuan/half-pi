@@ -653,7 +653,8 @@ func writeStatus(w io.Writer, status management.StatusResult, format string) err
 		fmt.Fprintf(w, "pid:         %d\n", status.PID)
 		fmt.Fprintf(w, "mode:        %s\n", status.Mode)
 		fmt.Fprintf(w, "hub_enabled: %v\n", status.HubEnabled)
-		fmt.Fprintf(w, "ws_url:      %s\n", status.WSURL)
+		fmt.Fprintf(w, "face_url:    %s\n", status.FaceURL)
+		fmt.Fprintf(w, "hand_url:    %s\n", status.HandURL)
 		fmt.Fprintf(w, "peers:       %d\n", status.PeerCount)
 	}
 	return nil

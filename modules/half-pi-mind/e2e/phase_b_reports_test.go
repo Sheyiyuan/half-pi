@@ -76,7 +76,7 @@ func testTaskReportLatency(t *testing.T, binaries testBinaries) {
 	var hands []*testProcess
 	for _, credential := range credentials {
 		config := filepath.Join(root, credential.Label+".toml")
-		writeHandConfig(t, config, ready.WSURL, credential, fixture.workDir, filepath.Join(root, credential.Label+"-tasks"))
+		writeHandConfig(t, config, ready.HandURL, credential, fixture.workDir, filepath.Join(root, credential.Label+"-tasks"))
 		hand := startTestProcess(t, credential.Label, binaries.hand, fixture.workDir, fixture.home, "--config", config)
 		awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == credential.Label })
 		hands = append(hands, hand)
@@ -169,8 +169,8 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 		"task_timeout_ms": 45000, "args": map[string]any{"command": command},
 	})), scriptStep("tool", "", toolID, map[string]any{"content": answer}))
 	stopMind, ready := startReportMind(t, binaries, fixture)
-	relay := newReportRelay(t, ready.Address)
-	writeHandConfig(t, fixture.handConfig, relay.wsURL(), fixture.handCredential, fixture.workDir, tasksDir)
+	relay := newReportRelay(t, ready.HandURL)
+	writeHandConfig(t, fixture.handConfig, relay.url, fixture.handCredential, fixture.workDir, tasksDir)
 	hand := startTestProcess(t, "report-hand", binaries.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	owner := startReportFace(t, binaries, fixture, "face-a")
@@ -218,7 +218,7 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 	}
 	disconnectHand := window == "hand-offline" || window == "mind-restart"
 	if disconnectHand {
-		relay.forwardTo("")
+		relay.forwardTo(t, "")
 	}
 	writeFile(t, filepath.Join(fixture.workDir, release), "release\n", 0600)
 	if disconnectHand {
@@ -234,7 +234,7 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 			stopMind.forceStop()
 			stopMind, ready = startReportMind(t, binaries, fixture)
 		}
-		relay.forwardTo(ready.Address)
+		relay.forwardTo(t, ready.HandURL)
 		awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	}
 	awaitReportCondition(t, "Mind committed a report without a task.get trigger", func() bool {
@@ -248,10 +248,10 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 	}
 	if window == "mind-restart" {
 		// No Face received a hint. Restart again to verify that the report itself survives.
-		relay.forwardTo("")
+		relay.forwardTo(t, "")
 		stopMind.forceStop()
 		stopMind, ready = startReportMind(t, binaries, fixture)
-		relay.forwardTo(ready.Address)
+		relay.forwardTo(t, ready.HandURL)
 	}
 	if live == nil {
 		live = startReportFace(t, binaries, fixture, "face-b")
@@ -295,7 +295,7 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 	owner.stop(t)
 	live.stop(t)
 	if window == "face-away" {
-		checkTUIReport(t, binaries, fixture, ready.WSURL, conversationID)
+		checkTUIReport(t, binaries, fixture, ready.FaceURL, conversationID)
 	}
 	if err := hand.interruptAndWait(); err != nil {
 		t.Fatalf("stop Hand: %v\n%s", err, hand.diagnostics())
@@ -305,10 +305,10 @@ func testTaskReportProcess(t *testing.T, binaries testBinaries, window string) {
 	}
 }
 
-func checkTUIReport(t *testing.T, binaries testBinaries, fixture processFixture, wsURL, conversationID string) {
+func checkTUIReport(t *testing.T, binaries testBinaries, fixture processFixture, faceURL, conversationID string) {
 	t.Helper()
 	configPath := fixture.faceConfig["face-b"]
-	writeFaceConfig(t, configPath, wsURL, fixture.credentials["face-b"], "tui")
+	writeFaceConfig(t, configPath, faceURL, fixture.credentials["face-b"], "tui")
 	tui := startTTYTestProcess(t, "report-tui", binaries.face, fixture.workDir, fixture.home, "--config", configPath)
 	awaitOutputContains(t, tui, "ready")
 	if _, err := fmt.Fprintf(tui.stdin, "/open %s\r", conversationID); err != nil {
@@ -384,8 +384,24 @@ func startReportMind(t *testing.T, binaries testBinaries, fixture processFixture
 	t.Helper()
 	mind := startTestProcess(t, "report-mind", binaries.mind, fixture.workDir, fixture.home)
 	ready := awaitReady(t, mind, func(value mindReady) bool { return value.Type == "mind.ready" })
+	if ready.FaceURL == "" || ready.HandURL == "" {
+		t.Fatalf("Mind did not publish both new endpoints: %+v", ready)
+	}
 	for label, credential := range fixture.credentials {
-		writeFaceConfig(t, fixture.faceConfig[label], ready.WSURL, credential, "headless")
+		writeFaceConfig(t, fixture.faceConfig[label], ready.FaceURL, credential, "headless")
+	}
+	return mind, ready
+}
+
+func startLegacyReportMind(t *testing.T, binaries testBinaries, fixture processFixture) (*testProcess, mindReady) {
+	t.Helper()
+	mind := startTestProcess(t, "legacy-report-mind", binaries.mind, fixture.workDir, fixture.home)
+	ready := awaitReady(t, mind, func(value mindReady) bool { return value.Type == "mind.ready" })
+	if ready.LegacyURL == "" {
+		t.Fatalf("legacy Mind did not publish its WebSocket endpoint: %+v", ready)
+	}
+	for label, credential := range fixture.credentials {
+		writeFaceConfig(t, fixture.faceConfig[label], ready.LegacyURL, credential, "headless")
 	}
 	return mind, ready
 }

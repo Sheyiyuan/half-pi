@@ -4,18 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
-
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/config"
 )
@@ -32,36 +27,19 @@ func testRPC(runID, tool string, args map[string]any, timeout time.Duration) pro
 func startTestHand(t *testing.T, handID string, cfg *config.Config, onMessage func(protocol.Envelope)) *hub.Hub {
 	t.Helper()
 	h := hub.New()
-	enableTestHandshake(h)
 	h.OnMessage(func(_ *hub.Peer, msg protocol.Envelope) {
 		onMessage(msg)
 	})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err == nil {
-			h.ServeWS(conn)
-		}
-	}))
-	t.Cleanup(srv.Close)
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials(handID))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	t.Cleanup(func() { session.Conn.Close() })
+	session := testHandDialer(t, h)(handID)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go New(session, cfg).Serve(ctx)
-	time.Sleep(50 * time.Millisecond)
 	return h
 }
 
 func TestHandRPCIntegration(t *testing.T) {
 	h := hub.New()
-	enableTestHandshake(h)
 	resultCh := make(chan protocol.RPCResult, 1)
 	messageTypes := make(chan string, 2)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
@@ -76,29 +54,12 @@ func TestHandRPCIntegration(t *testing.T) {
 		}
 	})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		h.ServeWS(conn)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("test-hand"))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	defer session.Conn.Close()
+	session := testHandDialer(t, h)("test-hand")
 
 	hand := New(session, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hand.Serve(ctx)
-
-	time.Sleep(50 * time.Millisecond)
 
 	rpcEnv, err := protocol.NewEnvelope("", protocol.TypeRPC,
 		testRPC("rpc-1", "exec_command", map[string]any{"command": "echo hello"}, 3*time.Second))
@@ -633,32 +594,17 @@ func TestHandCancelUnknownAndCompletedRun(t *testing.T) {
 
 func TestHandDisconnectCancelsRunningRPC(t *testing.T) {
 	hubServer := hub.New()
-	enableTestHandshake(hubServer)
 	acceptedCh := make(chan struct{}, 1)
 	hubServer.OnMessage(func(_ *hub.Peer, msg protocol.Envelope) {
 		if msg.Type == protocol.TypeRPCAccepted {
 			acceptedCh <- struct{}{}
 		}
 	})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err == nil {
-			hubServer.ServeWS(conn)
-		}
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("disconnect-hand"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	session := testHandDialer(t, hubServer)("disconnect-hand")
 	hand := New(session, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hand.Serve(ctx)
-	time.Sleep(50 * time.Millisecond)
 	rpcEnv, _ := protocol.NewEnvelope("", protocol.TypeRPC,
 		testRPC("disconnect-run", "exec_command", map[string]any{"command": "sleep 5", "timeout": 10}, 10*time.Second))
 	if err := hubServer.SendToType(hub.PeerHand, "disconnect-hand", *rpcEnv); err != nil {
@@ -735,23 +681,7 @@ func TestHandInfoIncludesToolSchemas(t *testing.T) {
 
 func TestHandServeStopsOnContextCancel(t *testing.T) {
 	h := hub.New()
-	enableTestHandshake(h)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		h.ServeWS(conn)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("test-hand-cancel"))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	defer session.Conn.Close()
+	session := testHandDialer(t, h)("test-hand-cancel")
 
 	hand := New(session, nil)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -774,7 +704,6 @@ func TestHandServeStopsOnContextCancel(t *testing.T) {
 
 func TestHandUnknownTool(t *testing.T) {
 	h := hub.New()
-	enableTestHandshake(h)
 	rejectedCh := make(chan protocol.RPCRejected, 1)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		if msg.Type == protocol.TypeRPCRejected {
@@ -785,26 +714,12 @@ func TestHandUnknownTool(t *testing.T) {
 		}
 	})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, _ := upgrader.Upgrade(w, r, nil)
-		h.ServeWS(conn)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("test-hand-2"))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	defer session.Conn.Close()
+	session := testHandDialer(t, h)("test-hand-2")
 
 	hand := New(session, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hand.Serve(ctx)
-
-	time.Sleep(50 * time.Millisecond)
 
 	rpcEnv, _ := protocol.NewEnvelope("", protocol.TypeRPC,
 		testRPC("rpc-unknown", "nonexistent_tool", map[string]any{}, time.Second))
@@ -822,7 +737,6 @@ func TestHandUnknownTool(t *testing.T) {
 
 func TestHandDenyTool(t *testing.T) {
 	h := hub.New()
-	enableTestHandshake(h)
 	rejectedCh := make(chan protocol.RPCRejected, 1)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		if msg.Type == protocol.TypeRPCRejected {
@@ -833,19 +747,7 @@ func TestHandDenyTool(t *testing.T) {
 		}
 	})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, _ := upgrader.Upgrade(w, r, nil)
-		h.ServeWS(conn)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("test-hand-3"))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	defer session.Conn.Close()
+	session := testHandDialer(t, h)("test-hand-3")
 
 	cfg := &config.Config{
 		Hand: config.HandConfig{
@@ -858,8 +760,6 @@ func TestHandDenyTool(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hand.Serve(ctx)
-
-	time.Sleep(50 * time.Millisecond)
 
 	rpcEnv, _ := protocol.NewEnvelope("", protocol.TypeRPC,
 		testRPC("rpc-denied", "exec_command", map[string]any{"command": "echo hello"}, time.Second))
@@ -880,7 +780,6 @@ func TestHandDenyTool(t *testing.T) {
 
 func TestHandBlockedCommand(t *testing.T) {
 	h := hub.New()
-	enableTestHandshake(h)
 	rejectedCh := make(chan protocol.RPCRejected, 1)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		if msg.Type == protocol.TypeRPCRejected {
@@ -891,26 +790,12 @@ func TestHandBlockedCommand(t *testing.T) {
 		}
 	})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, _ := upgrader.Upgrade(w, r, nil)
-		h.ServeWS(conn)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("test-hand-4"))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	defer session.Conn.Close()
+	session := testHandDialer(t, h)("test-hand-4")
 
 	hand := New(session, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hand.Serve(ctx)
-
-	time.Sleep(50 * time.Millisecond)
 
 	rpc := testRPC("rpc-blocked", "exec_command", map[string]any{"command": "rm -rf /"}, time.Second)
 	digest, _ := protocol.ApprovalDigest(rpc.RunID, "test-hand-4", rpc.Tool, rpc.Args)
@@ -936,7 +821,6 @@ func TestHandBlockedCommand(t *testing.T) {
 
 func TestHandRPCTimeoutCancelsCommand(t *testing.T) {
 	h := hub.New()
-	enableTestHandshake(h)
 	resultCh := make(chan protocol.RPCResult, 1)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		if msg.Type == protocol.TypeRPCResult {
@@ -947,26 +831,12 @@ func TestHandRPCTimeoutCancelsCommand(t *testing.T) {
 		}
 	})
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, _ := upgrader.Upgrade(w, r, nil)
-		h.ServeWS(conn)
-	}))
-	defer srv.Close()
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	session, err := wss.NewClient(wsURL).ConnectAndRegister(testHandCredentials("test-hand-timeout"))
-	if err != nil {
-		t.Fatalf("ConnectAndRegister: %v", err)
-	}
-	defer session.Conn.Close()
+	session := testHandDialer(t, h)("test-hand-timeout")
 
 	hand := New(session, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go hand.Serve(ctx)
-
-	time.Sleep(50 * time.Millisecond)
 
 	rpcEnv, _ := protocol.NewEnvelope("", protocol.TypeRPC,
 		testRPC("rpc-timeout", "exec_command", map[string]any{"command": "sleep 2", "timeout": 5}, 100*time.Millisecond))

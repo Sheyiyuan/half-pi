@@ -39,7 +39,8 @@ type Runtime struct {
 	StartedAt  time.Time
 	Mode       string
 	HubEnabled bool
-	WSURL      string
+	FaceURL    string
+	HandURL    string
 }
 
 // Service 是本地管理操作的共享入口。
@@ -108,7 +109,8 @@ type StatusResult struct {
 	StartedAt  time.Time `json:"started_at"`
 	Mode       string    `json:"mode"`
 	HubEnabled bool      `json:"hub_enabled"`
-	WSURL      string    `json:"ws_url"`
+	FaceURL    string    `json:"face_url"`
+	HandURL    string    `json:"hand_url"`
 	PeerCount  int       `json:"peer_count"`
 }
 
@@ -251,7 +253,7 @@ func (s *Service) Status() StatusResult {
 	}
 	return StatusResult{
 		State: "running", PID: rt.PID, StartedAt: rt.StartedAt, Mode: rt.Mode,
-		HubEnabled: rt.HubEnabled, WSURL: rt.WSURL, PeerCount: count,
+		HubEnabled: rt.HubEnabled, FaceURL: rt.FaceURL, HandURL: rt.HandURL, PeerCount: count,
 	}
 }
 

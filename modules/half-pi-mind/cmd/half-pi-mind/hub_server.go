@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,31 +11,39 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
 )
 
 type runningHubServer struct {
-	server   *http.Server
-	listener net.Listener
-	errors   chan error
-	wsURL    string
+	server     *http.Server
+	listener   net.Listener
+	errors     chan error
+	faceURL    string
+	face       *faceHTTPGateway
+	handServer *grpc.Server
+	handURL    string
 }
 
 type mindReady struct {
 	Type    string `json:"type"`
 	PID     int    `json:"pid"`
 	Address string `json:"address"`
-	WSURL   string `json:"ws_url"`
+	FaceURL string `json:"face_url"`
+	HandURL string `json:"hand_url"`
 }
 
-func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub) (*runningHubServer, error) {
+func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Config) (*runningHubServer, error) {
 	if wsHub == nil {
-		return nil, fmt.Errorf("WebSocket Hub is required")
+		return nil, fmt.Errorf("Hub is required")
 	}
 	if cfg.Host == "" {
 		return nil, fmt.Errorf("server.host is required")
@@ -42,44 +51,74 @@ func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub) (*runningHubServer,
 	if cfg.Port < 0 || cfg.Port > 65535 {
 		return nil, fmt.Errorf("server.port must be between 0 and 65535")
 	}
+	if cfg.HandGRPCPort < 0 || cfg.HandGRPCPort > 65535 {
+		return nil, fmt.Errorf("server.hand_grpc_port must be between 0 and 65535")
+	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
 	if err != nil {
-		return nil, fmt.Errorf("listen Mind Hub: %w", err)
+		return nil, fmt.Errorf("listen Face HTTPS endpoint: %w", err)
 	}
 	_, port, err := net.SplitHostPort(listener.Addr().String())
 	if err != nil {
 		listener.Close()
 		return nil, fmt.Errorf("resolve Mind Hub address: %w", err)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
-		upgrader := websocket.Upgrader{}
-		conn, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
-		_ = wsHub.ServeWS(conn)
-	})
-	server := &runningHubServer{
-		server:   &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second},
-		listener: listener, errors: make(chan error, 1),
-		wsURL: (&url.URL{Scheme: "ws", Host: net.JoinHostPort(cfg.Host, port), Path: "/ws"}).String(),
+	handListener, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.HandGRPCPort)))
+	if err != nil {
+		_ = listener.Close()
+		return nil, fmt.Errorf("listen Hand gRPC endpoint: %w", err)
 	}
-	go func() {
-		err := server.server.Serve(listener)
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			server.errors <- fmt.Errorf("serve Mind Hub: %w", err)
+	handServer := handgrpc.NewServer(tlsConfig, func(ctx context.Context, cred handgrpc.Credentials, stream handgrpc.Stream) error {
+		err := wsHub.ServeTransport(ctx, hub.PeerKey{Type: hub.PeerHand, Label: cred.Label}, cred.Token, cred.ApplicationKey, &cred.Info, stream)
+		switch {
+		case errors.Is(err, hub.ErrTransportUnauthenticated):
+			return status.Error(codes.Unauthenticated, "authentication failed")
+		case errors.Is(err, hub.ErrTransportDuplicate):
+			return status.Error(codes.AlreadyExists, "Hand already connected")
+		case errors.Is(err, hub.ErrTransportClosed):
+			return status.Error(codes.Unavailable, "gateway shutting down")
+		default:
+			return err
 		}
+	})
+	face := newFaceHTTPGateway(wsHub)
+	server := &runningHubServer{
+		server:   &http.Server{Handler: face.routes(), TLSConfig: tlsConfig.Clone(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second},
+		listener: listener, errors: make(chan error, 2),
+		faceURL:    (&url.URL{Scheme: "https", Host: net.JoinHostPort(cfg.Host, port)}).String(),
+		face:       face,
+		handServer: handServer,
+		handURL:    (&url.URL{Scheme: "grpcs", Host: handListener.Addr().String()}).String(),
+	}
+	var serving sync.WaitGroup
+	serving.Add(2)
+	go func() {
+		defer serving.Done()
+		err := server.server.ServeTLS(listener, "", "")
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			server.errors <- fmt.Errorf("serve Face HTTPS endpoint: %w", err)
+		}
+	}()
+	go func() {
+		defer serving.Done()
+		if err := handServer.Serve(handListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+			server.errors <- fmt.Errorf("serve Hand gRPC endpoint: %w", err)
+		}
+	}()
+	go func() {
+		serving.Wait()
 		close(server.errors)
 	}()
 	return server, nil
 }
 
 func (s *runningHubServer) ready(pid int) mindReady {
-	return mindReady{Type: "mind.ready", PID: pid, Address: s.listener.Addr().String(), WSURL: s.wsURL}
+	return mindReady{Type: "mind.ready", PID: pid, Address: s.listener.Addr().String(), FaceURL: s.faceURL, HandURL: s.handURL}
 }
 
 func (s *runningHubServer) shutdown(ctx context.Context) error {
+	s.handServer.Stop()
+	s.face.close()
 	return s.server.Shutdown(ctx)
 }
 

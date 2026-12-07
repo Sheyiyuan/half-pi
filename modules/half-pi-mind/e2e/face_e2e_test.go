@@ -43,10 +43,12 @@ const (
 )
 
 type mindReady struct {
-	Type    string `json:"type"`
-	PID     int    `json:"pid"`
-	Address string `json:"address"`
-	WSURL   string `json:"ws_url"`
+	Type      string `json:"type"`
+	PID       int    `json:"pid"`
+	Address   string `json:"address"`
+	FaceURL   string `json:"face_url"`
+	HandURL   string `json:"hand_url"`
+	LegacyURL string `json:"ws_url"`
 }
 
 type handReady struct {
@@ -73,12 +75,12 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 
 	mind := startTestProcess(t, "mind", binaries.mind, fixture.workDir, fixture.home)
 	ready := awaitReady(t, mind, func(value mindReady) bool { return value.Type == "mind.ready" })
-	if ready.PID != mind.cmd.Process.Pid || ready.Address == "" || ready.WSURL == "" {
+	if ready.PID != mind.cmd.Process.Pid || ready.Address == "" || ready.FaceURL == "" || ready.HandURL == "" {
 		t.Fatalf("Mind ready = %+v", ready)
 	}
-	writeHandConfig(t, fixture.handConfig, ready.WSURL, fixture.handCredential, fixture.workDir, filepath.Join(temporary, "hand-tasks"))
+	writeHandConfig(t, fixture.handConfig, ready.HandURL, fixture.handCredential, fixture.workDir, filepath.Join(temporary, "hand-tasks"))
 	for label, credential := range fixture.credentials {
-		writeFaceConfig(t, fixture.faceConfig[label], ready.WSURL, credential, "headless")
+		writeFaceConfig(t, fixture.faceConfig[label], ready.FaceURL, credential, "headless")
 	}
 
 	hand := startTestProcess(t, "hand", binaries.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
@@ -301,7 +303,7 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 		}
 	}
 
-	writeFaceConfig(t, fixture.faceConfig["face-tui"], ready.WSURL, fixture.credentials["face-tui"], "tui")
+	writeFaceConfig(t, fixture.faceConfig["face-tui"], ready.FaceURL, fixture.credentials["face-tui"], "tui")
 	tui := startTTYTestProcess(t, "face-tui", binaries.face, fixture.workDir, fixture.home, "--config", fixture.faceConfig["face-tui"])
 	awaitOutputContains(t, tui, "ready")
 	if _, err := fmt.Fprintf(tui.stdin, "/open %s\r", conversationID); err != nil {
@@ -452,6 +454,7 @@ func mindConfig() string {
 enabled = true
 host = "127.0.0.1"
 port = 0
+hand_grpc_port = 0
 
 [storage]
 data_dir = ""

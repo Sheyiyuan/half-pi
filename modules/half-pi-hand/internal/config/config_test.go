@@ -38,8 +38,8 @@ func TestWriteDefaultServerURL(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile: %v", err)
 	}
-	if !strings.Contains(string(data), `url = "ws://127.0.0.1:15707/ws"`) {
-		t.Fatalf("default config missing 15707 url:\n%s", data)
+	if !strings.Contains(string(data), `url = "`+DefaultServerURL+`"`) {
+		t.Fatalf("default config missing gRPC URL:\n%s", data)
 	}
 	if !strings.Contains(string(data), `application_key = ""`) {
 		t.Fatalf("default config missing application key:\n%s", data)
@@ -53,17 +53,22 @@ func TestWriteDefaultServerURL(t *testing.T) {
 
 func TestLoadApplicationKeyEnvironmentOverride(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hand.toml")
-	if err := os.WriteFile(path, []byte("[server]\ntoken = \"file-token\"\napplication_key = \"file-key\"\n[hand]\nid = \"hand-1\"\n"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("[server]\nurl = \"file.example:1234\"\nca_file = \"file-ca.pem\"\ntoken = \"file-token\"\napplication_key = \"file-key\"\n[hand]\nid = \"hand-1\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("HAND_TOKEN", "11111111111111111111111111111111")
 	t.Setenv("HALF_PI_HAND_APPLICATION_KEY", "22222222222222222222222222222222")
+	t.Setenv("HALF_PI_HAND_SERVER", "grpcs://env.example:1234")
+	t.Setenv("HALF_PI_HAND_CA_FILE", "env-ca.pem")
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if cfg.Server.Token != "11111111111111111111111111111111" || cfg.Server.ApplicationKey != "22222222222222222222222222222222" {
 		t.Fatalf("environment credentials not applied: %+v", cfg.Server)
+	}
+	if cfg.Server.URL != "grpcs://env.example:1234" || cfg.Server.CAFile != "env-ca.pem" {
+		t.Fatalf("environment connection settings not applied: %q %q", cfg.Server.URL, cfg.Server.CAFile)
 	}
 	if err := cfg.ValidateCredentials(); err != nil {
 		t.Fatalf("ValidateCredentials: %v", err)

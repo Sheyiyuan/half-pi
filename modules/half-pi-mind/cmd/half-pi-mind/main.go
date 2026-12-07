@@ -270,9 +270,12 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	}
 
 	var hubServer *runningHubServer
-	wsURL := ""
 	if cfg.Server.Enabled {
-		hubServer, err = startHubServer(cfg.Server, wsHub)
+		tlsConfig, tlsErr := setup.ServerTLS(env.RunDir, cfg.Server.Host, cfg.Server.TLSCertFile, cfg.Server.TLSKeyFile)
+		if tlsErr != nil {
+			return errors.Join(tlsErr, adminServer.Close())
+		}
+		hubServer, err = startHubServer(cfg.Server, wsHub, tlsConfig)
 		if err != nil {
 			if closeErr := adminServer.Close(); closeErr != nil {
 				return errors.Join(err, fmt.Errorf("close management IPC: %w", closeErr))
@@ -286,10 +289,10 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 				runErr = errors.Join(runErr, fmt.Errorf("shutdown Hub server: %w", err))
 			}
 		}()
-		wsURL = hubServer.wsURL
-		fmt.Fprintf(logs, "WS Hub listening on %s\n", hubServer.wsURL)
+		managementRuntime.FaceURL, managementRuntime.HandURL = hubServer.faceURL, hubServer.handURL
+		fmt.Fprintf(logs, "Face HTTPS listening on %s\n", hubServer.faceURL)
+		fmt.Fprintf(logs, "Hand gRPC listening on %s\n", hubServer.handURL)
 	}
-	managementRuntime.WSURL = wsURL
 	managementService.UpdateRuntime(managementRuntime)
 	defer func() {
 		if err := adminServer.Close(); err != nil {

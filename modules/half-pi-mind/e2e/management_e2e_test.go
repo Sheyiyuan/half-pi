@@ -60,7 +60,7 @@ func TestMindManagementCLIRealProcessE2E(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(faceConfig), 0700); err != nil {
 			t.Fatal(err)
 		}
-		writeFaceConfig(t, faceConfig, ready.WSURL, faceCredentialFromDTO(credential), "headless")
+		writeFaceConfig(t, faceConfig, ready.FaceURL, faceCredentialFromDTO(credential), "headless")
 		face := startHeadlessFace(t, binaries.face, workDir, home, faceConfig, "managed-face")
 
 		status := runMindCLI(t, binaries.mind, workDir, home, "status", "--format", "json")
@@ -78,6 +78,14 @@ func TestMindManagementCLIRealProcessE2E(t *testing.T) {
 			"hand", "add", "managed-hand", "--format", "json")
 		requireCLIExit(t, addedHand, 0)
 		handCredential := decodeCLIResult[management.SecretCredentialDTO](t, addedHand.stdout)
+		handConfig := filepath.Join(root, "online", "hand", "config.toml")
+		if err := os.MkdirAll(filepath.Dir(handConfig), 0700); err != nil {
+			t.Fatal(err)
+		}
+		handIdentity := faceCredentialFromDTO(handCredential)
+		writeHandConfig(t, handConfig, ready.HandURL, &handIdentity.Credential, workDir, filepath.Join(root, "online", "tasks"))
+		hand := startTestProcess(t, "managed-hand", binaries.hand, workDir, home, "--config", handConfig)
+		awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == "managed-hand" })
 		listedHands := runMindCLI(t, binaries.mind, workDir, home, "hand", "list", "--format", "json")
 		requireCLIExit(t, listedHands, 0)
 		if strings.Contains(listedHands.stdout, handCredential.Token) || strings.Contains(listedHands.stdout, handCredential.ApplicationKey) {
@@ -86,6 +94,12 @@ func TestMindManagementCLIRealProcessE2E(t *testing.T) {
 		removedHand := runMindCLI(t, binaries.mind, workDir, home,
 			"hand", "remove", "--label", "managed-hand", "--yes", "--format", "json")
 		requireCLIExit(t, removedHand, 0)
+		if got := decodeCLIResult[management.RemoveResult](t, removedHand.stdout); !got.Disconnected {
+			t.Fatalf("online Hand removal did not report disconnect: %+v", got)
+		}
+		if err := hand.wait(5 * time.Second); err != nil && strings.Contains(err.Error(), "did not exit") {
+			t.Fatalf("revoked Hand remained connected: %v\n%s", err, hand.diagnostics())
+		}
 
 		removedFace := runMindCLI(t, binaries.mind, workDir, home,
 			"face", "remove", "--label", "managed-face", "--yes", "--format", "json")
