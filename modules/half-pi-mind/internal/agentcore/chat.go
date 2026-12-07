@@ -92,8 +92,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	if err != nil {
 		return "", fmt.Errorf("prepare Chat reports: %w", err)
 	}
-	c.history = append(c.history, llm.Message{Role: llm.RoleUser, Content: input, RequestID: requestID})
-	if err = c.saveSessionLocked(); err != nil {
+	if err = c.saveSessionLocked(llm.Message{Role: llm.RoleUser, Content: input, RequestID: requestID}); err != nil {
 		return "", err
 	}
 	c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseMessagePersisted, corelifecycle.RedactedEvent{
@@ -203,10 +202,8 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				return "", err
 			}
 		}
-		c.history = append(c.history, assistantMsg)
 		if len(resp.ToolCalls) == 0 {
-			if err = c.saveFinalReplyLocked(ctx); err != nil {
-				c.history = c.history[:len(c.history)-1]
+			if err = c.saveFinalReplyLocked(ctx, assistantMsg); err != nil {
 				return "", err
 			}
 		}
@@ -233,6 +230,8 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			return content, nil
 		}
 		clear(toolOutputState(ctx).pages)
+		batch := make([]llm.Message, 1, 1+len(resp.ToolCalls))
+		batch[0] = assistantMsg
 		evidence := make(map[int]*pendingToolOutput)
 		for _, call := range resp.ToolCalls {
 			callSeq++
@@ -264,7 +263,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			output, artifact := outputBudget.project(toolCtx, call, result)
 			ref := ""
 			if artifact != nil {
-				evidence[len(c.history)] = artifact
+				evidence[len(batch)] = artifact
 				ref = artifact.output.ID
 			}
 			if transport.ToolCompleted != nil {
@@ -298,12 +297,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			if c.Debug {
 				c.publish(events.LevelDebug, events.TypeToolResult, fmt.Sprintf("%s success=%t", call.Name, result.Success))
 			}
-			c.history = append(c.history, llm.Message{
+			batch = append(batch, llm.Message{
 				Role: llm.RoleTool, ToolID: call.ID, Content: output, RequestID: requestID,
 				CompactProjection: compact.ProjectToolResultInCatalog(c.Catalog(), call.Name, result, output, ref),
 			})
 		}
-		if err = c.saveToolBatch(ctx, evidence); err != nil {
+		if err = c.saveToolBatch(ctx, batch, evidence); err != nil {
 			return "", err
 		}
 	}

@@ -220,17 +220,17 @@ func (b *toolOutputBudget) project(ctx context.Context, call llm.ToolCall, resul
 	}}
 }
 
-func (c *Core) saveToolBatch(ctx context.Context, evidence map[int]*pendingToolOutput) error {
-	pending := c.prepareToolBatchPending(ctx)
-	err := c.saveSessionLockedWithOutputs(pending, evidence)
+func (c *Core) saveToolBatch(ctx context.Context, batch []llm.Message, evidence map[int]*pendingToolOutput) error {
+	pending := c.prepareToolBatchPending(ctx, batch)
+	err := c.saveSessionLockedWithCheckpoint(batch, pending, "", "", evidence)
 	if !errors.Is(err, store.ErrToolOutputWrite) {
 		return err
 	}
 	for index, output := range evidence {
-		message := &c.history[index]
+		message := &batch[index]
 		message.Content = outputEvidenceUnavailable(output.fallback.Success)
 		message.CompactProjection = compact.ProjectToolResultInCatalog(c.Catalog(), output.tool, output.fallback, message.Content, "")
 	}
 	// 第一次事务没有生效。降级只重新提交历史，工具本身已经有终态。
-	return c.saveSessionLockedWithPending(c.prepareToolBatchPending(ctx))
+	return c.saveSessionLockedWithCheckpoint(batch, c.prepareToolBatchPending(ctx, batch), "", "", nil)
 }

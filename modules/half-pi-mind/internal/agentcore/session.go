@@ -15,37 +15,31 @@ import (
 func (c *Core) SaveSession() error {
 	c.chatMu.Lock()
 	defer c.chatMu.Unlock()
-	return c.saveSessionLockedWithPending(nil)
+	return c.saveSessionLocked()
 }
 
-func (c *Core) saveSessionLocked() error {
-	return c.saveSessionLockedWithPending(nil)
+func (c *Core) saveSessionLocked(batch ...llm.Message) error {
+	return c.saveSessionLockedWithCheckpoint(batch, nil, "", "", nil)
 }
 
-func (c *Core) saveSessionLockedWithPending(pending *ToolBatchPending) error {
-	return c.saveSessionLockedWithOutputs(pending, nil)
-}
-
-func (c *Core) saveSessionLockedWithOutputs(pending *ToolBatchPending, evidence map[int]*pendingToolOutput) error {
-	return c.saveSessionLockedWithCheckpoint(pending, "", "", evidence)
-}
-
-func (c *Core) saveFinalReplyLocked(ctx context.Context) error {
+func (c *Core) saveFinalReplyLocked(ctx context.Context, reply llm.Message) error {
 	if requestID := requestctx.FaceChatCheckpoint(ctx); requestID != "" {
 		principalID := requestctx.PrincipalID(ctx)
 		if principalID == "" {
 			return fmt.Errorf("Face Chat checkpoint requires a principal and request ID")
 		}
-		return c.saveSessionLockedWithCheckpoint(nil, principalID, requestID, nil)
+		return c.saveSessionLockedWithCheckpoint([]llm.Message{reply}, nil, principalID, requestID, nil)
 	}
-	return c.saveSessionLocked()
+	return c.saveSessionLocked(reply)
 }
 
-func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, principalID, requestID string, evidence map[int]*pendingToolOutput) error {
+// saveSessionLockedWithCheckpoint 在事务提交后才把暂存批次加入历史，证据按批次内下标绑定。
+func (c *Core) saveSessionLockedWithCheckpoint(batch []llm.Message, pending *ToolBatchPending, principalID, requestID string, evidence map[int]*pendingToolOutput) error {
 	c.stateMu.RLock()
 	storage, sessionID := c.store, c.sessionID
 	c.stateMu.RUnlock()
 	if storage == nil || sessionID == "" {
+		c.history = append(c.history, batch...)
 		return nil
 	}
 	// 自动命名只处理仍未命名的会话，显式名称始终优先。
@@ -53,13 +47,10 @@ func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, princi
 	if err != nil {
 		return fmt.Errorf("save session: get session: %w", err)
 	}
-	if sess != nil && sess.Name == "" && len(c.history) > 0 {
-		for _, m := range c.history {
-			if m.Role == llm.RoleUser {
-				if err := storage.UpdateSessionName(sessionID, automaticConversationName(m.Content)); err != nil {
-					return fmt.Errorf("save session: auto-name: %w", err)
-				}
-				break
+	if sess != nil && sess.Name == "" {
+		if content, ok := firstUserContent(c.history, batch); ok {
+			if err := storage.UpdateSessionName(sessionID, automaticConversationName(content)); err != nil {
+				return fmt.Errorf("save session: auto-name: %w", err)
 			}
 		}
 	}
@@ -67,11 +58,13 @@ func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, princi
 		return fmt.Errorf("save session: persisted message count exceeds history")
 	}
 	newMessages := llmMsgToStore(c.history[c.persistedMessages:])
+	batchStart := len(newMessages)
+	newMessages = append(newMessages, llmMsgToStore(batch)...)
 	for i := range newMessages {
 		newMessages[i].Seq = c.persistedSeq + i + 1
-		if output := evidence[c.persistedMessages+i]; output != nil {
-			newMessages[i].ToolOutput = output.output
-		}
+	}
+	for index, output := range evidence {
+		newMessages[batchStart+index].ToolOutput = output.output
 	}
 	var appendErr error
 	var appendResult store.CompactPendingResult
@@ -86,6 +79,7 @@ func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, princi
 	if appendErr != nil {
 		return fmt.Errorf("save session: append messages: %w", appendErr)
 	}
+	c.history = append(c.history, batch...)
 	c.persistedMessages = len(c.history)
 	c.persistedSeq += len(newMessages)
 	c.notifySessionChanged()
@@ -98,6 +92,17 @@ func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, princi
 		}
 	}
 	return nil
+}
+
+func firstUserContent(batches ...[]llm.Message) (string, bool) {
+	for _, messages := range batches {
+		for _, message := range messages {
+			if message.Role == llm.RoleUser {
+				return message.Content, true
+			}
+		}
+	}
+	return "", false
 }
 
 func automaticConversationName(content string) string {

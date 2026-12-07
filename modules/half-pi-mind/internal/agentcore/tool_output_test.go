@@ -199,14 +199,14 @@ func TestToolOutputWholeBatchLimitsAndStoreFailureFallback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	core.history = []llm.Message{
+	batch := []llm.Message{
 		{Role: llm.RoleAssistant, ToolCalls: []llm.ToolCall{
 			{ID: "call1", Name: "read_file", Args: "{}"}, {ID: "call2", Name: "read_file", Args: "{}"},
 		}},
 		{Role: llm.RoleTool, Content: duplicate.ID, ToolID: "call1"},
 		{Role: llm.RoleTool, Content: duplicate.ID, ToolID: "call2"},
 	}
-	if err := core.saveToolBatch(context.Background(), map[int]*pendingToolOutput{
+	if err := core.saveToolBatch(context.Background(), batch, map[int]*pendingToolOutput{
 		1: {output: duplicate, tool: "read_file", fallback: &executor.ToolResult{Success: true}},
 		2: {output: duplicate, tool: "read_file", fallback: &executor.ToolResult{Success: false}},
 	}); err != nil {
