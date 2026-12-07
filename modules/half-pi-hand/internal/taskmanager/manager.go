@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,6 +43,7 @@ type Config struct {
 	MaxLogBytes int64
 	Retention   time.Duration
 	MaxRetained int
+	Logger      *slog.Logger
 }
 
 // Task 是可公开查询的后台任务元数据。
@@ -68,6 +70,7 @@ type runningTask struct {
 // Manager 管理跨 WebSocket 连接存活的后台任务。
 type Manager struct {
 	db          *sql.DB
+	dirLock     *os.File
 	cfg         Config
 	ctx         context.Context
 	cancel      context.CancelFunc
@@ -81,16 +84,29 @@ type Manager struct {
 	closed      bool
 }
 
-const closeWait = 2 * time.Second
+const (
+	closeWait            = 2 * time.Second
+	terminalCommitBudget = 750 * time.Millisecond
+)
 
 // New 创建任务目录、数据库和日志目录，并将上次进程遗留任务标记为 lost。
-func New(cfg Config) (*Manager, error) {
+func New(cfg Config) (_ *Manager, newErr error) {
 	if cfg.Dir == "" || cfg.MaxRunning <= 0 || cfg.MaxRuntime <= 0 || cfg.MaxRuntime > 24*time.Hour || cfg.MaxLogBytes <= 0 || cfg.Retention <= 0 || cfg.MaxRetained <= 0 {
 		return nil, fmt.Errorf("invalid task manager config")
 	}
-	if err := secureDirectory(cfg.Dir); err != nil {
-		return nil, fmt.Errorf("create task directory: %w", err)
+	if cfg.Logger == nil {
+		cfg.Logger = slog.Default()
 	}
+	dir, dirLock, err := lockTaskDirectory(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	cfg.Dir = dir
+	defer func() {
+		if newErr != nil {
+			newErr = errors.Join(newErr, releaseTaskDirectory(dirLock))
+		}
+	}()
 	logsDir := filepath.Join(cfg.Dir, "logs")
 	if err := secureDirectory(logsDir); err != nil {
 		return nil, fmt.Errorf("create task log directory: %w", err)
@@ -105,35 +121,32 @@ func New(cfg Config) (*Manager, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open task database: %w", err)
 	}
+	defer func() {
+		if newErr != nil {
+			newErr = errors.Join(newErr, db.Close())
+		}
+	}()
 	db.SetMaxOpenConns(1)
-	m := &Manager{db: db, cfg: cfg, sem: make(chan struct{}, cfg.MaxRunning), running: make(map[string]*runningTask), logs: make(map[string]*sync.Mutex), cleanupDone: make(chan struct{})}
-	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m := &Manager{db: db, dirLock: dirLock, cfg: cfg, sem: make(chan struct{}, cfg.MaxRunning), running: make(map[string]*runningTask), logs: make(map[string]*sync.Mutex), cleanupDone: make(chan struct{})}
 	if err := m.migrate(); err != nil {
-		db.Close()
 		return nil, err
 	}
 	if err := os.Chmod(dbPath, 0600); err != nil {
-		db.Close()
 		return nil, fmt.Errorf("secure task database: %w", err)
 	}
 	if err := m.secureSQLiteFiles(); err != nil {
-		db.Close()
 		return nil, err
 	}
-	now := time.Now().UnixMilli()
-	if _, err := db.Exec(`UPDATE tasks SET status = ?, started_at = CASE WHEN started_at = 0 THEN created_at ELSE started_at END, finished_at = ?, error = ? WHERE status IN (?, ?)`,
-		protocol.TaskLost, now, "Hand process stopped before task completion", protocol.TaskPending, protocol.TaskRunning); err != nil {
-		db.Close()
+	if err := m.loseUnfinishedTasks("Hand process stopped before task completion"); err != nil {
 		return nil, fmt.Errorf("recover tasks: %w", err)
 	}
 	if err := m.reconcileLogs(); err != nil {
-		db.Close()
 		return nil, err
 	}
 	if err := m.prune(); err != nil {
-		db.Close()
 		return nil, err
 	}
+	m.ctx, m.cancel = context.WithCancel(context.Background())
 	go m.cleanupLoop()
 	return m, nil
 }
@@ -291,36 +304,37 @@ func (m *Manager) run(id, tool string, runtime time.Duration, execute ExecuteFun
 	case m.sem <- struct{}{}:
 		defer func() { <-m.sem }()
 	case <-m.ctx.Done():
-		m.finish(id, protocol.TaskLost, "Hand process stopped before task start")
+		m.finishRun(id, protocol.TaskLost, "Hand process stopped before task start", "[]", "task did not run")
 		return
 	}
 	ctx, cancel := context.WithTimeout(m.ctx, runtime)
+	defer cancel()
 	running := &runningTask{cancel: cancel, done: make(chan struct{})}
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
-		cancel()
-		m.finish(id, protocol.TaskLost, "Hand process stopped before task start")
+		m.finishRun(id, protocol.TaskLost, "Hand process stopped before task start", "[]", "task did not run")
 		return
 	}
 	m.running[id] = running
+	defer m.removeRunning(id, running)
 	started := time.Now().UnixMilli()
-	updateResult, err := m.db.Exec(`UPDATE tasks SET status = ?, started_at = ? WHERE id = ? AND status = ?`, protocol.TaskRunning, started, id, protocol.TaskPending)
+	updateResult, err := m.db.Exec(`UPDATE tasks SET status = ?, started_at = max(created_at, ?) WHERE id = ? AND status = ?`, protocol.TaskRunning, started, id, protocol.TaskPending)
+	m.mu.Unlock()
 	if err != nil {
-		m.mu.Unlock()
-		m.finish(id, protocol.TaskFailed, err.Error())
-		m.removeRunning(id, running)
-		cancel()
+		m.cfg.Logger.Error("mark task as running", "task_id", id, "error", err)
+		m.finishRun(id, protocol.TaskFailed, "could not record task start", "[]", "task did not run")
 		return
 	}
 	updated, err := updateResult.RowsAffected()
-	if err != nil || updated != 1 {
-		m.mu.Unlock()
-		m.removeRunning(id, running)
-		cancel()
+	if err != nil {
+		m.cfg.Logger.Error("verify task start", "task_id", id, "error", err)
+		m.finishRun(id, protocol.TaskFailed, "could not verify task start", "[]", "task did not run")
 		return
 	}
-	m.mu.Unlock()
+	if updated != 1 {
+		return
+	}
 
 	result := execute(executor.WithFinalOutputLimit(ctx, m.cfg.MaxLogBytes), func(progress executor.Progress) {
 		if supportsProgress(tool) {
@@ -345,12 +359,11 @@ func (m *Manager) run(id, tool string, runtime time.Duration, execute ExecuteFun
 			status, errMsg = protocol.TaskFailed, "tool execution failed"
 		}
 	}
+	blocks, resultErr := "[]", "task did not produce a structured result"
 	if result != nil {
-		_ = m.storeResult(id, result.Blocks)
+		blocks, resultErr = prepareResult(id, result.Blocks)
 	}
-	m.finish(id, status, errMsg)
-	m.removeRunning(id, running)
-	cancel()
+	m.finishRun(id, status, errMsg, blocks, resultErr)
 }
 
 func (m *Manager) removeRunning(id string, running *runningTask) {
@@ -362,9 +375,67 @@ func (m *Manager) removeRunning(id string, running *runningTask) {
 	m.mu.Unlock()
 }
 
-func (m *Manager) finish(id string, status protocol.TaskStatus, errMsg string) {
-	_, _ = m.db.Exec(`UPDATE tasks SET status = ?, started_at = CASE WHEN started_at = 0 THEN created_at ELSE started_at END, finished_at = ?, error = ? WHERE id = ? AND status IN (?, ?)`,
-		status, time.Now().UnixMilli(), errMsg, id, protocol.TaskPending, protocol.TaskRunning)
+func (m *Manager) finishRun(id string, status protocol.TaskStatus, errMsg, blocks, resultErr string) {
+	if err := m.finish(id, status, errMsg, blocks, resultErr); err != nil {
+		m.cfg.Logger.Error("commit task terminal state", "task_id", id, "status", status, "error", err)
+	}
+}
+
+func (m *Manager) finish(id string, status protocol.TaskStatus, errMsg, blocks, resultErr string) error {
+	// 工具已经结束。仅重试同一份冻结终态，取消执行不应取消结果提交。
+	finishedAt := time.Now().UnixMilli()
+	ctx, cancel := context.WithTimeout(context.Background(), terminalCommitBudget)
+	defer cancel()
+	delay := 25 * time.Millisecond
+	for {
+		err := m.commitTerminal(ctx, id, status, finishedAt, errMsg, blocks, resultErr)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		if delay == 25*time.Millisecond {
+			m.cfg.Logger.Warn("retry task terminal commit", "task_id", id, "error", err)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return err
+		case <-timer.C:
+		}
+		delay = min(delay*2, 125*time.Millisecond)
+	}
+}
+
+func (m *Manager) commitTerminal(ctx context.Context, id string, status protocol.TaskStatus, finishedAt int64, errMsg, blocks, resultErr string) error {
+	update, err := m.db.ExecContext(ctx, `UPDATE tasks SET status = ?, started_at = max(started_at, created_at),
+		finished_at = max(started_at, created_at, ?), error = ?, result_blocks = ?, result_error = ?
+		WHERE id = ? AND status IN (?, ?)`, status, finishedAt, errMsg, blocks, resultErr, id,
+		protocol.TaskPending, protocol.TaskRunning)
+	if err != nil {
+		return fmt.Errorf("commit task terminal state: %w", err)
+	}
+	rows, err := update.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("verify task terminal commit: %w", err)
+	}
+	if rows == 0 {
+		var current protocol.TaskStatus
+		if err := m.db.QueryRowContext(ctx, `SELECT status FROM tasks WHERE id = ?`, id).Scan(&current); err != nil {
+			return fmt.Errorf("verify unchanged task terminal state: %w", err)
+		}
+		if !protocol.IsTerminalTaskStatus(current) {
+			return fmt.Errorf("task terminal commit did not update %s", current)
+		}
+	}
+	return nil
+}
+
+func (m *Manager) loseUnfinishedTasks(reason string) error {
+	_, err := m.db.Exec(`UPDATE tasks SET status = ?, started_at = max(started_at, created_at),
+		finished_at = max(started_at, created_at, ?), error = ?, result_blocks = '[]', result_error = ?
+		WHERE status IN (?, ?)`, protocol.TaskLost, time.Now().UnixMilli(), reason,
+		"task ended before its result was committed", protocol.TaskPending, protocol.TaskRunning)
+	return err
 }
 
 // Status 返回任务状态。
@@ -548,35 +619,46 @@ func (m *Manager) logPath(id string) string {
 // Cancel 幂等取消任务。
 func (m *Manager) Cancel(id string) (protocol.TaskCancelStatus, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	t, err := m.Status(id)
+	running := m.running[id]
+	if running == nil {
+		defer m.mu.Unlock()
+		task, err := m.Status(id)
+		if err == nil && task.Status == protocol.TaskPending {
+			err = m.finish(id, protocol.TaskCancelled, "cancelled before execution", "[]", "task did not run")
+			if err != nil {
+				m.cfg.Logger.Error("commit queued task cancellation", "task_id", id, "error", err)
+				return protocol.TaskCancelFailed, err
+			}
+			task, err = m.Status(id)
+		}
+		return cancellationOutcome(task, err)
+	}
+	running.cancel()
+	m.mu.Unlock()
+	timer := time.NewTimer(1500 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-running.done:
+	case <-timer.C:
+	}
+	task, err := m.Status(id)
+	return cancellationOutcome(task, err)
+}
+
+func cancellationOutcome(task Task, err error) (protocol.TaskCancelStatus, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return protocol.TaskCancelUnknownTask, nil
 	}
 	if err != nil {
 		return protocol.TaskCancelFailed, err
 	}
-	if protocol.IsTerminalTaskStatus(t.Status) {
-		if t.Status == protocol.TaskCancelled {
-			return protocol.TaskCancelCancelled, nil
-		}
+	if task.Status == protocol.TaskCancelled {
+		return protocol.TaskCancelCancelled, nil
+	}
+	if protocol.IsTerminalTaskStatus(task.Status) {
 		return protocol.TaskCancelAlreadyDone, nil
 	}
-	running := m.running[id]
-	if running == nil {
-		m.finish(id, protocol.TaskCancelled, "cancelled before execution")
-		return protocol.TaskCancelCancelled, nil
-	}
-	running.cancel()
-	m.mu.Unlock()
-	select {
-	case <-running.done:
-		m.mu.Lock()
-		return protocol.TaskCancelCancelled, nil
-	case <-time.After(1500 * time.Millisecond):
-		m.mu.Lock()
-		return protocol.TaskCancelFailed, fmt.Errorf("task did not stop before cancel timeout")
-	}
+	return protocol.TaskCancelFailed, fmt.Errorf("task cancellation remains unconfirmed (status %s)", task.Status)
 }
 
 // Close 取消并等待进程内任务落入终态，然后关闭数据库。
@@ -595,17 +677,23 @@ func (m *Manager) Close() error {
 	select {
 	case <-waitGroupDone(&m.wg):
 		<-m.cleanupDone
-		return m.db.Close()
+		return m.closeStorage()
 	case <-time.After(closeWait):
-		_, err := m.db.Exec(`UPDATE tasks SET status = ?, started_at = CASE WHEN started_at = 0 THEN created_at ELSE started_at END, finished_at = ?, error = ? WHERE status IN (?, ?)`,
-			protocol.TaskLost, time.Now().UnixMilli(), "Hand shutdown timed out waiting for tool", protocol.TaskPending, protocol.TaskRunning)
+		err := m.loseUnfinishedTasks("Hand shutdown timed out waiting for tool")
 		go func() {
 			m.wg.Wait()
 			<-m.cleanupDone
-			_ = m.db.Close()
+			if err := m.closeStorage(); err != nil {
+				m.cfg.Logger.Error("close task storage after shutdown timeout", "error", err)
+			}
 		}()
 		return err
 	}
+}
+
+func (m *Manager) closeStorage() error {
+	dbErr := m.db.Close()
+	return errors.Join(dbErr, releaseTaskDirectory(m.dirLock))
 }
 
 func waitGroupDone(wg *sync.WaitGroup) <-chan struct{} {

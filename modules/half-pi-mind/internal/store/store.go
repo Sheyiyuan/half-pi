@@ -8,12 +8,18 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/observer"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 // Store wraps an SQLite database connection.
 type Store struct {
-	db   *sql.DB
-	path string
+	db                *sql.DB
+	path              string
+	reportChanges     observer.Hub[reports.Report]
+	delegationChanges observer.Hub[delegation.Record]
 }
 
 // New opens the SQLite database at the given path and creates tables.
@@ -119,6 +125,9 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq)`,
+		toolOutputsSchema,
+		`CREATE INDEX IF NOT EXISTS idx_tool_outputs_retention ON tool_outputs(created_at, output_id) WHERE content IS NOT NULL`,
+		`CREATE INDEX IF NOT EXISTS idx_tool_outputs_expiry ON tool_outputs(expires_at) WHERE content IS NOT NULL`,
 		`CREATE TABLE IF NOT EXISTS context_summaries (
 			id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
@@ -241,6 +250,9 @@ func (s *Store) migrate() error {
 			log_bytes INTEGER NOT NULL DEFAULT 0,
 			truncated INTEGER NOT NULL DEFAULT 0,
 			stale INTEGER NOT NULL DEFAULT 1,
+			terminal_source TEXT NOT NULL DEFAULT '',
+			reconcile_at INTEGER NOT NULL DEFAULT 0,
+			reconcile_failures INTEGER NOT NULL DEFAULT 0,
 			error TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_remote_tasks_session ON remote_tasks(session_id, created_at)`,
@@ -273,6 +285,27 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_approval_audits_conversation ON approval_audits(conversation_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_approval_audits_status ON approval_audits(status, expires_at)`,
+		`CREATE TABLE IF NOT EXISTS conversation_reports (
+			sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+			report_id TEXT NOT NULL UNIQUE,
+			conversation_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			subject_kind TEXT NOT NULL,
+			subject_id TEXT NOT NULL,
+			report_kind TEXT NOT NULL,
+			outcome TEXT NOT NULL,
+			needs_action INTEGER NOT NULL,
+			evidence TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			finished_at INTEGER NOT NULL,
+			UNIQUE(subject_kind, subject_id, report_kind)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversation_reports_sequence ON conversation_reports(conversation_id, sequence)`,
+		`CREATE INDEX IF NOT EXISTS idx_rule_source_reports ON conversation_reports(conversation_id, sequence)
+			WHERE subject_kind = 'task' AND report_kind = 'task_terminal'`,
+		ruleConfigsSchema,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_rule_configs_enabled ON rule_configs(enabled) WHERE enabled = 1`,
+		ruleTriggersSchema,
+		`CREATE INDEX IF NOT EXISTS idx_rule_triggers_rule_sequence ON rule_triggers(rule_id, sequence)`,
 		`CREATE TABLE IF NOT EXISTS tool_display_projections (
 			conversation_id TEXT NOT NULL,
 			request_id TEXT NOT NULL,
@@ -298,6 +331,20 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (conversation_id) REFERENCES sessions(id) ON DELETE CASCADE
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tool_display_conversation ON tool_display_projections(conversation_id, created_at, ordinal)`,
+		`CREATE INDEX IF NOT EXISTS idx_tool_display_history ON tool_display_projections(conversation_id, created_at, ordinal, request_id)`,
+		`CREATE TABLE IF NOT EXISTS face_chat_receipts (
+				principal_id TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				conversation_id TEXT NOT NULL,
+				request_digest BLOB NOT NULL,
+				accepted_at INTEGER NOT NULL,
+				history_seq INTEGER NOT NULL DEFAULT 0,
+				result_status TEXT NOT NULL DEFAULT '',
+				result_code TEXT NOT NULL DEFAULT '',
+				result_error TEXT NOT NULL DEFAULT '',
+				completed_at INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY(principal_id, request_id)
+			)`,
 		`CREATE TABLE IF NOT EXISTS management_audits (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			request_id TEXT NOT NULL,
@@ -355,11 +402,21 @@ func (s *Store) migrate() error {
 			last_error TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_lifecycle_outbox_due ON lifecycle_outbox(delivered_at, dead_letter_at, available_at)`,
+		delegationsSchema,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migration failed: %w", err)
 		}
+	}
+	if err := s.migrateDelegationExecution(); err != nil {
+		return err
+	}
+	if err := s.migrateFaceDelegations(); err != nil {
+		return err
+	}
+	if err := s.migrateRuleAnalysis(); err != nil {
+		return err
 	}
 
 	if err := s.addColumnIfNotExists("sessions", "active_hand", "TEXT NOT NULL DEFAULT ''"); err != nil {
@@ -388,6 +445,18 @@ func (s *Store) migrate() error {
 	if _, err := s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_seq ON messages(session_id, seq)`); err != nil {
 		return fmt.Errorf("migrate message sequence uniqueness: %w", err)
 	}
+	if err := s.addColumnIfNotExists("face_chat_receipts", "chat_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate Face Chat correlation ID: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_face_chat_correlation ON face_chat_receipts(conversation_id, chat_id) WHERE chat_id <> ''`); err != nil {
+		return fmt.Errorf("index Face Chat correlation ID: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_legacy_face_chat_correlation ON face_chat_receipts(conversation_id, request_id) WHERE chat_id = ''`); err != nil {
+		return fmt.Errorf("index historical Face Chat receipts: %w", err)
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_messages_session_request ON messages(session_id, request_id)`); err != nil {
+		return fmt.Errorf("index historical Chat correlation ID: %w", err)
+	}
 	if _, err := s.db.Exec(`UPDATE sessions SET updated_at = created_at WHERE updated_at = ''`); err != nil {
 		return fmt.Errorf("backfill session updated_at: %w", err)
 	}
@@ -399,6 +468,23 @@ func (s *Store) migrate() error {
 	}
 	if err := s.addColumnIfNotExists("remote_tasks", "detail_mode", "TEXT NOT NULL DEFAULT 'summary'"); err != nil {
 		return fmt.Errorf("migrate remote task detail mode: %w", err)
+	}
+	if err := s.addColumnIfNotExists("remote_tasks", "terminal_source", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate remote task terminal source: %w", err)
+	}
+	for _, column := range []string{"workspace_digest", "contract_digest"} {
+		if err := s.addColumnIfNotExists("remote_tasks", column, "TEXT NOT NULL DEFAULT ''"); err != nil {
+			return fmt.Errorf("migrate remote task provenance %s: %w", column, err)
+		}
+	}
+	for _, column := range []string{"reconcile_at", "reconcile_failures"} {
+		if err := s.addColumnIfNotExists("remote_tasks", column, "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return fmt.Errorf("migrate remote task reconciliation %s: %w", column, err)
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_remote_tasks_reconcile ON remote_tasks(hand_id, reconcile_at, task_id)
+		WHERE terminal_source = '' AND finished_at = 0`); err != nil {
+		return fmt.Errorf("index remote tasks awaiting reconciliation: %w", err)
 	}
 	for _, column := range []string{"trace_id", "span_id", "parent_span_id", "group_id", "principal_id", "lifecycle_source", "node_id"} {
 		if err := s.addColumnIfNotExists("remote_runs", column, "TEXT NOT NULL DEFAULT ''"); err != nil {

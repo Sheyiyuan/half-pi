@@ -78,6 +78,16 @@ func writeDefaultConfig(path string) error {
 enabled = true
 host = "127.0.0.1"
 port = 15707
+reconcile_tasks = true
+disable_tool_output_capture = false
+disable_report_context = false
+
+[delegation]
+enabled = false
+approve_details = false
+model = ""
+conversation_ids = []
+principal_ids = []
 
 [storage]
 data_dir = ""
@@ -121,8 +131,8 @@ profile = "default"
   # api_key 密钥，可用环境变量 LLM_{NAME}_API_KEY 覆盖（如 LLM_DEEPSEEK_API_KEY）
 [[llm.providers]]
 name = "deepseek"
-adapter = "openai"
-base_url = "https://api.deepseek.com/v1"
+adapter = "deepseek"
+base_url = "https://api.deepseek.com"
 api_key = ""
 
 # Gemini adapter 示例：base_url 为 Gemini API 基础地址
@@ -151,7 +161,7 @@ api_key = ""
   # provider 使用的 Provider name
 [[llm.models]]
 id = "ds-v4-flash"
-name = "deepseek-v4-flash"
+name = "deepseek-flash"
 provider = "deepseek"
 capabilities = []
 context_window = 384000

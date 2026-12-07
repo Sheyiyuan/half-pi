@@ -82,6 +82,37 @@ func TestAuthorityFailClosesTerminalAuditFailure(t *testing.T) {
 	if run.Status != protocol.RunRejected {
 		t.Fatalf("status = %s, want rejected", run.Status)
 	}
+	if run.RejectedByHand() || run.HandRejectedBeforeAdmission() {
+		t.Fatal("local audit failure was classified as a Hand rejection")
+	}
+}
+
+func TestAuthorityRecordsHandRejectionSource(t *testing.T) {
+	for _, tc := range []struct {
+		code        protocol.RejectCode
+		notAdmitted bool
+	}{
+		{code: protocol.RejectCheckFailed, notAdmitted: true},
+		{code: protocol.RejectDuplicateRun},
+		{code: protocol.RejectInternalError},
+	} {
+		t.Run(string(tc.code), func(t *testing.T) {
+			registry := NewRegistry()
+			authority := NewAuthority(hub.New(), registry, nil)
+			createSentRun(t, registry, "run-rejected", "hand-1")
+			rejection, err := protocol.NewEnvelope("", protocol.TypeRPCRejected, protocol.RPCRejected{
+				RunID: "run-rejected", Code: tc.code, Reason: "Hand returned an error",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			authority.HandleHandMessage(&hub.Peer{ID: "hand-1", Type: hub.PeerHand}, *rejection)
+			run, _ := registry.Snapshot("run-rejected")
+			if run.Status != protocol.RunRejected || !run.RejectedByHand() || run.HandRejectedBeforeAdmission() != tc.notAdmitted {
+				t.Fatalf("run = %+v, want Hand rejection with notAdmitted = %t", run, tc.notAdmitted)
+			}
+		})
+	}
 }
 
 func TestAuthorityDisconnectMarksRunsLost(t *testing.T) {

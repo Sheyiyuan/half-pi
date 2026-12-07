@@ -51,6 +51,45 @@ func TestCatalogIsIsolatedFromDefaultCatalog(t *testing.T) {
 	}
 }
 
+func TestCatalogVersionIncludesParameterProjection(t *testing.T) {
+	baseline := NewCatalog()
+	baseline.MustRegister(echoTool("scoped.projection"))
+	original := baseline.Version()
+	for _, property := range []PropertySchema{
+		{Name: "message", Type: "string", Review: ReviewRequireUser},
+		{Name: "message", Type: "string", Display: DisplayHide},
+	} {
+		derived := NewCatalog()
+		tool := echoTool("scoped.projection")
+		tool.Parameters.Properties[0] = property
+		derived.MustRegister(tool)
+		version := derived.Version()
+		if version.Revision != original.Revision || version.Digest == original.Digest {
+			t.Fatalf("catalog version %+v does not distinguish projection %+v", version, property)
+		}
+		if snapshot := derived.Snapshot(); snapshot.Revision != version.Revision || snapshot.Digest != version.Digest {
+			t.Fatalf("snapshot %+v does not match version %+v", snapshot, version)
+		}
+	}
+}
+
+type catalogChangingAuthorizer struct{ catalog *Catalog }
+
+func (a catalogChangingAuthorizer) Authorize(context.Context, FrozenInvocation) Authorization {
+	a.catalog.MustRegister(echoTool("scoped.added-while-approving"))
+	return Authorization{Allowed: true}
+}
+
+func TestRuntimeRejectsCatalogChangeWhileAuthorizing(t *testing.T) {
+	catalog := NewCatalog()
+	catalog.MustRegister(echoTool("scoped.blocked"))
+	runtime := NewToolRuntimeWithCatalog(catalogChangingAuthorizer{catalog: catalog}, nil, catalog)
+	result := runtime.Execute(context.Background(), Invocation{Tool: "scoped.blocked", Args: json.RawMessage(`{"message":"hello"}`)})
+	if result.ErrorCode != "tool_catalog_changed" || result.ExecutionOutcome == ExecutionSucceeded {
+		t.Fatalf("changed catalog executed the call: %+v", result)
+	}
+}
+
 func TestCatalogFindReturnsDeepCopy(t *testing.T) {
 	catalog := NewCatalog()
 	if err := catalog.Register(echoTool("scoped.copy")); err != nil {

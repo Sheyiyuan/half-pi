@@ -2,6 +2,8 @@
 
 > 状态：评估稿（2026-11-08）。本文只做取舍分析，不代表已立项或已排期。
 >
+> 分阶段实施、依赖和验收见 [Super-agent 演化路线图](super-agent-roadmap.md)。
+>
 > 参照物：[官方原型](https://github.com/Tianyi0505/dsh-superagent-prototype)（Source/Trigger/Ticket 领域模型）与 [Router/Worker 控制面插件](https://github.com/TianzeLuo/dsh-super-agent)（DSH 宿主上的可运行实现）。两者共享同一套"主动式 agent"理念，但部署形态不同。
 
 ## 1. 结论

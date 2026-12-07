@@ -9,6 +9,19 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
+func approvalDecisions(request protocol.ApprovalRequest) []protocol.FaceApprovalDecision {
+	decisions := []protocol.FaceApprovalDecision{protocol.FaceApprovalDenyOnce, protocol.FaceApprovalAllowOnce}
+	if request.Delegation == nil {
+		decisions = append(decisions, protocol.FaceApprovalDenySession, protocol.FaceApprovalAllowSession)
+	}
+	return decisions
+}
+
+func (m *Model) canReadApproval(request protocol.ApprovalRequest) bool {
+	return m.hasScope(protocol.FaceScopeApprove) && (request.Delegation == nil ||
+		m.delegationsAvailable() && m.hasFeature(protocol.FaceFeatureDelegationApprovals))
+}
+
 func (m *Model) availableActivityTabs() []activityTab {
 	var result []activityTab
 	if m.hasScope(protocol.FaceScopeApprove) {
@@ -19,6 +32,12 @@ func (m *Model) availableActivityTabs() []activityTab {
 	}
 	if m.hasScope(protocol.FaceScopeTasksRead) {
 		result = append(result, tabTasks)
+	}
+	if m.activeID != "" && m.reportsAvailable() {
+		result = append(result, tabReports)
+	}
+	if m.activeID != "" && m.delegationsAvailable() {
+		result = append(result, tabDelegations)
 	}
 	return result
 }
@@ -98,6 +117,12 @@ func (m *Model) activityIDs() []string {
 				result = append(result, id)
 			}
 		}
+	case tabReports:
+		return m.reportIDs(conversation)
+	case tabDelegations:
+		if conversation != nil {
+			return conversation.Delegations.order
+		}
 	}
 	sort.Strings(result)
 	return result
@@ -123,6 +148,10 @@ func (m *Model) activateActivitySelection() (tea.Cmd, error) {
 		return nil, nil
 	case tabRuns:
 		return m.requestRun(id)
+	case tabReports:
+		return m.activateReport(conversation, conversation.Reports.byID[id])
+	case tabDelegations:
+		return m.requestDelegation(id, false)
 	case tabTasks:
 		log := conversation.TaskLogs[id]
 		var commands []tea.Cmd
@@ -161,6 +190,8 @@ func (m *Model) cancelActivitySelection() (tea.Cmd, error) {
 		return m.cancelRun(ids[m.selectedActivity])
 	case tabTasks:
 		return m.cancelTask(ids[m.selectedActivity])
+	case tabDelegations:
+		return m.requestDelegation(ids[m.selectedActivity], true)
 	default:
 		return nil, fmt.Errorf("selected activity cannot be cancelled")
 	}
@@ -174,7 +205,19 @@ func activityTabName(tab activityTab) string {
 		return "Runs"
 	case tabTasks:
 		return "Tasks"
+	case tabReports:
+		return "Reports"
+	case tabDelegations:
+		return "Delegations"
 	default:
 		return "Activity"
 	}
+}
+
+func (m *Model) activityListWindow(total int) (int, int) {
+	if (m.activityTab != tabReports && m.activityTab != tabDelegations) || total <= 4 {
+		return 0, total
+	}
+	start := min(max(0, m.selectedActivity-2), total-4)
+	return start, start + 4
 }

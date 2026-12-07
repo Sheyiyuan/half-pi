@@ -1,0 +1,489 @@
+package local
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
+)
+
+func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCallOptions) (toolResult *executor.ToolResult) {
+	if bridge == nil || bridge.Authority == nil || bridge.Runs == nil || bridge.Hub == nil || bridge.ActiveHand == nil || bridge.PrepareRemote == nil {
+		return &executor.ToolResult{Error: "远程执行系统未初始化"}
+	}
+	sessionID := ""
+	// 辅助执行（如路径补全）不归属任何 conversation，避免投影成用户可见 run。
+	if bridge.SessionID != nil && !requestctx.Auxiliary(ctx) {
+		sessionID = bridge.SessionID()
+	}
+	step, err := delegation.DispatchStep(ctx, sessionID, params.HandID)
+	if err != nil {
+		return &executor.ToolResult{Error: "委派调用超出已绑定的会话、设备或步骤"}
+	}
+	if step.DelegationID != "" && (params.Tool != "list_files" || params.Background) {
+		return &executor.ToolResult{Error: "委派调用仅支持已绑定工作区的只读文件列表"}
+	}
+	// 1. 确定目标 Hand
+	handID := params.HandID
+	if handID == "" {
+		handID = bridge.ActiveHand()
+	}
+	if handID == "" {
+		return &executor.ToolResult{Error: "未指定 Hand 且没有默认 Hand。请先用 select_hand 设置，或用 list_hands 查看可用设备。"}
+	}
+
+	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
+	if peer == nil || peer.Type != hub.PeerHand {
+		return deviceCallFailure(remoteexec.ErrHandOffline)
+	}
+	if step.DelegationID != "" && (peer.Info == nil || corelifecycle.HashString(peer.Info.WorkDir) != step.WorkspaceDigest) {
+		return deviceCallFailure(remoteexec.ErrDeviceWorkspaceChanged)
+	}
+
+	// 2. 生成完整执行摘要，再进入 conversation 级审批。
+	runID := protocol.MustNewMsgID()
+	defer func() {
+		if toolResult == nil {
+			return
+		}
+		fact := executor.CompactFact{Kind: "remote", HandID: handID, RunID: runID, Tool: params.Tool}
+		if params.Background {
+			fact.TaskID = runID
+		}
+		if run, ok := bridge.Runs.Snapshot(runID); ok {
+			fact.Status = string(run.Status)
+		}
+		toolResult.CompactFacts = append(toolResult.CompactFacts, fact)
+	}()
+	cleanArgs, _ := json.Marshal(params.Args)
+	timeoutMs := params.TimeoutMs
+	if timeoutMs <= 0 {
+		timeoutMs = 30000
+	}
+	timeout := time.Duration(timeoutMs) * time.Millisecond
+	rpc := protocol.RPC{RunID: runID, Tool: params.Tool, Args: params.Args}
+	if params.Background {
+		if bridge.Tasks == nil {
+			return &executor.ToolResult{Error: "后台任务系统未初始化"}
+		}
+		if params.TaskTimeoutMs <= 0 || params.TaskTimeoutMs > protocol.MaxTaskRuntimeMS {
+			return &executor.ToolResult{Error: fmt.Sprintf("task_timeout_ms 必须在 1 到 %d 之间", protocol.MaxTaskRuntimeMS)}
+		}
+		if sessionID == "" {
+			return &executor.ToolResult{Error: "后台任务需要有效会话"}
+		}
+		rpc.Background = &protocol.RPCBackgroundOptions{TaskID: runID, MaxRuntimeMS: params.TaskTimeoutMs}
+	}
+	binding, advertised, err := bridge.Authority.BindDeviceTool(ctx, peer, params.Tool)
+	if err != nil {
+		return deviceCallFailure(err)
+	}
+	if advertised == nil && (requestctx.Auxiliary(ctx) || step.DelegationID != "") {
+		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
+	}
+	definition, knownContract, err := remoteToolDefinition(bridge, params.Tool, advertised)
+	if err != nil {
+		return deviceCallFailure(err)
+	}
+	forceApproval := remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	var digest string
+	var confirmation approval.CheckResult
+	meta, ok := executor.LifecycleMetaFromContext(ctx)
+	if ok {
+		meta = meta.ChildMeta(corelifecycle.SourceMind).WithNode("mind")
+	} else {
+		meta = corelifecycle.NewMeta(corelifecycle.SourceMind).WithNode("mind")
+	}
+	var background *executor.BackgroundContract
+	if params.Background {
+		background = &executor.BackgroundContract{TaskTimeout: time.Duration(params.TaskTimeoutMs) * time.Millisecond}
+	}
+	remotePrepared, terminal := bridge.PrepareRemote(ctx, executor.Invocation{
+		Meta: meta, Tool: params.Tool, Args: cleanArgs, TargetNode: handID, RunID: runID,
+		Timeout: timeout, Background: background, ForceUserApproval: forceApproval,
+		Purpose: "remote execution via Hand",
+	}, definition, func(frozen executor.FrozenInvocation) (string, error) {
+		var frozenArgs map[string]any
+		decoder := json.NewDecoder(bytes.NewReader(frozen.Args))
+		decoder.UseNumber()
+		if err := decoder.Decode(&frozenArgs); err != nil {
+			return "", err
+		}
+		if step.DelegationID != "" && frozenArgs["workspace_only"] != true {
+			return "", delegation.ErrForbidden
+		}
+		rpc.Args = frozenArgs
+		return protocol.RPCApprovalDigest(rpc, handID)
+	})
+	if remotePrepared == nil {
+		confirmation.Blocked, confirmation.Reason = true, terminal.Output
+	} else {
+		authorization := remotePrepared.Authorization()
+		confirmation.Blocked, confirmation.Reason = !authorization.Allowed, authorization.Reason
+		confirmation.Resolution = approval.Resolution{
+			ApprovalID: authorization.ApprovalID,
+			Decision:   protocol.FaceApprovalDecision(authorization.ApprovalDecision),
+			Actor:      approval.Actor{ID: authorization.ApprovalActorID, Source: authorization.ApprovalActorSource},
+		}
+		digest = remotePrepared.Frozen().ApprovalDigest
+		unbindProgress := bridge.Authority.BindProgressPolicy(runID, func(observation remoteexec.ProgressObservation) bool {
+			progress := executor.Progress{
+				Kind: string(observation.Progress.Kind), Data: observation.Progress.Data,
+			}
+			if !remotePrepared.ObserveProgress(context.Background(), progress) {
+				return false
+			}
+			executor.ReportProgress(ctx, progress)
+			return true
+		})
+		defer unbindProgress()
+		defer func() { toolResult = completeRemoteLifecycle(remotePrepared, toolResult) }()
+	}
+	blocked, reason := confirmation.Blocked, confirmation.Reason
+	if digest == "" {
+		digest, _ = protocol.RPCApprovalDigest(rpc, handID)
+	}
+	if !blocked {
+		if err := bridge.Authority.RevalidateDeviceTool(ctx, binding); err != nil {
+			return deviceCallFailure(err)
+		}
+		if !remotePrepared.CatalogCurrent() {
+			return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
+		}
+	} else if bridge.Hub.PeerByType(hub.PeerHand, handID) != peer {
+		return deviceCallFailure(remoteexec.ErrDeviceConnectionChanged)
+	}
+	now := time.Now()
+	deadline := now.Add(timeout + cancelAckTimeout)
+	rpc.DeadlineAt = deadline.UnixMilli()
+
+	// 3. 创建 run 并发送 RPC
+	mode := ""
+	if bridge.Mode != nil {
+		mode = bridge.Mode()
+	}
+	approvalSource := "mind"
+	approvalActor := ""
+	if confirmation.Resolution.Decision != "" {
+		approvalSource = confirmation.Resolution.Actor.Source
+		approvalActor = confirmation.Resolution.Actor.ID
+	}
+	detailMode := protocol.FaceDetailMode(requestctx.ToolDetailMode(ctx))
+	if detailMode != protocol.FaceDetailModeTransparent && detailMode != protocol.FaceDetailModeSummary {
+		detailMode = protocol.FaceDetailModeSummary
+	}
+	metadata := remoteexec.AuditMetadata{
+		RequestID: requestctx.RequestID(ctx), ArgsDigest: digest,
+		ApprovalSource: approvalSource, ApprovalMode: mode, ApprovalReason: reason,
+		DetailMode: detailMode, DelegationStep: step,
+	}
+	if remotePrepared != nil {
+		frozen := remotePrepared.Frozen()
+		metadata.TraceID, metadata.SpanID, metadata.ParentSpanID = frozen.Meta.TraceID, frozen.Meta.SpanID, frozen.Meta.ParentSpanID
+		metadata.GroupID, metadata.PrincipalID = frozen.Meta.GroupID, frozen.Meta.PrincipalID
+		metadata.Source, metadata.NodeID = frozen.Meta.Source, frozen.Meta.NodeID
+	}
+	var createErr error
+	if params.Background && !blocked {
+		task := remoteexec.Task{DetailMode: detailMode}
+		if advertised != nil && knownContract {
+			task.WorkspaceDigest, task.ContractDigest = binding.Digests()
+		}
+		createErr = bridge.Runs.CreateTaskForPeer(runID, sessionID, handID, peer.SessionID(), params.Tool, metadata, task)
+	} else {
+		createErr = bridge.Runs.CreateForPeer(runID, sessionID, handID, peer.SessionID(), params.Tool, metadata)
+	}
+	if createErr != nil {
+		return &executor.ToolResult{Error: fmt.Sprintf("创建远程执行记录失败: %v", createErr)}
+	}
+	if blocked {
+		if err := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, reason); err != nil {
+			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录本地拒绝失败: %v", err))
+		}
+		view, _ := RemoteRunSnapshot(bridge, runID)
+		return &executor.ToolResult{
+			Success: true,
+			Output:  fmt.Sprintf("[run=%s hand=%s status=%s] 操作被拒绝: %s", runID, handID, view.Status, reason),
+			Data:    view,
+		}
+	}
+	approval := &protocol.Approval{
+		Approved: true, Source: approvalSource, Mode: mode, Approver: approvalActor,
+		Reason: reason, OneShot: true,
+		ArgsDigest: digest, ApprovedAt: now.UnixMilli(), ExpiresAt: deadline.UnixMilli(),
+	}
+	rpc.Approval = approval
+	if err := bridge.Runs.Transition(runID, protocol.RunApproved); err != nil {
+		if params.Background {
+			return failBackgroundStart(bridge, runID, sessionID, "审批状态更新失败: "+err.Error())
+		}
+		return remoteRunFailure(bridge, runID, fmt.Sprintf("审批状态更新失败: %v", err))
+	}
+	done, release, _ := bridge.Runs.Wait(runID)
+	defer release()
+
+	rpcEnv, err := protocol.NewEnvelope("", protocol.TypeRPC, rpc)
+	if err != nil {
+		if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectInvalidRequest, err.Error()); rejectErr != nil {
+			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录无效 RPC 失败: %v", rejectErr))
+		}
+		if params.Background {
+			return failBackgroundStart(bridge, runID, sessionID, "创建后台 RPC 失败: "+err.Error())
+		}
+		return remoteRunResult(bridge, runID, handID, timeout)
+	}
+
+	if err := bridge.Runs.Transition(runID, protocol.RunSent); err != nil {
+		if errors.Is(err, delegation.ErrStateChanged) || errors.Is(err, delegation.ErrForbidden) {
+			err = errors.Join(err, bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, "委派已停止派发"))
+		}
+		if params.Background {
+			return failBackgroundStart(bridge, runID, sessionID, "发送状态更新失败: "+err.Error())
+		}
+		return remoteRunFailure(bridge, runID, fmt.Sprintf("发送状态更新失败: %v", err))
+	}
+	operationCtx, stopOperation := context.WithTimeout(ctx, timeout)
+	defer stopOperation()
+	if err := bridge.Hub.SendPeerContext(operationCtx, peer, *rpcEnv); err != nil {
+		if transitionErr := bridge.Runs.Transition(runID, protocol.RunLost); transitionErr != nil {
+			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录 RPC 发送失败: %v", transitionErr))
+		}
+		if params.Background {
+			if ctx.Err() != nil {
+				return cancelBackgroundStart(bridge, runID, sessionID)
+			}
+			return backgroundStartFailure(bridge, runID, sessionID, "后台任务发送状态未知: "+err.Error())
+		}
+		return remoteRunResult(bridge, runID, handID, timeout)
+	}
+	notifyRunStarted(ctx, runID)
+
+	// 5. 等待终态；后台启动通过 task 协议对账，不使用前台 rpc_cancel。
+	select {
+	case <-done:
+	case <-operationCtx.Done():
+		if params.Background {
+			if ctx.Err() != nil {
+				return cancelBackgroundStart(bridge, runID, sessionID)
+			}
+			_ = bridge.Runs.MarkTimedOut(runID)
+			return reconcileBackgroundStart(bridge, runID, sessionID, "后台任务启动确认超时")
+		}
+		reason := "timeout"
+		if ctx.Err() != nil {
+			reason = "user"
+		}
+		requestRemoteCancel(bridge, runID, reason)
+	}
+	result := remoteRunResult(bridge, runID, handID, timeout)
+	if params.Background {
+		run, ok := bridge.Runs.Snapshot(runID)
+		if !ok || run.Result == nil || !result.Success {
+			if ok && run.HandRejectedBeforeAdmission() {
+				return failBackgroundStart(bridge, runID, sessionID, result.Error)
+			}
+			return backgroundStartFailure(bridge, runID, sessionID, result.Error)
+		}
+		task, err := bridge.Tasks.ApplyStartResult(runID, sessionID, *run.Result)
+		if err != nil {
+			return &executor.ToolResult{Error: fmt.Sprintf("保存后台任务快照失败: %v", err)}
+		}
+		if task.Stale {
+			return reconcileBackgroundStart(bridge, runID, sessionID, "后台任务已进入终态，正在补全快照")
+		}
+		return taskToolResult(task)
+	}
+	return result
+}
+
+// DeviceCallFailure 是未派发设备调用的稳定结果，可供辅助入口映射错误。
+type DeviceCallFailure struct {
+	Code string
+}
+
+func deviceCallFailure(err error) *executor.ToolResult {
+	code := "device_info_unavailable"
+	switch {
+	case errors.Is(err, remoteexec.ErrHandOffline):
+		code = "device_offline"
+	case errors.Is(err, remoteexec.ErrDeviceConnectionChanged):
+		code = remoteexec.ErrDeviceConnectionChanged.Error()
+	case errors.Is(err, remoteexec.ErrDeviceWorkspaceChanged):
+		code = remoteexec.ErrDeviceWorkspaceChanged.Error()
+	case errors.Is(err, remoteexec.ErrDeviceContractChanged):
+		code = remoteexec.ErrDeviceContractChanged.Error()
+	}
+	return &executor.ToolResult{Error: code, Data: DeviceCallFailure{Code: code}}
+}
+
+func backgroundStartFailure(bridge *RemoteBridge, taskID, sessionID, message string) *executor.ToolResult {
+	message = "后台任务状态待对账: " + message
+	task, err := bridge.Tasks.MarkStartStale(taskID, sessionID, message)
+	if err != nil {
+		return &executor.ToolResult{Error: fmt.Sprintf("%s; 保存 stale 任务快照失败: %v", message, err)}
+	}
+	result := taskToolResult(task)
+	result.Success = false
+	result.Error = message
+	return result
+}
+
+func failBackgroundStart(bridge *RemoteBridge, taskID, sessionID, message string) *executor.ToolResult {
+	task, err := bridge.Tasks.FailStart(taskID, sessionID, message)
+	if err != nil {
+		return &executor.ToolResult{Error: fmt.Sprintf("%s; 保存后台任务终态失败: %v", message, err)}
+	}
+	result := taskToolResult(task)
+	result.Success = false
+	result.Error = message
+	return result
+}
+
+func reconcileBackgroundStart(bridge *RemoteBridge, taskID, sessionID, message string) *executor.ToolResult {
+	queryCtx, cancel := context.WithTimeout(context.Background(), taskQueryTimeout)
+	defer cancel()
+	task, err := bridge.Tasks.Get(queryCtx, sessionID, taskID)
+	if err == nil {
+		return taskToolResult(task)
+	}
+	return backgroundStartFailure(bridge, taskID, sessionID, fmt.Sprintf("%s: %v", message, err))
+}
+
+func cancelBackgroundStart(bridge *RemoteBridge, taskID, sessionID string) *executor.ToolResult {
+	cancelCtx, cancel := context.WithTimeout(context.Background(), taskQueryTimeout)
+	result, cancelErr := bridge.Tasks.Cancel(cancelCtx, sessionID, taskID, "user")
+	cancel()
+	_ = bridge.Runs.MarkLost(taskID, "background start cancelled by caller")
+	if cancelErr != nil {
+		return &executor.ToolResult{Error: fmt.Sprintf("后台任务启动已取消，但无法确认任务已停止: %v", cancelErr)}
+	}
+	if result.Status != protocol.TaskCancelCancelled {
+		return &executor.ToolResult{Error: fmt.Sprintf("后台任务启动等待已取消，但任务未被取消: %s", result.Status), Data: result}
+	}
+	return &executor.ToolResult{Error: "后台任务启动已取消，Hand 已确认取消"}
+}
+
+func remoteNeedsConfirmation(requested, background, knownLocally bool) bool {
+	return requested || background || !knownLocally
+}
+
+func completeRemoteLifecycle(prepared *executor.PreparedExternal, toolResult *executor.ToolResult) *executor.ToolResult {
+	if prepared == nil {
+		return toolResult
+	}
+	if toolResult == nil {
+		toolResult = &executor.ToolResult{Error: "remote execution returned no result"}
+	}
+	output := toolResult.Output
+	outcome := executor.ExecutionSucceeded
+	errorCode := ""
+	if !toolResult.Success {
+		outcome = executor.ExecutionFailed
+		errorCode = "remote_failed"
+		if toolResult.Error != "" {
+			output = toolResult.Error
+		}
+	}
+	completed := prepared.Complete(context.Background(), executor.Result{
+		ExecutionOutcome: outcome, DeliveryOutcome: corelifecycle.OutcomeSucceeded,
+		Output: output, Data: toolResult.Data, Blocks: append([]executor.ResultBlock(nil), toolResult.Blocks...), ErrorCode: errorCode,
+	})
+	result := &executor.ToolResult{Data: completed.Data, Blocks: append([]executor.ResultBlock(nil), completed.Blocks...)}
+	if completed.ExecutionOutcome == executor.ExecutionSucceeded && completed.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
+		result.Success, result.Output = true, completed.Output
+		return result
+	}
+	result.Error = completed.Output
+	if result.Error == "" {
+		result.Error = completed.ErrorCode
+	}
+	return result
+}
+
+func remoteRunFailure(bridge *RemoteBridge, runID, message string) *executor.ToolResult {
+	bridge.Runs.FailClosed(runID, message)
+	view, err := RemoteRunSnapshot(bridge, runID)
+	if err != nil {
+		return &executor.ToolResult{Error: message}
+	}
+	return &executor.ToolResult{Error: fmt.Sprintf("[run=%s status=%s] %s", runID, view.Status, message), Data: view}
+}
+
+const cancelAckTimeout = 3 * time.Second
+
+func requestRemoteCancel(bridge *RemoteBridge, runID, reason string) {
+	if bridge == nil || bridge.Authority == nil || bridge.SessionID == nil {
+		return
+	}
+	_, _ = bridge.Authority.CancelRun(context.Background(), bridge.SessionID(), runID, reason)
+}
+
+func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Duration) *executor.ToolResult {
+	run, ok := bridge.Runs.Snapshot(runID)
+	if !ok {
+		return &executor.ToolResult{Error: fmt.Sprintf("远程执行记录 %q 不存在", runID)}
+	}
+	view := remoteRunView(run)
+	switch run.Status {
+	case protocol.RunSucceeded, protocol.RunFailed:
+		if run.Result == nil {
+			return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 远程执行缺少最终结果", runID, handID, run.Status), Data: view}
+		}
+		result := run.Result
+		toolResult := &executor.ToolResult{
+			Success: result.Success,
+			Output: fmt.Sprintf("[run=%s hand=%s status=%s duration_ms=%d truncated=%t]\n%s",
+				runID, handID, run.Status, view.DurationMs, view.Truncated, result.Output),
+			Error:  result.Error,
+			Data:   view,
+			Blocks: executorResultBlocks(result.Blocks),
+		}
+		if toolResult.Error != "" {
+			toolResult.Error = fmt.Sprintf("[run=%s hand=%s status=%s] %s", runID, handID, run.Status, toolResult.Error)
+		}
+		return toolResult
+	case protocol.RunRejected:
+		if run.RejectedByHand() {
+			message := "Hand 返回错误"
+			if run.HandRejectedBeforeAdmission() {
+				message = "Hand 拒绝执行"
+			}
+			return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] %s (%s): %s", runID, handID, run.Status, message, run.Rejection.Code, run.Rejection.Reason), Data: view}
+		}
+		if run.Error != "" {
+			return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] %s", runID, handID, run.Status, run.Error), Data: view}
+		}
+	case protocol.RunCancelled:
+		return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 操作已取消", runID, handID, run.Status), Data: view}
+	case protocol.RunTimedOut:
+		return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 执行超时 (%v)", runID, handID, run.Status, timeout), Data: view}
+	case protocol.RunLost:
+		return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 连接中断，执行状态未知", runID, handID, run.Status), Data: view}
+	}
+	return &executor.ToolResult{Error: fmt.Sprintf("[%s] 远程执行未进入终态: %s", handID, run.Status), Data: view}
+}
+
+func executorResultBlocks(blocks []protocol.ToolResultBlock) []executor.ResultBlock {
+	if blocks == nil {
+		return nil
+	}
+	result := make([]executor.ResultBlock, 0, len(blocks))
+	for _, block := range blocks {
+		result = append(result, executor.ResultBlock{
+			Kind: executor.ResultBlockKind(block.Kind), Title: block.Title, Content: block.Content,
+			Truncated: block.Truncated, Warnings: append([]string(nil), block.Warnings...),
+		})
+	}
+	return result
+}

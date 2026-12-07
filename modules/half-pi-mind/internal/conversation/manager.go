@@ -35,17 +35,19 @@ var ErrBusy = errors.New("conversation busy")
 
 // Config 是 Conversation Manager 的进程级依赖。
 type Config struct {
-	GroupID    string
-	Provider   llm.Provider
-	ProviderID string
-	ModelID    string
-	Reviewer   mindlifecycle.Reviewer
-	Store      *store.Store
-	Bus        *events.EventBus
-	Skills     *skill.Store
-	Approvals  *approval.Broker
-	Authority  *remoteexec.Authority
-	Tasks      *remoteexec.TaskService
+	GroupID                  string
+	Provider                 llm.Provider
+	ProviderID               string
+	ModelID                  string
+	Reviewer                 mindlifecycle.Reviewer
+	Store                    *store.Store
+	Bus                      *events.EventBus
+	Skills                   *skill.Store
+	Approvals                *approval.Broker
+	Authority                *remoteexec.Authority
+	Tasks                    *remoteexec.TaskService
+	DisableToolOutputCapture bool
+	DisableReportContext     bool
 }
 
 // Actor 持有一个 conversation 独占的可变运行时状态。
@@ -218,7 +220,7 @@ func (m *Manager) ExecuteDraftAuxiliary(ctx context.Context, name string, args j
 	ctx = requestctx.WithAuxiliary(ctx)
 	bridge := &local.RemoteBridge{
 		Hub: m.config.Authority.Hub, Authority: m.config.Authority, Runs: m.config.Authority.Registry,
-		Tasks: m.config.Tasks, PendingCall: m.config.Authority.PendingCall,
+		Tasks: m.config.Tasks,
 	}
 	exec := local.New(bridge)
 	exec.SetSkills(m.config.Skills)
@@ -244,6 +246,7 @@ func (m *Manager) ExecuteDraftAuxiliary(ctx context.Context, name string, args j
 	bridge.Mode = core.SecurityMode
 	bridge.SetActiveHand = core.SetActiveHand
 	bridge.PrepareRemote = core.PrepareRemoteTool
+	bridge.FindLocalTool = func(name string) (coreexec.Tool, bool) { return core.Catalog().Find(name) }
 	result := core.ExecuteAuxiliaryTool(ctx, name, args, purpose)
 	if closeErr := core.CloseLifecycle(context.Background()); closeErr != nil {
 		return nil, fmt.Errorf("close draft auxiliary lifecycle: %w", closeErr)
@@ -346,11 +349,10 @@ func (m *Manager) Get(id string) (*Actor, error) {
 
 func (m *Manager) newActor(id string) (*Actor, error) {
 	bridge := &local.RemoteBridge{
-		Hub:         m.config.Authority.Hub,
-		Authority:   m.config.Authority,
-		Runs:        m.config.Authority.Registry,
-		Tasks:       m.config.Tasks,
-		PendingCall: m.config.Authority.PendingCall,
+		Hub:       m.config.Authority.Hub,
+		Authority: m.config.Authority,
+		Runs:      m.config.Authority.Registry,
+		Tasks:     m.config.Tasks,
 	}
 	exec := local.New(bridge)
 	exec.SetSkills(m.config.Skills)
@@ -360,6 +362,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	}
 	core.Bus = m.config.Bus
 	core.SetModelIdentity(m.config.ProviderID, m.config.ModelID)
+	core.SetContextEvidenceControls(m.config.DisableToolOutputCapture, m.config.DisableReportContext)
 	coordinator, err := mindlifecycle.NewCoordinator(mindlifecycle.Config{
 		Bus: m.config.Bus, Auditor: mindlifecycle.NewStoreAuditor(m.config.Store),
 	})
@@ -381,6 +384,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	bridge.Mode = core.SecurityMode
 	bridge.SetActiveHand = core.SetActiveHand
 	bridge.PrepareRemote = core.PrepareRemoteTool
+	bridge.FindLocalTool = func(name string) (coreexec.Tool, bool) { return core.Catalog().Find(name) }
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	actor := &Actor{
 		core: core, bridge: bridge, compactor: m.compactor, runtime: m.runtime,

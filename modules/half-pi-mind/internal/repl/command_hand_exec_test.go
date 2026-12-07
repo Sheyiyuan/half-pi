@@ -23,6 +23,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/testhand"
 )
 
 type captureWriter struct {
@@ -185,7 +186,7 @@ func TestHandExecUsesSharedAuthorityAndEmitsResultForOriginalSession(t *testing.
 	client, err := wss.NewClient("ws" + strings.TrimPrefix(srv.URL, "http")).ConnectAndRegister(wss.Credentials{
 		Label: handID, Type: hub.PeerHand,
 		Token: "11111111111111111111111111111111", ApplicationKey: applicationKey,
-		Info: &protocol.HandInfo{OS: "linux", Arch: "amd64", Hostname: "test"},
+		Info: &protocol.HandInfo{OS: "linux", Arch: "amd64", Hostname: "test", WorkDir: testhand.Workspace},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +198,7 @@ func TestHandExecUsesSharedAuthorityAndEmitsResultForOriginalSession(t *testing.
 	})
 	handDone := make(chan error, 1)
 	go func() {
-		env, readErr := client.Read()
+		env, readErr := testhand.ReadOperation(client)
 		if readErr != nil {
 			handDone <- readErr
 			return
@@ -228,7 +229,6 @@ func TestHandExecUsesSharedAuthorityAndEmitsResultForOriginalSession(t *testing.
 	t.Cleanup(func() { _ = broker.Close() })
 	bridge := &local.RemoteBridge{
 		Hub: authority.Hub, Authority: authority, Runs: authority.Registry,
-		PendingCall: authority.PendingCall,
 	}
 	core, err := agentcore.New(nil, local.New(bridge))
 	if err != nil {

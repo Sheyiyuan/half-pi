@@ -13,6 +13,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/dispatcher"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/testhand"
 )
 
 func TestEncryptedFaceChatCancelPropagatesToRemoteRun(t *testing.T) {
@@ -45,7 +46,7 @@ func TestEncryptedFaceChatCancelPropagatesToRemoteRun(t *testing.T) {
 	hand, err := wss.NewClient(serverURL).ConnectAndRegister(wss.Credentials{
 		Label: handCredential.Label, Type: protocol.PeerHand,
 		Token: handCredential.Token, ApplicationKey: handCredential.ApplicationKey,
-		Info: &protocol.HandInfo{Hostname: "dev", OS: "linux", Arch: "amd64"},
+		Info: &protocol.HandInfo{Hostname: "dev", OS: "linux", Arch: "amd64", WorkDir: testhand.Workspace},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -72,7 +73,7 @@ func TestEncryptedFaceChatCancelPropagatesToRemoteRun(t *testing.T) {
 	if err != nil || accepted.Operation != protocol.FaceOperationChat {
 		t.Fatalf("Chat accepted = %+v, %v", accepted, err)
 	}
-	rpcEnvelope, err := hand.Read()
+	rpcEnvelope, err := testhand.ReadOperation(hand, "exec_command")
 	if err != nil || rpcEnvelope.Type != protocol.TypeRPC {
 		t.Fatalf("remote RPC = %q, %v", rpcEnvelope.Type, err)
 	}

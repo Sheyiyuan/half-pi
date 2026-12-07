@@ -6,8 +6,13 @@ import (
 	"fmt"
 	"sort"
 	"sync"
-	"sync/atomic"
 )
+
+// CatalogVersion 记录作用域内工具定义的修订和内容摘要。
+type CatalogVersion struct {
+	Revision uint64
+	Digest   string
+}
 
 // ToolRegistrySnapshot 是工具定义在一个 revision 上的不可变规范视图。
 type ToolRegistrySnapshot struct {
@@ -22,7 +27,8 @@ type ToolRegistrySnapshot struct {
 type Catalog struct {
 	mu       sync.RWMutex
 	tools    []Tool
-	revision atomic.Uint64
+	revision uint64
+	digest   string
 }
 
 // NewCatalog 创建一个空的工具目录。
@@ -44,7 +50,8 @@ func (c *Catalog) Register(tool Tool) error {
 		}
 	}
 	c.tools = append(c.tools, cloneTool(tool))
-	c.revision.Add(1)
+	c.revision++
+	c.digest = catalogDigest(c.tools)
 	return nil
 }
 
@@ -59,12 +66,37 @@ func (c *Catalog) MustRegister(tool Tool) {
 func (c *Catalog) Find(name string) (Tool, bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	return c.findLocked(name)
+}
+
+func (c *Catalog) findLocked(name string) (Tool, bool) {
 	for i := range c.tools {
 		if c.tools[i].Name == name {
 			return cloneTool(c.tools[i]), true
 		}
 	}
 	return Tool{}, false
+}
+
+func (c *Catalog) lookupVersion(name string) (Tool, bool, CatalogVersion) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	tool, found := c.findLocked(name)
+	return tool, found, c.versionLocked()
+}
+
+// Version 返回当前目录版本，无需复制工具定义。
+func (c *Catalog) Version() CatalogVersion {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.versionLocked()
+}
+
+func (c *Catalog) versionLocked() CatalogVersion {
+	if c.digest == "" {
+		return CatalogVersion{Digest: emptyCatalogDigest}
+	}
+	return CatalogVersion{Revision: c.revision, Digest: c.digest}
 }
 
 // Tools 返回目录中全部工具的深拷贝。
@@ -85,46 +117,76 @@ func (c *Catalog) Snapshot() ToolRegistrySnapshot {
 	for i := range c.tools {
 		tools[i] = cloneTool(c.tools[i])
 	}
-	revision := c.revision.Load()
+	version := c.versionLocked()
 	c.mu.RUnlock()
-	return ToolRegistrySnapshot{Revision: revision, Tools: tools, Digest: catalogDigest(tools)}
+	return ToolRegistrySnapshot{Revision: version.Revision, Tools: tools, Digest: version.Digest}
 }
 
 // Derive 返回一个新目录，只包含 keep 返回 true 的工具。
 // keep 为 nil 时复制全部工具。派生目录与源目录完全独立。
 func (c *Catalog) Derive(keep func(Tool) bool) *Catalog {
 	derived := NewCatalog()
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	for i := range c.tools {
-		if keep != nil && !keep(c.tools[i]) {
+	for _, tool := range c.Tools() {
+		if keep != nil && !keep(cloneTool(tool)) {
 			continue
 		}
-		derived.tools = append(derived.tools, cloneTool(c.tools[i]))
-		derived.revision.Add(1)
+		derived.tools = append(derived.tools, tool)
+		derived.revision++
 	}
+	derived.digest = catalogDigest(derived.tools)
 	return derived
 }
 
-func catalogDigest(tools []Tool) string {
-	type digestTool struct {
-		Name           string
-		Description    string
-		Parameters     map[string]any
-		DefaultConfirm bool
-		OwnsConfirm    bool
+var emptyCatalogDigest = catalogDigest(nil)
+
+type toolContract struct {
+	Name           string
+	Description    string
+	Parameters     map[string]any
+	DefaultConfirm bool
+	OwnsConfirm    bool
+	Check          bool
+	PolicyCheck    bool
+	DisplayVersion string
+	Review         map[string]ReviewExposure  `json:",omitempty"`
+	Display        map[string]DisplayExposure `json:",omitempty"`
+}
+
+func describeToolContract(tool Tool) toolContract {
+	contract := toolContract{
+		Name: tool.Name, Description: tool.Description, Parameters: tool.SchemaParameters(),
+		DefaultConfirm: tool.DefaultConfirm, OwnsConfirm: tool.OwnsConfirm,
+		Check: tool.Check != nil, PolicyCheck: tool.PolicyCheck != nil,
+		DisplayVersion: DisplayProjectionVersion,
 	}
-	digestTools := make([]digestTool, len(tools))
-	for i := range tools {
-		digestTools[i] = digestTool{
-			Name: tools[i].Name, Description: tools[i].Description,
-			Parameters:     tools[i].SchemaParameters(),
-			DefaultConfirm: tools[i].DefaultConfirm, OwnsConfirm: tools[i].OwnsConfirm,
+	if tool.Parameters != nil {
+		contract.Review = make(map[string]ReviewExposure)
+		contract.Display = make(map[string]DisplayExposure)
+		for _, property := range tool.Parameters.Properties {
+			if property.Review != "" && property.Review != ReviewInclude {
+				contract.Review[property.Name] = property.Review
+			}
+			if property.Display != "" && property.Display != DisplayShow {
+				contract.Display[property.Name] = property.Display
+			}
 		}
+	}
+	return contract
+}
+
+func toolContractDigest(tool Tool) string {
+	encoded, _ := json.Marshal(describeToolContract(tool))
+	return hashDigest(encoded)
+}
+
+func catalogDigest(tools []Tool) string {
+	digestTools := make([]toolContract, len(tools))
+	for i := range tools {
+		digestTools[i] = describeToolContract(tools[i])
 	}
 	sort.Slice(digestTools, func(i, j int) bool { return digestTools[i].Name < digestTools[j].Name })
 	encoded, _ := json.Marshal(digestTools)
-	digest := sha256.Sum256(append([]byte("half-pi:tool-registry:v1\x00"), encoded...))
+	digest := sha256.Sum256(append([]byte("half-pi:tool-registry:v2\x00"), encoded...))
 	return fmt.Sprintf("sha256:%x", digest[:])
 }
 

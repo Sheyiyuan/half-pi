@@ -17,6 +17,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/adminipc"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/dispatcher"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/facegateway"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/management"
@@ -152,6 +153,9 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	} else if recovered > 0 {
 		fmt.Fprintf(logs, "cancelled %d unfinished approvals\n", recovered)
 	}
+	if err := db.RecoverDelegationApprovals(context.Background(), time.Now().UTC()); err != nil {
+		return fmt.Errorf("recover delegation approvals: %w", err)
+	}
 
 	bus := events.NewEventBus()
 	defer bus.Close()
@@ -184,6 +188,27 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("close approval broker: %w", err))
 		}
 	}()
+	ruleAnalysis := cfg.Rule.Enabled && cfg.Rule.AutoAnalysis && cfg.Delegation.Enabled && cfg.Rule.ExpiresAt.After(time.Now())
+	evidence := delegationEvidence{store: db, authority: authority, tasks: taskService, pilot: cfg.Delegation, rulesEnabled: ruleAnalysis}
+	worker, closeWorkerLifecycle, err := configuredDelegationWorker(cfg, evidence, bus, approvalBroker)
+	if err != nil {
+		return err
+	}
+	if closeWorkerLifecycle != nil {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := closeWorkerLifecycle(ctx); err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("close delegation lifecycle: %w", err))
+			}
+		}()
+	}
+	delegationScheduler := delegation.NewScheduler(db, worker, delegationChildren{store: db, authority: authority, tasks: taskService}, evidence.eligible)
+	if err := delegationScheduler.Recover(context.Background()); err != nil {
+		return fmt.Errorf("recover delegations: %w", err)
+	}
+	unsubscribeDelegations := db.SubscribeDelegations(delegationScheduler.NotifyState)
+	defer unsubscribeDelegations()
 	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService)
 	if err != nil {
 		return fmt.Errorf("initialize conversation runtime: %w", err)
@@ -195,12 +220,43 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("close conversation lifecycle: %w", err))
 		}
 	}()
+	if err := configureRule(context.Background(), db, cfg.Rule, conversations.GroupID()); err != nil {
+		return fmt.Errorf("configure task report rule: %w", err)
+	}
+	if !ruleAnalysis {
+		if err := db.DisableRuleAnalysis(context.Background()); err != nil {
+			return err
+		}
+	}
+	if err := cancelRevokedRuleWork(context.Background(), db, delegationScheduler, ruleAnalysis); err != nil {
+		return err
+	}
+	delegationAdmission := &delegationAdmission{evidence: evidence}
 	faceGateway, err := facegateway.New(facegateway.Config{
 		Hub: wsHub, Store: db, Conversations: conversations, Approvals: approvalBroker,
 		Authority: authority, Tasks: taskService,
+		Delegations: delegation.NewService(delegationAdmission), DelegationGrant: evidence.grant,
+		DelegationAllowed:   delegationAdmission.allowed,
+		RuleAnalysisEnabled: ruleAnalysis,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize Face Gateway: %w", err)
+	}
+	if cfg.Server.Enabled && cfg.Server.ReconcileTasks {
+		reconciler := remoteexec.NewTaskReconciler(taskService, db, func(err error) {
+			fmt.Fprintf(logs, "task reconciliation: %v\n", err)
+		})
+		authority.SetHandConnectWake(reconciler.WakeHand)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			reconciler.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
 	}
 	dispatcher.Install(wsHub, db, authority, faceGateway)
 	managementRuntime := management.Runtime{
@@ -239,6 +295,31 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("close management IPC: %w", err))
 		}
 	}()
+	if worker != nil {
+		ctx, cancel := context.WithCancelCause(context.Background())
+		done := make(chan error, 1)
+		go func() {
+			err := delegationScheduler.Run(ctx)
+			if ctx.Err() == nil {
+				delegationAdmission.stop()
+				fmt.Fprintf(logs, "delegation scheduler stopped: %v\n", err)
+			}
+			done <- err
+		}()
+		defer func() {
+			delegationAdmission.stop()
+			cancel(approval.ErrProcessInterrupted)
+			if err := <-done; err != nil {
+				runErr = errors.Join(runErr, fmt.Errorf("stop delegation scheduler: %w", err))
+			}
+		}()
+	}
+	if cfg.Rule.Enabled {
+		stopRules := startRuleEvaluation(db, delegationScheduler, ruleAnalysis, logs)
+		defer stopRules()
+	}
+	stopToolOutputCleanup := startToolOutputCleanup(db, logs)
+	defer stopToolOutputCleanup()
 	if !replMode && hubServer != nil {
 		if err := writeMindReady(output, hubServer.ready(os.Getpid())); err != nil {
 			return err

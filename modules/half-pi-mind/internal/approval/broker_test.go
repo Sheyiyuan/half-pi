@@ -332,6 +332,38 @@ func TestBrokerResolvedStatusRemainsConflictAfterExpiry(t *testing.T) {
 	}
 }
 
+func TestBrokerChecksExpiryAfterOwnershipValidation(t *testing.T) {
+	var epoch atomic.Int64
+	epoch.Store(time.Now().UnixNano())
+	auditor := newMemoryAuditor()
+	broker := newTestBroker(t, auditor, func(config *Config) {
+		config.Now = func() time.Time { return time.Unix(0, epoch.Load()).UTC() }
+	})
+	requests := make(chan protocol.ApprovalRequest, 1)
+	broker.Subscribe(func(request protocol.ApprovalRequest) { requests <- request }, nil)
+	result := make(chan Resolution, 1)
+	go func() { result <- broker.Confirm(context.Background(), approvalRequest()) }()
+	request := receiveRequest(t, requests)
+
+	var accepted atomic.Bool
+	_, err := broker.Resolve(request.ApprovalID, Actor{ID: "operator", Source: "face"}, protocol.FaceApprovalAllowOnce, "", ResolveHooks{
+		Validate: func(pending protocol.ApprovalRequest) bool {
+			epoch.Store(pending.ExpiresAt.UnixNano())
+			return true
+		},
+		Accepted: func(protocol.ApprovalRequest) bool {
+			accepted.Store(true)
+			return true
+		},
+	})
+	if !errors.Is(err, ErrExpired) || accepted.Load() {
+		t.Fatalf("approval crossed expiry inside authorization: accepted=%t, error=%v", accepted.Load(), err)
+	}
+	if resolution := receiveResolution(t, result); resolution.Allowed() {
+		t.Fatalf("expired approval result = %+v", resolution)
+	}
+}
+
 func TestBrokerCancellationTerminatesLocallyWhenAuditFinishFails(t *testing.T) {
 	auditor := newMemoryAuditor()
 	auditor.finishErr = errors.New("disk unavailable")

@@ -87,6 +87,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 		GroupID: group.ID, Provider: provider, ProviderID: model.Provider, ModelID: model.ID,
 		Reviewer: reviewer, Store: db, Bus: bus,
 		Skills: skills, Approvals: approvals, Authority: authority, Tasks: tasks,
+		DisableToolOutputCapture: cfg.Server.DisableToolOutputCapture, DisableReportContext: cfg.Server.DisableReportContext,
 	})
 	if err != nil {
 		return nil, err

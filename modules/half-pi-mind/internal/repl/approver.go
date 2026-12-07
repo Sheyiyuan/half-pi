@@ -20,7 +20,13 @@ func (a *approver) Resolve(ctx context.Context, request protocol.ApprovalRequest
 	}
 	fmt.Fprintf(a.input.Stderr(), "\n⚠️  Confirm [%s] %s\n", request.Tool, request.Reason)
 
-	line, ok := a.input.ReadLine(ctx, "  [y] once  [n] deny  [Y] always allow  [N] always deny: ", false)
+	prompt := "  [y] once  [n] deny  [Y] always allow  [N] always deny: "
+	if binding := request.Delegation; binding != nil {
+		fmt.Fprintf(a.input.Stderr(), "  Delegation %q  Hand %q  Step %d  Digest %s\n",
+			binding.DelegationID, binding.HandID, binding.Step, request.ArgsDigest)
+		prompt = "  [y] allow once  [n] deny once: "
+	}
+	line, ok := a.input.ReadLine(ctx, prompt, false)
 	if !ok {
 		if ctx.Err() != nil {
 			return approval.Actor{}, "", "", false
@@ -28,7 +34,11 @@ func (a *approver) Resolve(ctx context.Context, request protocol.ApprovalRequest
 		return approval.Actor{ID: "repl", Label: "REPL", Source: "repl"}, protocol.FaceApprovalDenyOnce, "input closed", true
 	}
 	actor := approval.Actor{ID: "repl", Label: "REPL", Source: "repl"}
-	switch strings.TrimSpace(line) {
+	answer := strings.TrimSpace(line)
+	if request.Delegation != nil {
+		answer = strings.ToLower(answer)
+	}
+	switch answer {
 	case "y":
 		return actor, protocol.FaceApprovalAllowOnce, "approved in REPL", true
 	case "Y":

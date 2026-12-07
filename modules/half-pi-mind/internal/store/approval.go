@@ -1,12 +1,15 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 const (
@@ -23,7 +26,18 @@ func (s *Store) CreateApproval(record approval.AuditRecord) error {
 		len(request.Reason) > protocol.MaxFaceApprovalReasonBytes || record.Status != approval.StatusPending {
 		return fmt.Errorf("approval audit fields are required")
 	}
-	_, err := s.db.Exec(`INSERT INTO approval_audits
+	ctx := context.Background()
+	if record.Delegation != (approval.DelegationBinding{}) || request.Delegation != nil {
+		return s.createDelegationApproval(ctx, record)
+	}
+	return insertApproval(ctx, s.db, record)
+}
+
+func insertApproval(ctx context.Context, writer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, record approval.AuditRecord) error {
+	request := record.Request
+	_, err := writer.ExecContext(ctx, `INSERT INTO approval_audits
 		(approval_id, conversation_id, request_id, run_id, trace_id, span_id, parent_span_id,
 		 group_id, principal_id, lifecycle_source, node_id, tool, reason, args_digest, status, created_at, expires_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -56,32 +70,98 @@ func (s *Store) FinishApproval(approvalID string, status approval.Status, resolu
 	if status != approval.StatusResolved && (resolution.Decision != "" || resolution.Actor.ID != "" || resolution.Actor.Label != "" || resolution.Actor.Source != "") {
 		return fmt.Errorf("non-resolved approval must not include a decision or actor")
 	}
-	result, err := s.db.Exec(`UPDATE approval_audits SET
-		status = ?, decision = ?, actor_id = ?, actor_label = ?, source = ?, resolution_reason = ?, resolved_at = ?
-		WHERE approval_id = ? AND status = ?`,
-		status, resolution.Decision, resolution.Actor.ID, resolution.Actor.Label,
-		resolution.Actor.Source, resolution.Reason, resolution.ResolvedAt.UnixMilli(),
-		approvalID, approval.StatusPending)
+	if resolution.CancellationCause != "" &&
+		(status != approval.StatusCancelled || resolution.CancellationCause != approval.CancellationProcessInterrupted || resolution.Reason != "") {
+		return fmt.Errorf("invalid approval cancellation cause")
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("finish approval audit: %w", err)
+		return fmt.Errorf("begin approval finish: %w", err)
 	}
-	changed, err := result.RowsAffected()
+	defer tx.Rollback()
+	transition, err := finishApprovalTx(ctx, tx, approvalID, status, resolution)
 	if err != nil {
-		return fmt.Errorf("finish approval audit rows: %w", err)
+		return err
 	}
-	if changed != 1 {
-		return fmt.Errorf("approval audit %q is not pending", approvalID)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit approval finish: %w", err)
 	}
+	s.publishApprovalTransition(transition)
 	return nil
+}
+
+type approvalTransition struct {
+	delegation delegationApprovalTransition
+	report     reports.Report
+	created    bool
+}
+
+func (s *Store) publishApprovalTransition(transition approvalTransition) {
+	s.publishDelegationApproval(transition.delegation)
+	if transition.created {
+		s.publishConversationReport(transition.report)
+	}
+}
+
+func finishApprovalTx(ctx context.Context, tx *sql.Tx, approvalID string, status approval.Status, resolution approval.Resolution) (approvalTransition, error) {
+	reason := resolution.Reason
+	var outcome reports.Outcome
+	if status == approval.StatusExpired {
+		outcome = reports.OutcomeExpired
+	}
+	if resolution.CancellationCause != "" {
+		reason = string(resolution.CancellationCause)
+		outcome = reports.OutcomeInterrupted
+	}
+	var source approvalReportSource
+	err := source.scan(tx.QueryRowContext(ctx, `UPDATE approval_audits SET
+		status = ?, decision = ?, actor_id = ?, actor_label = ?, source = ?, resolution_reason = ?, resolved_at = ?
+		WHERE approval_id = ? AND status = ?
+		RETURNING approval_id, conversation_id, group_id, request_id, run_id`,
+		status, resolution.Decision, resolution.Actor.ID, resolution.Actor.Label,
+		resolution.Actor.Source, reason, resolution.ResolvedAt.UnixMilli(),
+		approvalID, approval.StatusPending))
+	if err == sql.ErrNoRows {
+		if status != approval.StatusResolved {
+			settled, err := delegationInvalidationSettled(ctx, tx, approvalID, status)
+			if err != nil || settled {
+				return approvalTransition{}, err
+			}
+		}
+		return approvalTransition{}, fmt.Errorf("approval audit %q is not pending", approvalID)
+	}
+	if err != nil {
+		return approvalTransition{}, fmt.Errorf("finish approval audit: %w", err)
+	}
+	transition, err := finishDelegationApprovalTx(ctx, tx, approvalID, status, resolution)
+	if err != nil {
+		return approvalTransition{}, err
+	}
+	switch transition.record.Status {
+	case delegation.StatusCancelled:
+		outcome = ""
+	case delegation.StatusInterrupted:
+		outcome = reports.OutcomeInterrupted
+	}
+	result := approvalTransition{delegation: transition}
+	if outcome != "" {
+		result.report, result.created, err = insertApprovalReport(ctx, tx, source, outcome, resolution.ResolvedAt)
+		if err != nil {
+			return approvalTransition{}, err
+		}
+	}
+	return result, nil
 }
 
 // LookupApproval 返回指定审批审计记录。
 func (s *Store) LookupApproval(approvalID string) (approval.AuditRecord, bool, error) {
-	row := s.db.QueryRow(`SELECT approval_id, conversation_id, request_id, run_id,
+	row := s.db.QueryRow(`SELECT a.approval_id, conversation_id, request_id, run_id,
 		trace_id, span_id, parent_span_id, group_id, principal_id, lifecycle_source, node_id,
 		tool, reason, args_digest,
-		status, decision, actor_id, actor_label, source, resolution_reason, created_at, expires_at, resolved_at
-		FROM approval_audits WHERE approval_id = ?`, approvalID)
+		status, decision, actor_id, actor_label, source, resolution_reason, created_at, expires_at, resolved_at,
+		COALESCE(d.delegation_id, ''), COALESCE(d.hand_id, ''), COALESCE(d.policy_version, ''), COALESCE(d.step, 0)
+		FROM approval_audits a LEFT JOIN delegation_approvals d ON d.approval_id = a.approval_id WHERE a.approval_id = ?`, approvalID)
 	record, err := scanApproval(row)
 	if err == sql.ErrNoRows {
 		return approval.AuditRecord{}, false, nil
@@ -90,20 +170,6 @@ func (s *Store) LookupApproval(approvalID string) (approval.AuditRecord, bool, e
 		return approval.AuditRecord{}, false, err
 	}
 	return record, true, nil
-}
-
-// RecoverApprovals 将进程重启时不可能继续等待的审批标记为 cancelled。
-func (s *Store) RecoverApprovals(now time.Time) (int, error) {
-	result, err := s.db.Exec(`UPDATE approval_audits SET status = ?, resolved_at = ? WHERE status = ?`,
-		approval.StatusCancelled, now.UnixMilli(), approval.StatusPending)
-	if err != nil {
-		return 0, fmt.Errorf("recover approval audits: %w", err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("recover approval audit rows: %w", err)
-	}
-	return int(count), nil
 }
 
 type approvalScanner interface{ Scan(...any) error }
@@ -126,7 +192,7 @@ func scanApproval(row approvalScanner) (approval.AuditRecord, error) {
 		&traceID, &spanID, &parentSpanID, &groupID, &principalID, &lifecycleSource, &nodeID,
 		&tool, &reason, &argsDigest,
 		&status, &decision, &actorID, &actorLabel, &source, &resolutionReason,
-		&createdAt, &expiresAt, &resolvedAt,
+		&createdAt, &expiresAt, &resolvedAt, &record.Delegation.ID, &record.Delegation.HandID, &record.Delegation.PolicyVersion, &record.Delegation.Step,
 	); err != nil {
 		return approval.AuditRecord{}, err
 	}
@@ -146,6 +212,11 @@ func scanApproval(row approvalScanner) (approval.AuditRecord, error) {
 	record.CreatedAt = time.UnixMilli(createdAt).UTC()
 	if resolvedAt > 0 {
 		record.ResolvedAt = time.UnixMilli(resolvedAt).UTC()
+	}
+	if binding := record.Delegation; binding.ID != "" {
+		record.Request.Delegation = &protocol.DelegationApprovalBinding{
+			DelegationID: binding.ID, HandID: binding.HandID, Step: binding.Step, PolicyVersion: binding.PolicyVersion,
+		}
 	}
 	return record, nil
 }

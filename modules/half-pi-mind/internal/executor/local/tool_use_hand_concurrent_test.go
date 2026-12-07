@@ -17,6 +17,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/testhand"
 )
 
 func TestUseHandConcurrentRunsDoNotCrossDeliver(t *testing.T) {
@@ -42,6 +43,8 @@ func TestUseHandConcurrentRunsDoNotCrossDeliver(t *testing.T) {
 	authority := remoteexec.NewAuthority(h, runs, nil)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		switch msg.Type {
+		case protocol.TypeHandInfoResp:
+			authority.HandleHandMessage(peer, msg)
 		case protocol.TypeRPCAccepted:
 			accepted, decodeErr := protocol.DecodePayload[protocol.RPCAccepted](&msg)
 			if decodeErr == nil {
@@ -65,7 +68,7 @@ func TestUseHandConcurrentRunsDoNotCrossDeliver(t *testing.T) {
 	serverErr := make(chan error, 1)
 	go func() {
 		for i := 0; i < runCount; i++ {
-			env, readErr := session.Read()
+			env, readErr := testhand.ReadOperation(session)
 			if readErr != nil {
 				serverErr <- readErr
 				return

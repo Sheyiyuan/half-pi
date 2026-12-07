@@ -17,9 +17,11 @@ import (
 func IsFaceCommandType(typ string) bool {
 	switch typ {
 	case TypeFaceChat, TypeFaceChatCancel,
-		TypeFaceChatStreamGet, TypeFaceCapabilitiesGet,
+		TypeFaceChatStreamGet, TypeFaceChatReceiptGet, TypeFaceCapabilitiesGet,
 		TypeFaceConversationList, TypeFaceConversationCreate,
-		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages,
+		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
+		TypeFaceReportList, TypeFaceToolOutputRead, TypeFaceToolOutputList,
+		TypeFaceDelegationList, TypeFaceDelegationGet, TypeFaceDelegationCancel, TypeFaceRuleAnalysisSet,
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
@@ -63,6 +65,13 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = validateFaceChatReferences(v)
 		}
+		if err == nil && v.Delegation != nil {
+			if !validFaceReportID(v.RequestID, MaxFaceReportIDBytes) {
+				err = fmt.Errorf("invalid delegated Chat request ID")
+			} else {
+				err = ValidateFaceDelegationAuthorization(*v.Delegation)
+			}
+		}
 	case TypeFaceChatCancel:
 		var v FaceChatCancel
 		err = decodeFacePayload(payload, &v)
@@ -71,6 +80,12 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		}
 	case TypeFaceChatStreamGet:
 		var v FaceChatStreamGet
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.TargetRequestID, "target_request_id")
+		}
+	case TypeFaceChatReceiptGet:
+		var v FaceChatReceiptGet
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.TargetRequestID, "target_request_id")
@@ -113,6 +128,52 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = validateFaceConversationMessages(v)
+		}
+	case TypeFaceConversationToolHistory:
+		var v FaceConversationToolHistory
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceConversationToolHistory(v)
+		}
+	case TypeFaceReportList:
+		var v FaceReportList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceReportList(v)
+		}
+	case TypeFaceDelegationList:
+		var v FaceDelegationList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceDelegationList(v)
+		}
+	case TypeFaceDelegationGet:
+		var v FaceDelegationGet
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceDelegationCommand(v.RequestID, v.ConversationID, v.DelegationID)
+		}
+	case TypeFaceDelegationCancel:
+		var v FaceDelegationCancel
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceDelegationCommand(v.RequestID, v.ConversationID, v.DelegationID)
+		}
+	case TypeFaceRuleAnalysisSet:
+		var v struct {
+			FaceRuleAnalysisSet
+			ExpectedRevision *int64 `json:"expected_revision"`
+			Enabled          *bool  `json:"enabled"`
+		}
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			if v.ExpectedRevision == nil || v.Enabled == nil {
+				err = fmt.Errorf("expected_revision and enabled are required")
+			} else {
+				v.FaceRuleAnalysisSet.ExpectedRevision = *v.ExpectedRevision
+				v.FaceRuleAnalysisSet.Enabled = *v.Enabled
+				err = validateFaceRuleAnalysisSet(v.FaceRuleAnalysisSet)
+			}
 		}
 	case TypeFaceConversationCompact:
 		var v FaceConversationCompact
@@ -207,6 +268,18 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = validateFaceTaskLog(v)
 		}
+	case TypeFaceToolOutputRead:
+		var v FaceToolOutputRead
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceToolOutputRead(v)
+		}
+	case TypeFaceToolOutputList:
+		var v FaceToolOutputList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceToolOutputList(v)
+		}
 	case TypeFaceTaskCancel:
 		var v FaceTaskCancel
 		err = decodeFacePayload(payload, &v)
@@ -230,6 +303,9 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		}
 		if err == nil && v.SnapshotVersion < 0 {
 			err = fmt.Errorf("snapshot_version must not be negative")
+		}
+		if err == nil && v.ChatID != "" && (v.Operation != FaceOperationChat || v.ConversationID == "") {
+			err = fmt.Errorf("chat_id requires a Chat acceptance")
 		}
 	case TypeFaceResult:
 		var v FaceResult
@@ -464,6 +540,9 @@ func validateFaceTaskLog(v FaceTaskLog) error {
 }
 
 func validateFaceResult(v FaceResult) error {
+	if v.ChatID != "" && (v.ConversationID == "" || len(v.Data) != 0) {
+		return fmt.Errorf("chat_id requires a Chat result")
+	}
 	switch v.Status {
 	case FaceResultSucceeded:
 		if v.ErrorCode != "" || v.Error != "" {
@@ -655,11 +734,50 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		if err == nil {
 			err = validateChatStreamGetResult(v)
 		}
+	case FaceOperationChatReceiptGet:
+		var v ChatReceiptGetResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateChatReceiptGetResult(v)
+		}
 	case FaceOperationConversationMessages:
 		var v ConversationMessagesResult
 		err = decodeFacePayload(data, &v)
 		if err == nil {
 			err = validateConversationMessagesResult(v)
+		}
+	case FaceOperationConversationToolHistory:
+		var v ConversationToolHistoryResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateConversationToolHistoryResult(v)
+		}
+	case FaceOperationReportList:
+		var v FaceReportListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceReportListResult(v)
+		}
+	case FaceOperationDelegationList:
+		var v FaceDelegationListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceDelegationListResult(v)
+		}
+	case FaceOperationDelegationGet, FaceOperationDelegationCancel:
+		var v FaceDelegation
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceDelegation(v)
+		}
+		if err == nil && operation == FaceOperationDelegationCancel && !v.Status.Terminal() && v.CancelRequestedAt == nil {
+			err = fmt.Errorf("delegation cancellation requires committed intent or a terminal state")
+		}
+	case FaceOperationRuleAnalysisSet:
+		var v FaceRuleAnalysisSetResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceRuleAnalysisSetResult(v)
 		}
 	case FaceOperationHandList:
 		var v HandListResult
@@ -736,6 +854,18 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		err = decodeFacePayload(data, &v)
 		if err == nil {
 			err = validateTaskLogResult(v)
+		}
+	case FaceOperationToolOutputRead:
+		var v ToolOutputPage
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateToolOutputPage(v)
+		}
+	case FaceOperationToolOutputList:
+		var v FaceToolOutputListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceToolOutputListResult(v)
 		}
 	case FaceOperationTaskCancel:
 		var v FaceTaskCancelResult
@@ -829,6 +959,28 @@ func validateFaceCapabilities(v FaceCapabilitiesResult) error {
 			return fmt.Errorf("features must not contain duplicate values")
 		}
 		seen[feature] = struct{}{}
+	}
+	if _, hasApprovals := seen[FaceFeatureDelegationApprovals]; hasApprovals {
+		if _, hasDelegations := seen[FaceFeatureDelegations]; !hasDelegations {
+			return fmt.Errorf("delegation_approvals.v1 requires delegations.v1")
+		}
+	}
+	if _, hasApprovalState := seen[FaceFeatureDelegationApprovalState]; hasApprovalState {
+		if _, hasApprovals := seen[FaceFeatureDelegationApprovals]; !hasApprovals {
+			return fmt.Errorf("delegation_approval_state.v1 requires delegation_approvals.v1")
+		}
+	}
+	if _, hasRuleReports := seen[FaceFeatureRuleReports]; hasRuleReports {
+		if _, hasReports := seen[FaceFeatureReports]; !hasReports {
+			return fmt.Errorf("rule_reports.v1 requires reports.v1")
+		}
+	}
+	if _, hasRuleAnalysis := seen[FaceFeatureRuleAnalysis]; hasRuleAnalysis {
+		_, hasRuleReports := seen[FaceFeatureRuleReports]
+		_, hasDelegations := seen[FaceFeatureDelegations]
+		if !hasRuleReports || !hasDelegations {
+			return fmt.Errorf("rule_analysis.v1 requires rule_reports.v1 and delegations.v1")
+		}
 	}
 	limits := v.Limits
 	if limits.MaxChatContentBytes != MaxFaceChatContentBytes || limits.MaxChatDeltaBytes != MaxFaceChatDeltaBytes ||
@@ -984,6 +1136,40 @@ func validCompactGenerationMode(mode FaceCompactGenerationMode, allowEmpty bool)
 	return allowEmpty && mode == "" || mode == FaceCompactGenerationFull || mode == FaceCompactGenerationIncremental || mode == FaceCompactGenerationRebase
 }
 
+func validateChatReceiptGetResult(v ChatReceiptGetResult) error {
+	if err := requireFields(v.TargetRequestID, "target_request_id"); err != nil {
+		return err
+	}
+	if v.HistorySeq < 0 || (v.State == FaceChatReceiptTerminal) != (v.Result != nil) {
+		return fmt.Errorf("invalid Chat receipt result or history_seq")
+	}
+	if v.State == FaceChatReceiptUnknown && v.ChatID != "" {
+		return fmt.Errorf("unknown Chat receipt cannot contain chat_id")
+	}
+	switch v.State {
+	case FaceChatReceiptActive, FaceChatReceiptInterrupted, FaceChatReceiptUnknown:
+		if v.HistorySeq != 0 {
+			return fmt.Errorf("Chat receipt state %q cannot contain history_seq", v.State)
+		}
+	case FaceChatReceiptHistoryCommitted:
+		if v.HistorySeq == 0 {
+			return fmt.Errorf("committed Chat history requires history_seq")
+		}
+	case FaceChatReceiptExpired:
+	case FaceChatReceiptTerminal:
+		result := v.Result
+		if result.RequestID != v.TargetRequestID || result.ChatID != v.ChatID || result.ConversationID == "" || !validFaceResultStatus(result.Status) ||
+			(result.ErrorCode != "" && !validFaceErrorCode(result.ErrorCode)) || len(result.Data) != 0 ||
+			(result.Status == FaceResultSucceeded && v.HistorySeq == 0) {
+			return fmt.Errorf("invalid Chat receipt terminal result")
+		}
+		return validateFaceResult(*result)
+	default:
+		return fmt.Errorf("unknown Chat receipt state %q", v.State)
+	}
+	return nil
+}
+
 func validateChatStreamGetResult(v ChatStreamGetResult) error {
 	if err := requireFields(v.TargetRequestID, "target_request_id"); err != nil {
 		return err
@@ -1098,6 +1284,14 @@ func validateConversationSnapshot(v ConversationSnapshot) error {
 	}
 	if v.Messages == nil || v.PendingChats == nil || v.PendingApprovals == nil || v.ActiveRuns == nil || v.Tasks == nil {
 		return fmt.Errorf("snapshot collections are required")
+	}
+	if v.History != nil {
+		if v.History.NextBeforeSeq != 0 && (len(v.Messages) == 0 || v.History.NextBeforeSeq != v.Messages[0].Seq) {
+			return fmt.Errorf("snapshot next_before_seq must identify the oldest returned message")
+		}
+		if v.History.ToolNextCursor != "" && len(v.ToolHistory) == 0 {
+			return fmt.Errorf("snapshot tool cursor requires tool history")
+		}
 	}
 	for index, projection := range v.ToolHistory {
 		if err := validateToolHistoryProjection(projection); err != nil {
@@ -1424,6 +1618,12 @@ func validateFaceEvent(v FaceEvent) error {
 		if !validFaceApprovalDecision(data.Decision) {
 			return fmt.Errorf("unknown approval decision %q", data.Decision)
 		}
+		if data.Delegation != nil {
+			if data.Decision != FaceApprovalDenyOnce && data.Decision != FaceApprovalAllowOnce {
+				return fmt.Errorf("delegation approval requires a one-time decision")
+			}
+			return validateDelegationApprovalBinding(*data.Delegation)
+		}
 	case FaceEventRemoteRunChanged:
 		var data RemoteRunChangedEventData
 		if err := decodeFacePayload(v.Data, &data); err != nil {
@@ -1463,6 +1663,20 @@ func validateFaceEvent(v FaceEvent) error {
 		}
 		if data.SnapshotVersion < 1 {
 			return fmt.Errorf("data.snapshot_version must be positive")
+		}
+	case FaceEventReportChanged:
+		var data FaceReportChangedEventData
+		if err := decodeFacePayload(v.Data, &data); err != nil {
+			return fmt.Errorf("data: %w", err)
+		}
+		return validateFaceReportChanged(data)
+	case FaceEventDelegationChanged:
+		var data FaceDelegationChangedEventData
+		if err := decodeFacePayload(v.Data, &data); err != nil {
+			return fmt.Errorf("data: %w", err)
+		}
+		if !validFaceReportID(data.DelegationID, MaxFaceReportIDBytes) || data.Version < 1 {
+			return fmt.Errorf("invalid delegation change data")
 		}
 	case FaceEventTaskChanged:
 		var data TaskChangedEventData
@@ -1686,7 +1900,7 @@ func validateFaceEventCorrelation(v FaceEvent) error {
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
 	case FaceEventApprovalRequested, FaceEventApprovalResolved:
 		return requireFields(v.ConversationID, "conversation_id")
-	case FaceEventRemoteRunChanged, FaceEventTaskChanged, FaceEventConversationChanged:
+	case FaceEventRemoteRunChanged, FaceEventTaskChanged, FaceEventConversationChanged, FaceEventReportChanged, FaceEventDelegationChanged:
 		return requireFields(v.ConversationID, "conversation_id")
 	case FaceEventCompactRequested, FaceEventCompactStarted, FaceEventCompactCompleted, FaceEventCompactFailed:
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
@@ -1708,6 +1922,14 @@ func validateApprovalRequest(v ApprovalRequest) error {
 	if len(v.Reason) > MaxFaceApprovalReasonBytes {
 		return fmt.Errorf("approval reason exceeds %d bytes", MaxFaceApprovalReasonBytes)
 	}
+	if v.Delegation != nil {
+		if !validFaceReportID(v.RequestID, MaxFaceReportIDBytes) || !validSHA256Digest(v.ArgsDigest) {
+			return fmt.Errorf("delegation approval requires a request ID and SHA-256 argument digest")
+		}
+		if err := validateDelegationApprovalBinding(*v.Delegation); err != nil {
+			return err
+		}
+	}
 	if v.Args != nil {
 		if v.ProjectionVersion != FaceToolDisplayProjectionVersion || v.Args.ProjectionVersion != v.ProjectionVersion ||
 			v.ArgsBytes != v.Args.Bytes || v.ArgsTruncated != v.Args.Truncated || !slices.Equal(v.ScanWarnings, v.Args.Warnings) {
@@ -1724,6 +1946,8 @@ func validateApprovalRequest(v ApprovalRequest) error {
 
 func validFaceErrorCode(code FaceErrorCode) bool {
 	switch code {
+	case FaceErrorToolOutputNotFound, FaceErrorDelegationNotFound:
+		return true
 	case FaceErrorInvalidRequest, FaceErrorUnauthorized, FaceErrorForbidden,
 		FaceErrorConversationNotFound, FaceErrorRequestConflict, FaceErrorRequestInProgress,
 		FaceErrorApprovalNotFound, FaceErrorApprovalExpired, FaceErrorRunNotFound,
@@ -1746,7 +1970,7 @@ func validFaceScope(scope FaceScope) bool {
 	switch scope {
 	case FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead,
 		FaceScopeRunsCancel, FaceScopeRunsOutput, FaceScopeApprove, FaceScopeHandsRead, FaceScopeTasksRead,
-		FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse:
+		FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse, FaceScopeRulesManage:
 		return true
 	default:
 		return false
@@ -1755,9 +1979,11 @@ func validFaceScope(scope FaceScope) bool {
 
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
-	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureRunProgress, FaceFeatureMessagePaging,
+	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
-		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults:
+		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports,
+		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
+		FaceFeatureRuleReports, FaceFeatureRuleAnalysis:
 		return true
 	default:
 		return false
@@ -1799,7 +2025,7 @@ func validFaceEventType(typ FaceEventType) bool {
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled,
 		FaceEventApprovalRequested, FaceEventApprovalResolved, FaceEventRemoteRunChanged,
 		FaceEventHandConnected, FaceEventHandDisconnected, FaceEventConversationChanged,
-		FaceEventTaskChanged, FaceEventCompactRequested, FaceEventCompactStarted,
+		FaceEventTaskChanged, FaceEventReportChanged, FaceEventDelegationChanged, FaceEventCompactRequested, FaceEventCompactStarted,
 		FaceEventCompactCompleted, FaceEventCompactFailed:
 		return true
 	default:
@@ -1819,12 +2045,14 @@ func validFaceEventLevel(level FaceEventLevel) bool {
 func validFaceOperation(operation FaceOperation) bool {
 	switch operation {
 	case FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
-		FaceOperationChatStreamGet, FaceOperationCapabilitiesGet,
+		FaceOperationChatStreamGet, FaceOperationChatReceiptGet, FaceOperationCapabilitiesGet,
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
-		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationSubscribe, FaceOperationApprovalResolve,
+		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationReportList, FaceOperationSubscribe, FaceOperationApprovalResolve,
 		FaceOperationRunGet, FaceOperationRunCancel, FaceOperationHandList, FaceOperationHandGet,
 		FaceOperationHandSelect, FaceOperationPathComplete, FaceOperationSkillList,
 		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,
+		FaceOperationDelegationList, FaceOperationDelegationGet, FaceOperationDelegationCancel, FaceOperationRuleAnalysisSet,
+		FaceOperationToolOutputRead, FaceOperationToolOutputList,
 		FaceOperationConversationCompact, FaceOperationCompactStatus:
 		return true
 	default:

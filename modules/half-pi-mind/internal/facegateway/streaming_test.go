@@ -2,15 +2,125 @@ package facegateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
+
+func TestEncryptedChatsKeepDistinctConversationIDsForReusedRequestID(t *testing.T) {
+	const (
+		conversationID = "shared-chat-conversation"
+		requestID      = "reused-chat-request"
+		tool           = "facegateway_shared_chat_fixture"
+	)
+	executor.Register(executor.Tool{
+		Name: tool,
+		Execute: func(context.Context, json.RawMessage) *executor.ToolResult {
+			return &executor.ToolResult{Success: true, Output: "tool ran"}
+		},
+	})
+	toolStep := llm.ScriptedStep{Response: llm.LLMResponse{
+		ToolCalls: []llm.ToolCall{{ID: "fixture-call", Name: tool, Args: "{}"}},
+	}}
+	provider := llm.NewScriptedProvider(
+		toolStep, llm.ScriptedStep{Response: llm.LLMResponse{Content: "first reply"}},
+		toolStep, llm.ScriptedStep{Response: llm.LLMResponse{Content: "second reply"}},
+	)
+	fixture := newGatewayFixtureWithProvider(t, 32, provider)
+	createConversation(t, fixture, conversationID)
+	url := startGatewayWireServer(t, fixture)
+	replies := []string{"first reply", "second reply"}
+	chatIDs := make([]string, 0, len(replies))
+	for index, reply := range replies {
+		label := []string{"chat-first", "chat-second"}[index]
+		credential, err := fixture.store.AddFaceToken(label, []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead})
+		if err != nil {
+			t.Fatal(err)
+		}
+		face := connectWireFace(t, url, credential.Label, credential.Token, credential.ApplicationKey)
+		capabilities := historyCommand[protocol.FaceCapabilitiesResult](t, face, protocol.TypeFaceCapabilitiesGet,
+			protocol.FaceOperationCapabilitiesGet, protocol.FaceCapabilitiesGet{
+				RequestID: "capabilities", AcceptFeatures: []string{string(protocol.FaceFeatureChatCorrelation), string(protocol.FaceFeatureChatReceipts)},
+			})
+		if !slices.Contains(capabilities.Features, protocol.FaceFeatureChatCorrelation) {
+			t.Fatal("Chat correlation capability was not negotiated")
+		}
+		request := protocol.FaceChat{RequestID: requestID, ConversationID: conversationID, Content: reply}
+		if err := face.SendPayload(requestID, protocol.TypeFaceChat, request); err != nil {
+			t.Fatal(err)
+		}
+		_, accepted, err := wss.ReadPayload[protocol.FaceAccepted](face)
+		if err != nil || accepted.RequestID != requestID || accepted.Operation != protocol.FaceOperationChat {
+			t.Fatalf("acceptance = %+v, %v", accepted, err)
+		}
+		_, result, err := wss.ReadPayload[protocol.FaceResult](face)
+		if err != nil || result.RequestID != requestID || result.ChatID != accepted.ChatID || result.Content != reply {
+			t.Fatalf("protocol result = %+v, %v", result, err)
+		}
+		chatID := requestID
+		if accepted.ChatID != "" {
+			chatID = accepted.ChatID
+		}
+		chatIDs = append(chatIDs, chatID)
+		receipt := historyCommand[protocol.ChatReceiptGetResult](t, face, protocol.TypeFaceChatReceiptGet,
+			protocol.FaceOperationChatReceiptGet, protocol.FaceChatReceiptGet{
+				RequestID: "receipt", ConversationID: conversationID, TargetRequestID: requestID,
+			})
+		if receipt.State != protocol.FaceChatReceiptTerminal || receipt.ChatID != accepted.ChatID || receipt.Result.Content != reply {
+			t.Fatalf("receipt = %+v", receipt)
+		}
+		for i, id := range chatIDs {
+			stream := historyCommand[protocol.ChatStreamGetResult](t, face, protocol.TypeFaceChatStreamGet,
+				protocol.FaceOperationChatStreamGet, protocol.FaceChatStreamGet{
+					RequestID: "stream", ConversationID: conversationID, TargetRequestID: id,
+				})
+			if !stream.Terminal || len(stream.Responses) != 2 || stream.Responses[1].Content != replies[i] {
+				t.Fatalf("stream %q = %+v", id, stream)
+			}
+		}
+	}
+	if chatIDs[0] != requestID || chatIDs[0] == chatIDs[1] || provider.Calls() != 4 {
+		t.Fatalf("Chat IDs = %v, provider calls = %d", chatIDs, provider.Calls())
+	}
+	tools, err := fixture.store.ListToolDisplayProjections(conversationID)
+	if err != nil || len(tools) != 2 {
+		t.Fatalf("tool projections = %+v, %v", tools, err)
+	}
+	got := make(map[string]bool)
+	for _, projection := range tools {
+		got[projection.RequestID] = projection.Complete
+	}
+	if !got[chatIDs[0]] || !got[chatIDs[1]] {
+		t.Fatalf("independent tool cards = %v", got)
+	}
+	identity, err := fixture.store.FaceIdentityByLabel("chat-second")
+	if err != nil || identity == nil {
+		t.Fatalf("read legacy Face identity: %v", err)
+	}
+	legacy := newGatewayTestConnection(8, *identity)
+	fixture.gateway.handleChat(legacy, *identity, commandEnvelope(t, protocol.TypeFaceChat, protocol.FaceChat{
+		RequestID: requestID, ConversationID: conversationID, Content: replies[1],
+	}))
+	if replay := nextPayload[protocol.FaceResult](t, legacy, protocol.TypeFaceResult); replay.ChatID != "" || replay.Content != replies[1] {
+		t.Fatalf("legacy replay = %+v", replay)
+	}
+	fixture.gateway.handleChatStreamGet(legacy, *identity, commandEnvelope(t, protocol.TypeFaceChatStreamGet, protocol.FaceChatStreamGet{
+		RequestID: "legacy-stream", ConversationID: conversationID, TargetRequestID: requestID,
+	}))
+	nextPayload[protocol.FaceAccepted](t, legacy, protocol.TypeFaceAccepted)
+	if ambiguous := nextPayload[protocol.FaceResult](t, legacy, protocol.TypeFaceResult); ambiguous.ErrorCode != protocol.FaceErrorInvalidRequest {
+		t.Fatalf("ambiguous legacy stream = %+v", ambiguous)
+	}
+}
 
 func TestChatStreamBroadcastEndRecoveryAndOptIn(t *testing.T) {
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{
@@ -19,10 +129,7 @@ func TestChatStreamBroadcastEndRecoveryAndOptIn(t *testing.T) {
 	})
 	fixture := newGatewayFixtureWithProvider(t, 32, provider)
 	createConversation(t, fixture, "stream-conversation")
-	identity := protocol.FaceIdentity{
-		ID: "stream-face", Label: "stream-face",
-		Scopes: []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeHandsRead},
-	}
+	identity := registerTestChatIdentity(t, fixture, "stream-face", protocol.FaceScopeHandsRead)
 	origin := newGatewayTestConnection(32, identity)
 	observerIdentity := identity
 	observerIdentity.ID, observerIdentity.Label = "observer-face", "observer-face"
@@ -164,10 +271,7 @@ func TestChatStreamFailureAndCancellationEndIncomplete(t *testing.T) {
 			fixture := newGatewayFixtureWithProvider(t, 32, provider)
 			conversationID := "incomplete-stream"
 			createConversation(t, fixture, conversationID)
-			identity := protocol.FaceIdentity{
-				ID: "stream-face", Label: "stream-face",
-				Scopes: []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeHandsRead},
-			}
+			identity := registerTestChatIdentity(t, fixture, "stream-face", protocol.FaceScopeHandsRead)
 			state := newGatewayTestConnection(32, identity)
 			fixture.gateway.mu.Lock()
 			fixture.gateway.connections[state.peer] = state

@@ -55,6 +55,28 @@ jobs:
         working-directory: modules/${{ matrix.module }}
         run: go test -race -count=1 -timeout 300s ./...
 
+  task-directory-lock:
+    name: task directory lock / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v4
+        with:
+          go-version-file: modules/half-pi-hand/go.mod
+          cache: true
+          cache-dependency-path: modules/half-pi-hand/go.sum
+
+      - name: Test native task directory lock
+        working-directory: modules/half-pi-hand
+        run: go test -race -count=1 -timeout 60s -run '^TestTaskDirectory' ./internal/taskmanager
+
   # ── Build all binaries ──
   build:
     name: build

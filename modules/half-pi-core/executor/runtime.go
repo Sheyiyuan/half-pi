@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,11 +18,13 @@ import (
 
 const (
 	maxInvocationArgs       = 1 << 20
-	maxInvocationPurpose    = 1024
 	maxInvocationTargetNode = 512
 	maxInvocationRiskLabels = 64
 	maxInvocationRiskLabel  = 128
 )
+
+// MaxInvocationPurposeBytes 限制单个工具调用用途投影的 UTF-8 字节数。
+const MaxInvocationPurposeBytes = 1024
 
 // BackgroundContract 描述后台任务执行契约。
 type BackgroundContract struct {
@@ -40,6 +43,7 @@ type Invocation struct {
 	Background        *BackgroundContract
 	ForceUserApproval bool
 	Purpose           string
+	PurposeIncomplete bool
 	RiskLabels        []string
 }
 
@@ -56,7 +60,28 @@ type FrozenInvocation struct {
 	Background        *BackgroundContract
 	ForceUserApproval bool
 	Purpose           string
+	PurposeIncomplete bool
 	RiskLabels        []string
+	CatalogVersion    CatalogVersion
+	DefinitionDigest  string
+	definition        Tool
+	policyDefinition  Tool
+	catalog           *Catalog
+}
+
+// Definition 返回冻结后的工具合约副本，供审批和展示生成参数投影。
+func (f FrozenInvocation) Definition() (Tool, bool) {
+	return cloneTool(f.definition), f.definition.Name != ""
+}
+
+// PolicyDefinition 返回冻结时从会话目录选中的本地策略工具定义。
+func (f FrozenInvocation) PolicyDefinition() (Tool, bool) {
+	return cloneTool(f.policyDefinition), f.policyDefinition.Name != ""
+}
+
+// FromCatalog 表示冻结调用是否来自该会话目录实例。
+func (f FrozenInvocation) FromCatalog(catalog *Catalog) bool {
+	return f.catalog != nil && f.catalog == catalog
 }
 
 // Freeze 使用进程默认目录校验 schema、规范化 JSON、深拷贝安全字段并计算摘要。
@@ -66,7 +91,7 @@ func (inv Invocation) Freeze() (FrozenInvocation, error) {
 
 // Freeze 按目录中的工具定义校验 schema、规范化 JSON、深拷贝安全字段并计算摘要。
 func (c *Catalog) Freeze(inv Invocation) (FrozenInvocation, error) {
-	tool, ok := c.Find(inv.Tool)
+	tool, ok, version := c.lookupVersion(inv.Tool)
 	if !ok {
 		return FrozenInvocation{}, fmt.Errorf("unknown tool: %s", inv.Tool)
 	}
@@ -74,20 +99,7 @@ func (c *Catalog) Freeze(inv Invocation) (FrozenInvocation, error) {
 	if err != nil {
 		return FrozenInvocation{}, err
 	}
-	args := append(json.RawMessage(nil), inv.Args...)
-	return FrozenInvocation{
-		Meta:              inv.Meta,
-		Tool:              inv.Tool,
-		Args:              args,
-		ArgsDigest:        hashDigest(args),
-		TargetNode:        inv.TargetNode,
-		RunID:             inv.RunID,
-		Timeout:           inv.Timeout,
-		Background:        cloneBackground(inv.Background),
-		ForceUserApproval: inv.ForceUserApproval,
-		Purpose:           inv.Purpose,
-		RiskLabels:        append([]string(nil), inv.RiskLabels...),
-	}, nil
+	return freezeNormalized(inv, tool, tool, c, version), nil
 }
 
 // Authorization 是一次安全审查和可选审批的结果。
@@ -141,6 +153,27 @@ type ToolRuntime struct {
 }
 
 type lifecycleMetaContextKey struct{}
+type catalogVersionContextKey struct{}
+type invocationPurposeContextKey struct{}
+
+type invocationPurpose struct {
+	text       string
+	incomplete bool
+}
+
+// WithCatalogVersion 将模型调用约束到生成该调用时可见的目录版本。
+func WithCatalogVersion(ctx context.Context, version CatalogVersion) context.Context {
+	return context.WithValue(ctx, catalogVersionContextKey{}, version)
+}
+
+// InvocationPurposeFromContext 返回外层工具冻结的用途，供内层远程调用复用。
+func InvocationPurposeFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	purpose, _ := ctx.Value(invocationPurposeContextKey{}).(invocationPurpose)
+	return purpose.text, purpose.incomplete
+}
 
 // WithLifecycleMeta 将当前冻结调用身份绑定到工具 context。
 func WithLifecycleMeta(ctx context.Context, meta lifecycle.Meta) context.Context {
@@ -183,6 +216,11 @@ func (p *PreparedExternal) Frozen() FrozenInvocation { return cloneFrozenInvocat
 
 // Authorization 返回用于生成远程一次性审批证明的结构化裁决。
 func (p *PreparedExternal) Authorization() Authorization { return p.authorization }
+
+// CatalogCurrent 检查等待审批或派发期间会话目录是否发生变化。
+func (p *PreparedExternal) CatalogCurrent() bool {
+	return p != nil && p.runtime != nil && p.runtime.catalog.Version() == p.frozen.CatalogVersion
+}
 
 // ObserveProgress 把外部状态机已接纳的进度接入当前工具 span。
 // 返回 false 表示完整结果 Transformer 要求缓冲，调用方不得把原始进度继续投影给 Face 或普通观察者。
@@ -240,13 +278,13 @@ func (rt *ToolRuntime) Prepare(ctx context.Context, inv Invocation) (*PreparedEx
 		rt.publishInvocationDenied(ctx, inv, "hook_reentrancy", true)
 		return nil, deniedResult("synchronous Hook reentrancy is not allowed", "hook_reentrancy")
 	}
-	tool, ok := rt.catalog.Find(inv.Tool)
+	tool, ok, version := rt.catalog.lookupVersion(inv.Tool)
 	if !ok {
 		inv.Meta = ensureMeta(inv.Meta)
 		rt.publishInvocationDenied(ctx, inv, "unknown_tool", true)
 		return nil, deniedResult("unknown tool: "+inv.Tool, "unknown_tool")
 	}
-	return rt.prepareWithTool(ctx, inv, tool, nil, false)
+	return rt.prepareWithTool(ctx, inv, tool, tool, version, nil)
 }
 
 // PrepareExternal 对由外部权威状态机执行的工具完成相同的 freeze、Guard、审批和 admission audit。
@@ -270,7 +308,8 @@ func (rt *ToolRuntime) PrepareExternal(ctx context.Context, inv Invocation, defi
 		rt.publishInvocationDenied(ctx, inv, "external_digest_required", true)
 		return nil, deniedResult("external execution requires a bound approval digest", "external_digest_required")
 	}
-	prepared, terminal := rt.prepareWithTool(ctx, inv, definition, digest, true)
+	policyDefinition, _, version := rt.catalog.lookupVersion(inv.Tool)
+	prepared, terminal := rt.prepareWithTool(ctx, inv, cloneTool(definition), policyDefinition, version, digest)
 	if prepared == nil {
 		return nil, terminal
 	}
@@ -279,9 +318,12 @@ func (rt *ToolRuntime) PrepareExternal(ctx context.Context, inv Invocation, defi
 	}, Result{}
 }
 
-func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool Tool, digest ExternalDigestFunc, external bool) (*PreparedExecution, Result) {
-
+func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool, policyDefinition Tool, version CatalogVersion, digest ExternalDigestFunc) (*PreparedExecution, Result) {
 	inv.Meta = ensureMeta(inv.Meta)
+	if expected, ok := ctx.Value(catalogVersionContextKey{}).(CatalogVersion); ok && expected != version {
+		rt.publishInvocationDenied(ctx, inv, "tool_catalog_changed", true)
+		return nil, catalogChangedResult()
+	}
 	rt.publish(ctx, lifecycle.PhaseToolProposed, inv.Meta, lifecycle.RedactedEvent{
 		ResourceName: inv.Tool,
 		InputLength:  len(inv.Args),
@@ -295,25 +337,31 @@ func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool
 		return nil, failedResult("tool invocation transform failed", "transform_failed")
 	}
 
-	if external {
+	if digest != nil {
 		if !externalContractMatches(inv, prepared) {
 			rt.publishInvocationDenied(ctx, prepared, "external_contract_changed", false)
 			return nil, failedResult("external tool transformer changed the bound execution contract", "external_contract_changed")
 		}
 	} else {
 		var found bool
-		tool, found = rt.catalog.Find(prepared.Tool)
+		var current CatalogVersion
+		tool, found, current = rt.catalog.lookupVersion(prepared.Tool)
+		if version != current {
+			rt.publishInvocationDenied(ctx, prepared, "tool_catalog_changed", false)
+			return nil, catalogChangedResult()
+		}
 		if !found {
 			rt.publishInvocationDenied(ctx, prepared, "unknown_transformed_tool", false)
 			return nil, failedResult("unknown transformed tool: "+prepared.Tool, "unknown_transformed_tool")
 		}
+		policyDefinition = tool
 	}
 	prepared, err = normalizeInvocation(prepared, tool)
 	if err != nil {
 		rt.publishInvocationDenied(ctx, prepared, "freeze_error", false)
 		return nil, failedResult(err.Error(), "freeze_error")
 	}
-	frozen := freezeNormalized(prepared)
+	frozen := freezeNormalized(prepared, tool, policyDefinition, rt.catalog, version)
 	if digest != nil {
 		approvalDigest, digestErr := digest(cloneFrozenInvocation(frozen))
 		if digestErr != nil || approvalDigest == "" {
@@ -322,9 +370,8 @@ func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool
 		}
 		frozen.ApprovalDigest = approvalDigest
 	}
-	rt.publish(ctx, lifecycle.PhaseToolFrozen, frozen.Meta, lifecycle.RedactedEvent{
+	rt.publishFrozenInput(ctx, lifecycle.PhaseToolFrozen, frozen, lifecycle.RedactedEvent{
 		ResourceName: frozen.Tool, InputLength: len(frozen.Args), InputDigest: frozen.ArgsDigest, RunID: frozen.RunID,
-		Sensitive: map[string]any{"args": append(json.RawMessage(nil), frozen.Args...)},
 	})
 
 	verdict, guardReason := rt.runGuards(ctx, lifecycle.PhaseToolBeforeExecute, frozen)
@@ -340,6 +387,10 @@ func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool
 	}
 
 	authorization := rt.authorize(ctx, frozen)
+	if rt.catalog.Version() != version {
+		rt.publishDenied(ctx, frozen, "tool_catalog_changed")
+		return nil, catalogChangedResult()
+	}
 	if !authorization.Allowed {
 		reason := authorization.Reason
 		if reason == "" {
@@ -355,6 +406,7 @@ func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool
 		Decision:   authorization.Decision,
 		ReasonCode: authorization.ReasonCode, RuleID: authorization.RuleID, PolicyVersion: authorization.PolicyVersion,
 		ApprovalID: authorization.ApprovalID, RunID: frozen.RunID,
+		Details: frozen.catalogAuditDetails(),
 	}); err != nil {
 		rt.publishDenied(ctx, frozen, "audit_admission_failed")
 		return nil, deniedResult("security admission audit failed", "audit_admission_failed")
@@ -380,6 +432,10 @@ func (p *PreparedExecution) Execute(ctx context.Context) Result {
 		ctx = context.Background()
 	}
 	rt, frozen, authorization := p.runtime, p.frozen, p.authorization
+	if rt.catalog.Version() != frozen.CatalogVersion {
+		rt.publishDenied(ctx, frozen, "tool_catalog_changed")
+		return withCompactProjection(catalogChangedResult())
+	}
 	result := rt.executeTool(ctx, p.tool, frozen)
 	return rt.finish(ctx, frozen, authorization, result)
 }
@@ -400,16 +456,16 @@ func (p *PreparedExternal) Complete(ctx context.Context, result Result) Result {
 
 func (rt *ToolRuntime) finish(ctx context.Context, frozen FrozenInvocation, authorization Authorization, result Result) Result {
 	result = rt.transformResult(ctx, frozen, result)
+	details := frozen.catalogAuditDetails()
+	details["execution_outcome"] = result.ExecutionOutcome
+	details["delivery_outcome"] = result.DeliveryOutcome
 	if err := rt.commitAudit(ctx, lifecycle.PhaseToolFinished, lifecycle.AuditMutation{
 		Meta: frozen.Meta, ActionKind: "tool", ResourceName: frozen.Tool,
 		TargetNode: frozen.TargetNode, InputDigest: authorizationDigest(frozen), RiskLabels: append([]string(nil), frozen.RiskLabels...),
 		Decision:   string(result.ExecutionOutcome),
 		ReasonCode: result.ErrorCode, RuleID: authorization.RuleID, PolicyVersion: authorization.PolicyVersion,
 		ApprovalID: authorization.ApprovalID, RunID: frozen.RunID,
-		Details: map[string]any{
-			"execution_outcome": result.ExecutionOutcome,
-			"delivery_outcome":  result.DeliveryOutcome,
-		},
+		Details: details,
 	}); err != nil {
 		result.AuditDegraded = true
 		result.DeliveryOutcome = lifecycle.OutcomeFailed
@@ -463,9 +519,8 @@ func (rt *ToolRuntime) executeTool(ctx context.Context, tool Tool, frozen Frozen
 	if tool.Execute == nil {
 		return failedResult(fmt.Sprintf("tool %s has no execute function", frozen.Tool), "no_execute")
 	}
-	rt.publish(ctx, lifecycle.PhaseToolStarted, frozen.Meta, lifecycle.RedactedEvent{
+	rt.publishFrozenInput(ctx, lifecycle.PhaseToolStarted, frozen, lifecycle.RedactedEvent{
 		ResourceName: frozen.Tool, InputDigest: frozen.ArgsDigest, RunID: frozen.RunID,
-		Sensitive: map[string]any{"args": append(json.RawMessage(nil), frozen.Args...)},
 	})
 
 	execCtx := ctx
@@ -475,6 +530,9 @@ func (rt *ToolRuntime) executeTool(ctx context.Context, tool Tool, frozen Frozen
 		defer cancel()
 	}
 	execCtx = WithLifecycleMeta(execCtx, frozen.Meta)
+	execCtx = context.WithValue(execCtx, invocationPurposeContextKey{}, invocationPurpose{
+		text: frozen.Purpose, incomplete: frozen.PurposeIncomplete,
+	})
 	parentProgress := progressFunc(execCtx)
 	forwardProgress := !rt.requiresBufferedResult(frozen.Meta)
 	execCtx = WithProgress(execCtx, func(progress Progress) {
@@ -572,6 +630,7 @@ func (rt *ToolRuntime) transformInvocation(ctx context.Context, inv Invocation, 
 	if inv.ForceUserApproval && !transformed.ForceUserApproval {
 		return Invocation{}, fmt.Errorf("transformer removed required user approval")
 	}
+	transformed.PurposeIncomplete = transformed.PurposeIncomplete || inv.PurposeIncomplete
 	if ownedConfirmRequired {
 		confirmed, confirmErr := explicitConfirm(transformed.Args)
 		if confirmErr != nil {
@@ -724,12 +783,11 @@ func (rt *ToolRuntime) publishDenied(ctx context.Context, frozen FrozenInvocatio
 	_ = rt.commitAudit(ctx, lifecycle.PhaseToolDenied, lifecycle.AuditMutation{
 		Meta: frozen.Meta, ActionKind: "tool", ResourceName: frozen.Tool,
 		TargetNode: frozen.TargetNode, InputDigest: authorizationDigest(frozen), RiskLabels: append([]string(nil), frozen.RiskLabels...),
-		Decision: "deny", ReasonCode: reasonCode, RunID: frozen.RunID,
+		Decision: "deny", ReasonCode: reasonCode, RunID: frozen.RunID, Details: frozen.catalogAuditDetails(),
 	})
-	rt.publish(ctx, lifecycle.PhaseToolDenied, frozen.Meta, lifecycle.RedactedEvent{
+	rt.publishFrozenInput(ctx, lifecycle.PhaseToolDenied, frozen, lifecycle.RedactedEvent{
 		Outcome: lifecycle.OutcomeDenied, ResourceName: frozen.Tool, InputDigest: authorizationDigest(frozen),
 		ReasonCode: reasonCode, RunID: frozen.RunID,
-		Sensitive: map[string]any{"args": append(json.RawMessage(nil), frozen.Args...)},
 	})
 }
 
@@ -787,6 +845,16 @@ func (rt *ToolRuntime) publish(ctx context.Context, phase lifecycle.Phase, base 
 	rt.registry.Publish(ctx, event)
 }
 
+func (rt *ToolRuntime) publishFrozenInput(ctx context.Context, phase lifecycle.Phase, frozen FrozenInvocation, event lifecycle.RedactedEvent) {
+	if rt.registry == nil {
+		return
+	}
+	event.Sensitive = map[string]any{"args": append(json.RawMessage(nil), frozen.Args...)}
+	if view, err := ProjectDisplayArgs(frozen.definition, frozen.Args); err == nil {
+		event.Sensitive["display_args"] = view
+	}
+	rt.publish(ctx, phase, frozen.Meta, event)
+}
 func callGuard(ctx context.Context, binding lifecycle.GuardBinding, action lifecycle.FrozenAction) (verdict lifecycle.Verdict, err error) {
 	hookCtx, cancel := context.WithTimeout(ctx, binding.Registration.Timeout)
 	defer cancel()
@@ -884,7 +952,7 @@ func parseInvocation(inv Invocation, tool Tool) (Invocation, bool, map[string]an
 	if !utf8.ValidString(inv.TargetNode) || len(inv.TargetNode) > maxInvocationTargetNode {
 		return Invocation{}, false, nil, fmt.Errorf("tool %s target node is invalid or too long", inv.Tool)
 	}
-	if !utf8.ValidString(inv.Purpose) || len(inv.Purpose) > maxInvocationPurpose {
+	if !utf8.ValidString(inv.Purpose) || len(inv.Purpose) > MaxInvocationPurposeBytes {
 		return Invocation{}, false, nil, fmt.Errorf("tool %s purpose is invalid or too long", inv.Tool)
 	}
 	if len(inv.RiskLabels) > maxInvocationRiskLabels {
@@ -952,7 +1020,7 @@ func decodeInvocationArgs(toolName string, raw json.RawMessage) (map[string]any,
 	if err := decoder.Decode(&args); err != nil {
 		return nil, fmt.Errorf("invalid args JSON for tool %s: %w", toolName, err)
 	}
-	if args == nil || decoder.Decode(&struct{}{}) == nil {
+	if args == nil || decoder.Decode(&struct{}{}) != io.EOF {
 		return nil, fmt.Errorf("invalid args JSON for tool %s: expected one object", toolName)
 	}
 	return args, nil
@@ -1013,7 +1081,8 @@ func invocationFields(inv Invocation) map[string]any {
 		"tool": inv.Tool, "args": append(json.RawMessage(nil), inv.Args...), "target_node": inv.TargetNode,
 		"run_id": inv.RunID, "timeout": inv.Timeout, "background": cloneBackground(inv.Background),
 		"force_user_approval": inv.ForceUserApproval, "purpose": inv.Purpose,
-		"risk_labels": append([]string(nil), inv.RiskLabels...),
+		"purpose_incomplete": inv.PurposeIncomplete,
+		"risk_labels":        append([]string(nil), inv.RiskLabels...),
 	}
 }
 
@@ -1033,6 +1102,7 @@ func invocationFromFields(meta lifecycle.Meta, fields map[string]any) (Invocatio
 	inv.Background, _ = fields["background"].(*BackgroundContract)
 	inv.ForceUserApproval, _ = fields["force_user_approval"].(bool)
 	inv.Purpose, _ = fields["purpose"].(string)
+	inv.PurposeIncomplete, _ = fields["purpose_incomplete"].(bool)
 	inv.RiskLabels, _ = fields["risk_labels"].([]string)
 	return inv, nil
 }
@@ -1079,13 +1149,23 @@ func backgroundContractsEqual(a, b *BackgroundContract) bool {
 	return *a == *b
 }
 
-func freezeNormalized(inv Invocation) FrozenInvocation {
+func freezeNormalized(inv Invocation, definition, policyDefinition Tool, catalog *Catalog, version CatalogVersion) FrozenInvocation {
 	args := append(json.RawMessage(nil), inv.Args...)
 	return FrozenInvocation{
 		Meta: inv.Meta, Tool: inv.Tool, Args: args, ArgsDigest: hashDigest(args),
 		TargetNode: inv.TargetNode, RunID: inv.RunID, Timeout: inv.Timeout,
 		Background: cloneBackground(inv.Background), ForceUserApproval: inv.ForceUserApproval,
-		Purpose: inv.Purpose, RiskLabels: append([]string(nil), inv.RiskLabels...),
+		Purpose: inv.Purpose, PurposeIncomplete: inv.PurposeIncomplete, RiskLabels: append([]string(nil), inv.RiskLabels...),
+		CatalogVersion: version, DefinitionDigest: toolContractDigest(definition),
+		definition: definition, policyDefinition: policyDefinition, catalog: catalog,
+	}
+}
+
+func (f FrozenInvocation) catalogAuditDetails() map[string]any {
+	return map[string]any{
+		"tool_catalog_revision":  f.CatalogVersion.Revision,
+		"tool_catalog_digest":    f.CatalogVersion.Digest,
+		"tool_definition_digest": f.DefinitionDigest,
 	}
 }
 
@@ -1130,6 +1210,10 @@ func deniedResult(reason, code string) Result {
 		ExecutionOutcome: ExecutionFailed, DeliveryOutcome: lifecycle.OutcomeDenied,
 		Output: "operation denied: " + reason, ErrorCode: code,
 	}
+}
+
+func catalogChangedResult() Result {
+	return deniedResult("tool catalog changed; start a new tool call", "tool_catalog_changed")
 }
 
 func cancelledResult(err error) Result {

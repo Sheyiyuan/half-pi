@@ -14,6 +14,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/client"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/headless"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/reportfollow"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-face/internal/tui"
 )
 
@@ -35,6 +36,8 @@ func run(ctx context.Context, args []string, input io.Reader, output, logs io.Wr
 	applicationKey := flags.String("application-key", "", "Face application key")
 	id := flags.String("id", "", "Face credential label")
 	mode := flags.String("mode", "", "Face mode")
+	conversation := flags.String("conversation", "", "report-follow conversation ID")
+	cursorFile := flags.String("cursor-file", "", "report-follow checkpoint file")
 	showVersion := flags.Bool("version", false, "print version")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -73,8 +76,13 @@ func run(ctx context.Context, args []string, input io.Reader, output, logs io.Wr
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
+	if cfg.Face.Mode != config.ModeReportFollow && (*conversation != "" || *cursorFile != "") {
+		return fmt.Errorf("--conversation and --cursor-file require report-follow mode")
+	}
 	dialer := client.NewDialer(cfg)
 	switch cfg.Face.Mode {
+	case config.ModeReportFollow:
+		return reportfollow.Run(ctx, dialer, cfg.Server.URL, *conversation, *cursorFile, output, logs)
 	case config.ModeHeadless:
 		conn, err := dialer.Connect(ctx)
 		if err != nil {

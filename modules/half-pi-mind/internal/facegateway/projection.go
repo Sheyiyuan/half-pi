@@ -37,20 +37,16 @@ func conversationName(session store.Session) string {
 }
 
 func (g *Gateway) snapshot(identity protocol.FaceIdentity, conversationID string) (protocol.ConversationSnapshot, error) {
-	return g.snapshotWithMode(identity, conversationID, defaultDetailMode(identity))
+	return g.snapshotForRequest(identity, conversationID, "", faceHistoryView{detailMode: defaultDetailMode(identity)})
 }
 
-func (g *Gateway) snapshotWithMode(identity protocol.FaceIdentity, conversationID string, detailMode protocol.FaceDetailMode) (protocol.ConversationSnapshot, error) {
+func (g *Gateway) snapshotForRequest(identity protocol.FaceIdentity, conversationID, requestID string, view faceHistoryView) (protocol.ConversationSnapshot, error) {
 	session, err := g.store.GetSession(conversationID)
 	if err != nil {
 		return protocol.ConversationSnapshot{}, err
 	}
 	if session == nil || session.GroupID != g.conversations.GroupID() {
 		return protocol.ConversationSnapshot{}, fmt.Errorf("conversation %q not found", conversationID)
-	}
-	messages, err := g.store.GetMessages(conversationID)
-	if err != nil {
-		return protocol.ConversationSnapshot{}, err
 	}
 	activeRuns, err := g.activeRuns(conversationID)
 	if err != nil {
@@ -59,7 +55,7 @@ func (g *Gateway) snapshotWithMode(identity protocol.FaceIdentity, conversationI
 	snapshot := protocol.ConversationSnapshot{
 		ConversationID: conversationID, Name: conversationName(*session), Mode: session.Mode,
 		ActiveHand:   session.ActiveHand,
-		Messages:     make([]protocol.FaceMessage, 0, len(messages)),
+		Messages:     []protocol.FaceMessage{},
 		PendingChats: []protocol.ChatSummary{}, PendingApprovals: []protocol.ApprovalSummary{},
 		ActiveRuns: activeRuns, Tasks: []protocol.TaskSummary{},
 		SnapshotVersion: g.version.Load(),
@@ -72,21 +68,12 @@ func (g *Gateway) snapshotWithMode(identity protocol.FaceIdentity, conversationI
 		if err != nil {
 			return protocol.ConversationSnapshot{}, err
 		}
-		snapshot.PendingApprovals = make([]protocol.ApprovalSummary, len(pending))
-		for index := range pending {
-			snapshot.PendingApprovals[index] = projectApprovalForDetailMode(pending[index], detailMode)
+		showDelegationApprovals := view.delegationApprovals && g.canCurrentFaceResolveDelegationApproval(identity)
+		for _, request := range pending {
+			if request.Delegation == nil || showDelegationApprovals {
+				snapshot.PendingApprovals = append(snapshot.PendingApprovals, projectApprovalForDetailMode(request, view.detailMode))
+			}
 		}
-	}
-	for _, message := range messages {
-		snapshot.Messages = append(snapshot.Messages, projectMessage(message))
-	}
-	toolHistory, err := g.store.ListToolDisplayProjections(conversationID)
-	if err != nil {
-		return protocol.ConversationSnapshot{}, err
-	}
-	snapshot.ToolHistory = make([]protocol.ToolHistoryProjection, 0, len(toolHistory))
-	for _, projection := range toolHistory {
-		snapshot.ToolHistory = append(snapshot.ToolHistory, projectToolHistory(projection, detailMode))
 	}
 	if hasScope(identity, protocol.FaceScopeTasksRead) {
 		tasks, err := g.tasks.List(conversationID)
@@ -96,14 +83,18 @@ func (g *Gateway) snapshotWithMode(identity protocol.FaceIdentity, conversationI
 		snapshot.Tasks, snapshot.TaskHistoryTruncated = snapshotTasks(tasks, protocol.DefaultFaceTaskHistoryLimit)
 		snapshot.TaskHistoryLimit = protocol.DefaultFaceTaskHistoryLimit
 	}
-	return snapshot, nil
+	return g.fillSnapshotHistory(requestID, snapshot, view)
 }
 
-func projectToolHistory(record store.ToolDisplayProjection, detailMode protocol.FaceDetailMode) protocol.ToolHistoryProjection {
+func projectToolHistory(record store.ToolDisplayProjection, detailMode protocol.FaceDetailMode, resultBlocks bool) protocol.ToolHistoryProjection {
 	args, result := record.Args, record.Result
 	projectionVersion := record.ProjectionVersion
 	if detailMode != protocol.FaceDetailModeTransparent || record.DetailMode != protocol.FaceDetailModeTransparent {
 		args, result, projectionVersion = nil, nil, ""
+	} else if !resultBlocks && result != nil && len(result.Blocks) != 0 {
+		plainResult := *result
+		plainResult.Blocks = nil
+		result = &plainResult
 	}
 	var completedAt *time.Time
 	if !record.CompletedAt.IsZero() {
@@ -129,8 +120,12 @@ func projectApprovalForDetailMode(request protocol.ApprovalRequest, detailMode p
 }
 
 func projectMessage(message store.Message) protocol.FaceMessage {
+	content := message.Content
+	if message.Role == "tool" {
+		content = protocol.FaceToolHistorySummary
+	}
 	return protocol.FaceMessage{
-		ID: message.ID, Role: message.Role, Content: message.Content, RequestID: message.RequestID,
+		ID: message.ID, Role: message.Role, Content: content, RequestID: message.RequestID,
 		ToolID: message.ToolID, Seq: message.Seq, CreatedAt: message.CreatedAt,
 	}
 }

@@ -3,7 +3,6 @@ package lifecycle
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/events"
@@ -160,13 +159,8 @@ func projectToolLogData(ctx context.Context, event corelifecycle.RedactedEvent) 
 	transparent := requestctx.ToolDetailMode(ctx) == "transparent"
 	switch event.Phase {
 	case corelifecycle.PhaseToolFrozen, corelifecycle.PhaseToolDenied, corelifecycle.PhaseToolStarted:
-		raw, ok := event.Sensitive["args"].(json.RawMessage)
+		view, ok := event.Sensitive["display_args"].(coreexec.DisplayArgs)
 		if !ok {
-			return data
-		}
-		tool, _ := coreexec.FindTool(event.ResourceName)
-		view, err := coreexec.ProjectDisplayArgs(tool, raw)
-		if err != nil {
 			return data
 		}
 		data["args_bytes"], data["args_truncated"], data["scan_warnings"] = view.Bytes, view.Truncated, view.Warnings

@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
@@ -42,6 +43,7 @@ type ToolFactInput struct {
 type ToolFactProjector struct{}
 
 type storedToolProjection struct {
+	EvidenceID     string         `json:"evidence_id,omitempty"`
 	Facts          map[string]any `json:"facts"`
 	OutputBytes    int            `json:"output_bytes"`
 	OutputDigest   string         `json:"output_digest"`
@@ -71,6 +73,7 @@ type projectedToolResult struct {
 	Success        *bool          `json:"success,omitempty"`
 	ReasonCategory string         `json:"reason_category,omitempty"`
 	OutputBytes    *int           `json:"output_bytes,omitempty"`
+	EvidenceID     string         `json:"evidence_id,omitempty"`
 	Facts          map[string]any `json:"facts,omitempty"`
 }
 
@@ -81,6 +84,11 @@ type toolCallBinding struct {
 
 // ProjectToolResult 生成与实际持久化工具文本绑定的规范 JSON；策略失败时返回合法 omit 投影。
 func ProjectToolResult(tool string, result *executor.ToolResult, persistedOutput string) string {
+	return ProjectToolResultInCatalog(executor.DefaultCatalog(), tool, result, persistedOutput, "")
+}
+
+// ProjectToolResultInCatalog 按当前会话目录投影工具事实，并保留可召回的证据标识。
+func ProjectToolResultInCatalog(catalog *executor.Catalog, tool string, result *executor.ToolResult, persistedOutput, evidenceID string) string {
 	if result == nil {
 		return mustOmitProjection(tool, persistedOutput)
 	}
@@ -89,7 +97,8 @@ func ProjectToolResult(tool string, result *executor.ToolResult, persistedOutput
 		Tool: tool, Success: result.Success, ReasonCategory: result.CompactReason,
 		OutputBytes: len(persistedOutput), OutputDigest: contentDigest(persistedOutput), CandidateFacts: candidates,
 	}
-	projected, err := (ToolFactProjector{}).ProjectToolResult(input)
+	_, registered := catalog.Find(tool)
+	projected, err := projectToolResult(input, registered, evidenceID)
 	if err != nil {
 		return mustOmitProjection(tool, persistedOutput)
 	}
@@ -98,18 +107,26 @@ func ProjectToolResult(tool string, result *executor.ToolResult, persistedOutput
 
 // ProjectToolResult 应用中央字段策略并返回规范 JSON。
 func (ToolFactProjector) ProjectToolResult(input ToolFactInput) (json.RawMessage, error) {
+	_, registered := executor.FindTool(input.Tool)
+	return projectToolResult(input, registered, "")
+}
+
+func projectToolResult(input ToolFactInput, registered bool, evidenceID string) (json.RawMessage, error) {
 	if input.Tool == "" || len(input.Tool) > 128 || input.OutputBytes < 0 || !sha256DigestPattern.MatchString(input.OutputDigest) {
 		return nil, fmt.Errorf("invalid tool projection metadata")
 	}
-	if _, registered := executor.FindTool(input.Tool); !registered {
+	if !registered {
 		input.CandidateFacts = nil
+	}
+	if evidenceID != "" && !protocol.ValidToolOutputID(evidenceID) {
+		return nil, fmt.Errorf("invalid tool output reference")
 	}
 	reason := normalizeReason(input.Success, input.ReasonCategory)
 	facts := projectFacts(input.Tool, input.CandidateFacts)
 	projection := storedToolProjection{
 		Version: ToolProjectionVersion, Tool: input.Tool, Success: input.Success,
 		ReasonCategory: reason, OutputBytes: input.OutputBytes, OutputDigest: input.OutputDigest,
-		Facts: facts,
+		Facts: facts, EvidenceID: evidenceID,
 	}
 	encoded, err := json.Marshal(projection)
 	if err != nil {
@@ -191,7 +208,7 @@ func providerToolProjection(binding toolCallBinding, message store.Message) *pro
 	return &projectedToolResult{
 		Order: binding.order, Tool: binding.tool, Omitted: true,
 		Success: &success, ReasonCategory: projection.ReasonCategory, OutputBytes: &outputBytes,
-		Facts: cloneFacts(projection.Facts),
+		Facts: cloneFacts(projection.Facts), EvidenceID: projection.EvidenceID,
 	}
 }
 
@@ -216,6 +233,7 @@ func decodeStoredToolProjection(raw string) (storedToolProjection, error) {
 	if projection.Version != ToolProjectionVersion || projection.Tool == "" || projection.OutputBytes < 0 ||
 		!sha256DigestPattern.MatchString(projection.OutputDigest) ||
 		projection.ReasonCategory != normalizeReason(projection.Success, projection.ReasonCategory) ||
+		(projection.EvidenceID != "" && !protocol.ValidToolOutputID(projection.EvidenceID)) ||
 		!validStoredFacts(projection.Facts) {
 		return storedToolProjection{}, fmt.Errorf("invalid tool projection")
 	}

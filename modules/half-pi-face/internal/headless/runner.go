@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
@@ -22,6 +23,26 @@ type inputLine struct {
 type incoming struct {
 	env protocol.Envelope
 	err error
+}
+
+type detailQuery struct {
+	conversation string
+	operation    protocol.FaceOperation
+	output       protocol.FaceToolOutputRead
+	outputList   protocol.FaceToolOutputList
+	delegation   string
+	delegations  protocol.FaceDelegationList
+	ruleAnalysis protocol.FaceRuleAnalysisSet
+	accept       []string
+}
+
+type negotiatedDetails struct {
+	delegations             bool
+	reports                 bool
+	ruleReports             bool
+	ruleAnalysis            bool
+	delegationApprovals     bool
+	delegationApprovalState bool
 }
 
 // Run 将 JSONL command 转发到 Mind，并把正式入站 envelope 输出为 JSONL。
@@ -43,6 +64,8 @@ func Run(ctx context.Context, conn client.Connection, input io.Reader, output io
 	defer cancel()
 	lines := scanLines(runCtx, input)
 	messages := readMessages(runCtx, conn)
+	detailRequests := make(map[string]detailQuery)
+	var negotiated negotiatedDetails
 	lineNumber := 0
 	for {
 		select {
@@ -63,6 +86,12 @@ func Run(ctx context.Context, conn client.Connection, input io.Reader, output io
 			if err != nil {
 				return fmt.Errorf("command line %d: %w", lineNumber, err)
 			}
+			if requestID, detail, tracked := pendingDetailQuery(env); tracked {
+				if _, pending := detailRequests[requestID]; pending || len(detailRequests) >= 256 {
+					return fmt.Errorf("command line %d: detail request is duplicate or exceeds the in-flight limit", lineNumber)
+				}
+				detailRequests[requestID] = detail
+			}
 			if err := conn.Send(env); err != nil {
 				return fmt.Errorf("send command line %d: %w", lineNumber, err)
 			}
@@ -79,11 +108,257 @@ func Run(ctx context.Context, conn client.Connection, input io.Reader, output io
 			if err := protocol.ValidateFacePayload(message.env.Type, message.env.Payload); err != nil {
 				return fmt.Errorf("Mind sent invalid Face payload: %w", err)
 			}
+			if err := validateDetailResponse(message.env, detailRequests, &negotiated); err != nil {
+				return err
+			}
 			if err := encoder.Encode(message.env); err != nil {
 				return fmt.Errorf("write Mind message: %w", err)
 			}
 		}
 	}
+}
+
+func pendingDetailQuery(env protocol.Envelope) (string, detailQuery, bool) {
+	switch env.Type {
+	case protocol.TypeFaceCapabilitiesGet:
+		query, _ := protocol.DecodePayload[protocol.FaceCapabilitiesGet](&env)
+		return query.RequestID, detailQuery{operation: protocol.FaceOperationCapabilitiesGet, accept: query.AcceptFeatures}, true
+	case protocol.TypeFaceReportList:
+		query, _ := protocol.DecodePayload[protocol.FaceReportList](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationReportList}, true
+	case protocol.TypeFaceDelegationList:
+		query, _ := protocol.DecodePayload[protocol.FaceDelegationList](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationDelegationList, delegations: query}, true
+	case protocol.TypeFaceDelegationGet:
+		query, _ := protocol.DecodePayload[protocol.FaceDelegationGet](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationDelegationGet, delegation: query.DelegationID}, true
+	case protocol.TypeFaceDelegationCancel:
+		query, _ := protocol.DecodePayload[protocol.FaceDelegationCancel](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationDelegationCancel, delegation: query.DelegationID}, true
+	case protocol.TypeFaceRuleAnalysisSet:
+		query, _ := protocol.DecodePayload[protocol.FaceRuleAnalysisSet](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationRuleAnalysisSet, ruleAnalysis: query}, true
+	case protocol.TypeFaceToolOutputRead:
+		query, _ := protocol.DecodePayload[protocol.FaceToolOutputRead](&env)
+		return query.RequestID, detailQuery{
+			conversation: query.ConversationID, operation: protocol.FaceOperationToolOutputRead, output: query,
+		}, true
+	case protocol.TypeFaceToolOutputList:
+		query, _ := protocol.DecodePayload[protocol.FaceToolOutputList](&env)
+		return query.RequestID, detailQuery{
+			conversation: query.ConversationID, operation: protocol.FaceOperationToolOutputList, outputList: query,
+		}, true
+	default:
+		return "", detailQuery{}, false
+	}
+}
+
+func validateDetailResponse(env protocol.Envelope, pending map[string]detailQuery, negotiated *negotiatedDetails) error {
+	switch env.Type {
+	case protocol.TypeFaceAccepted:
+		accepted, _ := protocol.DecodePayload[protocol.FaceAccepted](&env)
+		detail, expected := pending[accepted.RequestID]
+		if (expected || delegationOperation(accepted.Operation) || accepted.Operation == protocol.FaceOperationReportList ||
+			accepted.Operation == protocol.FaceOperationRuleAnalysisSet ||
+			accepted.Operation == protocol.FaceOperationToolOutputRead || accepted.Operation == protocol.FaceOperationToolOutputList) &&
+			(!expected || accepted.Operation != detail.operation || detail.conversation != accepted.ConversationID) {
+			return fmt.Errorf("Mind sent an uncorrelated detail acceptance")
+		}
+	case protocol.TypeFaceResult:
+		result, _ := protocol.DecodePayload[protocol.FaceResult](&env)
+		detail, expected := pending[result.RequestID]
+		if !expected {
+			return nil
+		}
+		if result.ConversationID != detail.conversation {
+			return fmt.Errorf("Mind sent an uncorrelated detail result")
+		}
+		if result.Status == protocol.FaceResultSucceeded {
+			if err := validateDetailResult(result.Data, detail); err != nil {
+				return err
+			}
+			if err := negotiated.validateResult(result.Data, detail); err != nil {
+				return err
+			}
+		}
+		delete(pending, result.RequestID)
+	case protocol.TypeFaceError:
+		failure, _ := protocol.DecodePayload[protocol.FaceError](&env)
+		if detail, expected := pending[failure.RequestID]; expected {
+			if detail.conversation != failure.ConversationID {
+				return fmt.Errorf("Mind sent an uncorrelated detail error")
+			}
+			delete(pending, failure.RequestID)
+		}
+	case protocol.TypeFaceSnapshot:
+		if !negotiated.delegationApprovals {
+			snapshot, _ := protocol.DecodePayload[protocol.FaceSnapshot](&env)
+			for _, item := range snapshot.Snapshot.PendingApprovals {
+				if item.Delegation != nil {
+					return fmt.Errorf("Mind sent an unnegotiated delegation approval in a snapshot")
+				}
+			}
+		}
+	case protocol.TypeFaceEvent:
+		event, _ := protocol.DecodePayload[protocol.FaceEvent](&env)
+		switch event.Type {
+		case protocol.FaceEventDelegationChanged:
+			if !negotiated.delegations {
+				return fmt.Errorf("Mind sent an unnegotiated delegation event")
+			}
+		case protocol.FaceEventReportChanged:
+			data, _ := protocol.StrictDecode[protocol.FaceReportChangedEventData](event.Data)
+			if data.SubjectKind == protocol.FaceReportSubjectDelegation && (!negotiated.reports || !negotiated.delegations) {
+				return fmt.Errorf("Mind sent an unnegotiated delegation report event")
+			}
+			if data.SubjectKind == protocol.FaceReportSubjectRuleTrigger && !negotiated.ruleReports {
+				return fmt.Errorf("Mind sent an unnegotiated rule report event")
+			}
+		case protocol.FaceEventApprovalRequested:
+			data, _ := protocol.StrictDecode[protocol.ApprovalRequestedEventData](event.Data)
+			if data.Delegation != nil && !negotiated.delegationApprovals {
+				return fmt.Errorf("Mind sent an unnegotiated delegation approval event")
+			}
+		case protocol.FaceEventApprovalResolved:
+			data, _ := protocol.StrictDecode[protocol.ApprovalResolvedEventData](event.Data)
+			if data.Delegation != nil && !negotiated.delegationApprovals {
+				return fmt.Errorf("Mind sent an unnegotiated delegation approval event")
+			}
+		}
+	}
+	return nil
+}
+
+func validateDetailResult(data json.RawMessage, detail detailQuery) error {
+	if err := protocol.ValidateFaceResultData(detail.operation, data); err != nil {
+		if detail.operation == protocol.FaceOperationReportList {
+			return fmt.Errorf("Mind sent invalid report result data: %w", err)
+		}
+		return fmt.Errorf("Mind sent invalid %s result data: %w", detail.operation, err)
+	}
+	switch detail.operation {
+	case protocol.FaceOperationDelegationList:
+		page, _ := protocol.StrictDecode[protocol.FaceDelegationListResult](data)
+		limit := detail.delegations.Limit
+		if limit == 0 {
+			limit = protocol.DefaultFaceDelegationListLimit
+		}
+		if len(page.Delegations) > limit || page.NextCursor != "" && page.NextCursor == detail.delegations.Cursor {
+			return fmt.Errorf("Mind sent an uncorrelated delegation page")
+		}
+		for _, delegation := range page.Delegations {
+			if detail.delegations.ParentChatID != "" && delegation.ParentChatID != detail.delegations.ParentChatID {
+				return fmt.Errorf("Mind sent a delegation for an unrelated parent Chat")
+			}
+		}
+	case protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
+		delegation, _ := protocol.StrictDecode[protocol.FaceDelegation](data)
+		if delegation.DelegationID != detail.delegation {
+			return fmt.Errorf("Mind sent an uncorrelated delegation result")
+		}
+	case protocol.FaceOperationRuleAnalysisSet:
+		grant, _ := protocol.StrictDecode[protocol.FaceRuleAnalysisSetResult](data)
+		request := detail.ruleAnalysis
+		if grant.RuleID != request.RuleID || grant.Revision != request.ExpectedRevision+1 || grant.Enabled != request.Enabled ||
+			grant.AllowResult != request.AllowResult || grant.Enabled && (request.ExpiresAt == nil || grant.ExpiresAt.UnixMilli() != request.ExpiresAt.UnixMilli()) {
+			return fmt.Errorf("Mind sent an uncorrelated rule analysis grant")
+		}
+	}
+	if detail.operation == protocol.FaceOperationToolOutputRead {
+		var page protocol.ToolOutputPage
+		if err := json.Unmarshal(data, &page); err != nil {
+			return fmt.Errorf("decode tool output page: %w", err)
+		}
+		limit := detail.output.Limit
+		if limit == 0 {
+			limit = 4096
+		}
+		if page.OutputID != detail.output.OutputID ||
+			page.Status == protocol.ToolOutputAvailable && (page.Offset != detail.output.Offset || len(page.Details) > limit) {
+			return fmt.Errorf("Mind sent an uncorrelated tool output page")
+		}
+	}
+	if detail.operation == protocol.FaceOperationToolOutputList {
+		var page protocol.FaceToolOutputListResult
+		if err := json.Unmarshal(data, &page); err != nil {
+			return fmt.Errorf("decode tool output list: %w", err)
+		}
+		limit := detail.outputList.Limit
+		if limit == 0 {
+			limit = 32
+		}
+		if len(page.Outputs) > limit || (len(page.Outputs) > 0 && detail.outputList.BeforeSeq != 0 &&
+			page.Outputs[0].MessageSeq >= detail.outputList.BeforeSeq) {
+			return fmt.Errorf("Mind sent an uncorrelated tool output list")
+		}
+	}
+	return nil
+}
+
+func delegationOperation(operation protocol.FaceOperation) bool {
+	switch operation {
+	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
+		return true
+	default:
+		return false
+	}
+}
+
+func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQuery) error {
+	switch detail.operation {
+	case protocol.FaceOperationCapabilitiesGet:
+		caps, _ := protocol.StrictDecode[protocol.FaceCapabilitiesResult](data)
+		n.delegations = (n.delegations || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegations))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegations)
+		n.reports = (n.reports || slices.Contains(detail.accept, string(protocol.FaceFeatureReports))) && slices.Contains(caps.Features, protocol.FaceFeatureReports)
+		n.ruleReports = n.reports && (n.ruleReports || slices.Contains(detail.accept, string(protocol.FaceFeatureRuleReports))) && slices.Contains(caps.Features, protocol.FaceFeatureRuleReports)
+		n.ruleAnalysis = n.ruleReports && n.delegations && (n.ruleAnalysis || slices.Contains(detail.accept, string(protocol.FaceFeatureRuleAnalysis))) && slices.Contains(caps.Features, protocol.FaceFeatureRuleAnalysis)
+		n.delegationApprovals = n.delegations && (n.delegationApprovals || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegationApprovals))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegationApprovals)
+		n.delegationApprovalState = n.delegationApprovals && (n.delegationApprovalState || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegationApprovalState))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegationApprovalState)
+	case protocol.FaceOperationReportList:
+		page, _ := protocol.StrictDecode[protocol.FaceReportListResult](data)
+		for _, report := range page.Reports {
+			if report.SubjectKind == protocol.FaceReportSubjectDelegation && (!n.reports || !n.delegations) {
+				return fmt.Errorf("Mind sent an unnegotiated delegation report")
+			}
+			if report.SubjectKind == protocol.FaceReportSubjectRuleTrigger && !n.ruleReports {
+				return fmt.Errorf("Mind sent an unnegotiated rule report")
+			}
+		}
+	case protocol.FaceOperationDelegationList:
+		if !n.delegations {
+			return fmt.Errorf("Mind sent an unnegotiated delegation result")
+		}
+		page, _ := protocol.StrictDecode[protocol.FaceDelegationListResult](data)
+		for _, item := range page.Delegations {
+			if err := n.validateDelegationFeatures(item); err != nil {
+				return err
+			}
+		}
+	case protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
+		if !n.delegations {
+			return fmt.Errorf("Mind sent an unnegotiated delegation result")
+		}
+		item, _ := protocol.StrictDecode[protocol.FaceDelegation](data)
+		return n.validateDelegationFeatures(item)
+	case protocol.FaceOperationRuleAnalysisSet:
+		if !n.ruleAnalysis {
+			return fmt.Errorf("Mind sent an unnegotiated rule analysis result")
+		}
+	}
+	return nil
+}
+
+func (n *negotiatedDetails) validateDelegationFeatures(item protocol.FaceDelegation) error {
+	if item.Origin == protocol.FaceDelegationOriginRuleTrigger && !n.ruleAnalysis {
+		return fmt.Errorf("Mind sent an unnegotiated rule delegation")
+	}
+	if !n.delegationApprovals && (item.Status == protocol.FaceDelegationAwaitingApproval || item.ApprovalID != "") {
+		return fmt.Errorf("Mind sent an unnegotiated delegation approval result")
+	}
+	if item.ApprovalGranted && !n.delegationApprovalState {
+		return fmt.Errorf("Mind sent an unnegotiated delegation approval grant state")
+	}
+	return nil
 }
 
 func decodeCommand(line []byte) (protocol.Envelope, error) {

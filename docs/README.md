@@ -16,6 +16,12 @@
 | [`gateway-handshake-v3.md`](gateway-handshake-v3.md) | 已实现的 v3 握手：transcript 完整性、X25519 前向保密、label 枚举关闭，及仍未解决的元数据、静态身份与限流项 |
 | [`mcp-server.md`](mcp-server.md) | 尚未实现的 MCP server 提案：关闭 Agent 后向外部 Agent 暴露工具执行的信任模型与接入形态 |
 | [`super-agent-alignment.md`](super-agent-alignment.md) | 评估稿：从 dsh-superagent 引入执行终态报告、注意力语义、输出溢出与对账的取舍 |
+| [`super-agent-roadmap.md`](super-agent-roadmap.md) | Super-agent 实施路线图，包含 PR 拆分、依赖、协议兼容与验收 |
+| [`super-agent-phase-a.md`](super-agent-phase-a.md) | Super-agent A 阶段六个 PR 的实现顺序、恢复契约与验收用例 |
+| [`super-agent-phase-b.md`](super-agent-phase-b.md) | Super-agent B 阶段报告存储、对账、Face 接入和首发验收计划 |
+| [`super-agent-phase-c.md`](super-agent-phase-c.md) | Super-agent C 阶段设备绑定、结果预算、证据召回与报告上下文计划 |
+| [`super-agent-phase-d.md`](super-agent-phase-d.md) | Super-agent D 阶段单设备只读委派、调度恢复、Face 查询取消及审批扩展计划 |
+| [`super-agent-phase-e.md`](super-agent-phase-e.md) | Super-agent E 阶段规则报告、显式授权自动分析与本地报告跟随计划 |
 | [`device-worker.md`](device-worker.md) | 讨论稿：顶层 agent / 设备 worker / Hand 三层，设备工具命名空间、快慢路径、审批归属与事件归属 |
 
 ## 维护约定

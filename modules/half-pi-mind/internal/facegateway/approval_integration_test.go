@@ -15,6 +15,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/dispatcher"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/testhand"
 )
 
 func TestEncryptedFaceApprovalAuthorizesBoundRemoteRPC(t *testing.T) {
@@ -58,7 +59,7 @@ func TestEncryptedFaceApprovalAuthorizesBoundRemoteRPC(t *testing.T) {
 	hand, err := wss.NewClient(serverURL).ConnectAndRegister(wss.Credentials{
 		Label: handCredential.Label, Type: protocol.PeerHand,
 		Token: handCredential.Token, ApplicationKey: handCredential.ApplicationKey,
-		Info: &protocol.HandInfo{Hostname: "dev", OS: "linux", Arch: "amd64"},
+		Info: &protocol.HandInfo{Hostname: "dev", OS: "linux", Arch: "amd64", WorkDir: testhand.Workspace},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -84,6 +85,15 @@ func TestEncryptedFaceApprovalAuthorizesBoundRemoteRPC(t *testing.T) {
 	if _, accepted, err := wss.ReadPayload[protocol.FaceAccepted](face); err != nil || accepted.Operation != protocol.FaceOperationSubscribe {
 		t.Fatalf("subscribe accepted = %+v, %v", accepted, err)
 	}
+	type wireMessage struct {
+		env protocol.Envelope
+		err error
+	}
+	operations := make(chan wireMessage, 1)
+	go func() {
+		env, err := testhand.ReadOperation(hand, "exec_command")
+		operations <- wireMessage{env: env, err: err}
+	}()
 	chat := protocol.FaceChat{RequestID: "chat-approval", ConversationID: conversationID, Content: "run approved work"}
 	if err := face.SendPayload("chat-approval", protocol.TypeFaceChat, chat); err != nil {
 		t.Fatal(err)
@@ -120,7 +130,8 @@ func TestEncryptedFaceApprovalAuthorizesBoundRemoteRPC(t *testing.T) {
 		t.Fatalf("approval result = %+v, %v", result, err)
 	}
 
-	rpcEnvelope, err := hand.Read()
+	remote := <-operations
+	rpcEnvelope, err := remote.env, remote.err
 	if err != nil || rpcEnvelope.Type != protocol.TypeRPC {
 		t.Fatalf("remote RPC = %q, %v", rpcEnvelope.Type, err)
 	}

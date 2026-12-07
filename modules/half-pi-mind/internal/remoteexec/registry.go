@@ -34,8 +34,30 @@ type Run struct {
 	ProgressEvents int
 	DurableTask    bool
 
-	done    chan struct{}
-	waiters int
+	done         chan struct{}
+	waiters      int
+	handRejected bool
+}
+
+// RejectedByHand 判断是否已经记录来自 Hand 的拒绝。
+func (run Run) RejectedByHand() bool {
+	return run.handRejected
+}
+
+// HandRejectedBeforeAdmission 判断 Hand 的拒绝是否能确认任务从未被接纳。
+func (run Run) HandRejectedBeforeAdmission() bool {
+	if !run.RejectedByHand() || !run.AcceptedAt.IsZero() {
+		return false
+	}
+	// duplicate_run 可能已有任务，internal_error 也可能发生在持久接纳之后。
+	switch run.Rejection.Code {
+	case protocol.RejectInvalidRequest, protocol.RejectUnknownTool, protocol.RejectDenyTools,
+		protocol.RejectAllowToolsMiss, protocol.RejectApprovalRequired, protocol.RejectApprovalExpired,
+		protocol.RejectApprovalDigestMismatch, protocol.RejectCheckFailed, protocol.RejectDeadlineExceeded:
+		return true
+	default:
+		return false
+	}
 }
 
 // ProgressAdmission 是 Registry 对一条进度消息的接收结果。
@@ -144,6 +166,9 @@ func (r *Registry) CreateTaskForPeer(id, sessionID, handID, connectionID, tool s
 func (r *Registry) createForPeer(id, sessionID, handID, connectionID, tool string, metadata AuditMetadata, task *Task) error {
 	if id == "" || handID == "" || tool == "" {
 		return fmt.Errorf("run id, hand id and tool are required")
+	}
+	if metadata.DelegationStep.DelegationID != "" && r.auditor == nil {
+		return fmt.Errorf("delegated run requires a durable auditor")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

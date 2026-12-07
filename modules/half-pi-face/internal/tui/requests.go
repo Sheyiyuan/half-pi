@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -55,11 +56,20 @@ func (m *Model) requestCapabilities() (tea.Cmd, error) {
 	return m.sendRequest(requestID, protocol.TypeFaceCapabilitiesGet,
 		protocol.FaceCapabilitiesGet{RequestID: requestID, AcceptFeatures: []string{
 			string(protocol.FaceFeatureChatStream), string(protocol.FaceFeatureChatStreamResume),
+			string(protocol.FaceFeatureChatReceipts),
+			string(protocol.FaceFeatureChatCorrelation),
 			string(protocol.FaceFeatureRunProgress), string(protocol.FaceFeatureMessagePaging),
+			string(protocol.FaceFeatureHistoryPaging),
 			string(protocol.FaceFeatureContextCompaction), string(protocol.FaceFeatureToolVisibility),
 			string(protocol.FaceFeatureHandSelection), string(protocol.FaceFeaturePathCompletion),
 			string(protocol.FaceFeatureSkillReferences), string(protocol.FaceFeatureToolResultBlocks),
 			string(protocol.FaceFeatureTaskResults),
+			string(protocol.FaceFeatureReports),
+			string(protocol.FaceFeatureDelegations),
+			string(protocol.FaceFeatureDelegationApprovals),
+			string(protocol.FaceFeatureDelegationApprovalState),
+			string(protocol.FaceFeatureRuleReports),
+			string(protocol.FaceFeatureRuleAnalysis),
 		}},
 		pendingRequest{Operation: protocol.FaceOperationCapabilitiesGet})
 }
@@ -173,6 +183,12 @@ func (m *Model) requestSubscribe(conversationID, purpose string) (tea.Cmd, error
 	if m.hasScope(protocol.FaceScopeTasksRead) {
 		events = append(events, protocol.FaceEventTaskChanged)
 	}
+	if m.reportsAvailable() {
+		events = append(events, protocol.FaceEventReportChanged)
+	}
+	if m.delegationsAvailable() {
+		events = append(events, protocol.FaceEventDelegationChanged)
+	}
 	var transients []protocol.FaceTransientType
 	if m.hasFeature(protocol.FaceFeatureChatStream) && m.hasScope(protocol.FaceScopeSessionsRead) {
 		transients = append(transients, protocol.FaceTransientChatDelta)
@@ -264,10 +280,24 @@ func (m *Model) requestMessages(before, limit int) (tea.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	conversation.Paging = true
-	return m.sendRequest(requestID, protocol.TypeFaceConversationMessages,
+	command, err := m.sendRequest(requestID, protocol.TypeFaceConversationMessages,
 		protocol.FaceConversationMessages{RequestID: requestID, ConversationID: m.activeID, BeforeSeq: before, Limit: limit},
 		pendingRequest{Operation: protocol.FaceOperationConversationMessages, ConversationID: m.activeID})
+	conversation.Paging = err == nil
+	return command, err
+}
+
+func (m *Model) requestToolHistory(conversation *conversationState) (tea.Cmd, error) {
+	requestID, err := m.nextRequestID()
+	if err != nil {
+		return nil, err
+	}
+	conversationID := conversation.Summary.ConversationID
+	command, err := m.sendRequest(requestID, protocol.TypeFaceConversationToolHistory,
+		protocol.FaceConversationToolHistory{RequestID: requestID, ConversationID: conversationID, Cursor: conversation.ToolNextCursor},
+		pendingRequest{Operation: protocol.FaceOperationConversationToolHistory, ConversationID: conversationID})
+	conversation.ToolPaging = err == nil
+	return command, err
 }
 
 func (m *Model) renameConversation(name string) (tea.Cmd, error) {
@@ -304,6 +334,10 @@ func (m *Model) submitComposer() (tea.Cmd, error) {
 		}
 		return cmd, err
 	}
+	return m.submitChat(raw, nil)
+}
+
+func (m *Model) submitChat(raw string, delegation *protocol.FaceDelegationAuthorization) (tea.Cmd, error) {
 	if m.state != stateReady {
 		return nil, fmt.Errorf("Face is not ready")
 	}
@@ -336,17 +370,17 @@ func (m *Model) submitComposer() (tea.Cmd, error) {
 	}
 	flow := &sendFlow{
 		Text: raw, ChatRequestID: chatRequestID, ConversationID: m.activeID,
-		PathReferences: pathReferences, SkillReferences: skillReferences,
+		PathReferences: pathReferences, SkillReferences: skillReferences, Delegation: delegation,
+	}
+	if m.hasFeature(protocol.FaceFeatureChatCorrelation) {
+		flow.ChatID = "\x00" + chatRequestID
 	}
 	conversation := m.activeConversation()
 	if conversation == nil {
 		return nil, fmt.Errorf("conversation state is unavailable")
 	}
-	conversation.Chats[chatRequestID] = &chatState{
-		RequestID: chatRequestID, UserText: raw, Sending: true,
-		Responses: make(map[int]*responseState), Buffered: make(map[int64]protocol.FaceChatDelta),
-	}
-	conversation.ChatOrder = append(conversation.ChatOrder, chatRequestID)
+	chat := ensureChat(conversation, flow.chatKey())
+	chat.UserText, chat.Sending = raw, true
 	conversation.History.add(raw)
 	m.outgoingChats[chatRequestID] = flow
 	m.clearComposer()
@@ -370,9 +404,12 @@ func (m *Model) sendChat(flow *sendFlow) (tea.Cmd, error) {
 	if flow == nil || flow.ConversationID == "" {
 		return nil, fmt.Errorf("Chat conversation is unavailable")
 	}
+	if flow.Delegation != nil && !m.canDelegate() {
+		return nil, fmt.Errorf("delegation authorization is unavailable")
+	}
 	return m.sendRequest(flow.ChatRequestID, protocol.TypeFaceChat, protocol.FaceChat{
 		RequestID: flow.ChatRequestID, ConversationID: flow.ConversationID, Content: flow.Text,
-		PathReferences: flow.PathReferences, SkillReferences: flow.SkillReferences,
+		PathReferences: flow.PathReferences, SkillReferences: flow.SkillReferences, Delegation: flow.Delegation,
 	}, pendingRequest{Operation: protocol.FaceOperationChat, ConversationID: flow.ConversationID})
 }
 
@@ -384,7 +421,7 @@ func (m *Model) cancelChat(target string) (tea.Cmd, error) {
 	if target == "" {
 		var ids []string
 		for id, chat := range conversation.Chats {
-			if !chat.Terminal {
+			if chat.active() && !strings.HasPrefix(id, "\x00") {
 				ids = append(ids, id)
 			}
 		}
@@ -393,7 +430,7 @@ func (m *Model) cancelChat(target string) (tea.Cmd, error) {
 			target = ids[len(ids)-1]
 		}
 	}
-	if target == "" {
+	if target == "" || strings.HasPrefix(target, "\x00") {
 		return nil, fmt.Errorf("there is no active Chat")
 	}
 	requestID, err := m.nextRequestID()
@@ -424,9 +461,11 @@ func (m *Model) recoverChat(conversationID, target string) (tea.Cmd, error) {
 		chat.Recovering = false
 		return nil, err
 	}
-	return m.sendRequest(requestID, protocol.TypeFaceChatStreamGet, protocol.FaceChatStreamGet{
+	cmd, err := m.sendRequest(requestID, protocol.TypeFaceChatStreamGet, protocol.FaceChatStreamGet{
 		RequestID: requestID, ConversationID: conversationID, TargetRequestID: target,
 	}, pendingRequest{Operation: protocol.FaceOperationChatStreamGet, ConversationID: conversationID, TargetID: target})
+	chat.Recovering = err == nil
+	return cmd, err
 }
 
 func (m *Model) resolveApproval(id string, decision protocol.FaceApprovalDecision, reason string) (tea.Cmd, error) {
@@ -437,10 +476,11 @@ func (m *Model) resolveApproval(id string, decision protocol.FaceApprovalDecisio
 	if conversation == nil || conversation.Approvals[id].ApprovalID == "" {
 		return nil, fmt.Errorf("approval is not pending")
 	}
-	switch decision {
-	case protocol.FaceApprovalAllowOnce, protocol.FaceApprovalDenyOnce,
-		protocol.FaceApprovalAllowSession, protocol.FaceApprovalDenySession:
-	default:
+	approval := conversation.Approvals[id]
+	if !m.canReadApproval(approval) {
+		return nil, fmt.Errorf("delegation approval permission is required")
+	}
+	if !slices.Contains(approvalDecisions(approval), decision) {
 		return nil, fmt.Errorf("invalid approval decision")
 	}
 	requestID, err := m.nextRequestID()
@@ -606,7 +646,7 @@ func (m *Model) requestTaskLog(id string, offset int64, limit int) (tea.Cmd, err
 		log = &taskLog{}
 		conversation.TaskLogs[id] = log
 	}
-	log.Loading = true
+	log.Loading, log.Error = true, ""
 	return m.sendRequest(requestID, protocol.TypeFaceTaskLog,
 		protocol.FaceTaskLog{RequestID: requestID, ConversationID: m.activeID, TaskID: id, Offset: offset, Limit: limit},
 		pendingRequest{Operation: protocol.FaceOperationTaskLog, ConversationID: m.activeID, TargetID: id})
@@ -630,7 +670,7 @@ func (m *Model) requestTaskResult(id string) (tea.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	result.Loading = true
+	result.Loading, result.Error = true, ""
 	return m.sendRequest(requestID, protocol.TypeFaceTaskResult, protocol.FaceTaskResult{
 		RequestID: requestID, ConversationID: m.activeID, TaskID: id,
 	}, pendingRequest{Operation: protocol.FaceOperationTaskResult, ConversationID: m.activeID, TargetID: id})

@@ -20,9 +20,10 @@ type pendingCall struct {
 
 // Authority 是进程级远程执行权威，统一管理 Hub 路由和 run 生命周期。
 type Authority struct {
-	Hub      *hub.Hub
-	Registry *Registry
-	bus      *events.EventBus
+	Hub           *hub.Hub
+	Registry      *Registry
+	bus           *events.EventBus
+	onHandConnect func(*hub.Peer)
 
 	pendingMu        sync.Mutex
 	pending          map[string]*pendingCall
@@ -51,6 +52,11 @@ func NewAuthority(h *hub.Hub, registry *Registry, bus *events.EventBus) *Authori
 		Hub: h, Registry: registry, bus: bus, pending: make(map[string]*pendingCall),
 		progressPolicies: make(map[string]progressPolicy),
 	}
+}
+
+// SetHandConnectWake 安装启动时配置的非阻塞对账唤醒回调。
+func (a *Authority) SetHandConnectWake(wake func(*hub.Peer)) {
+	a.onHandConnect = wake
 }
 
 // SubscribeProgress 注册结构化进度观察者。
@@ -86,6 +92,9 @@ func (a *Authority) HandleHandConnect(peer *hub.Peer) {
 	if peer == nil || peer.Type != hub.PeerHand {
 		return
 	}
+	if a.onHandConnect != nil {
+		a.onHandConnect(peer)
+	}
 	a.publish(events.LevelInfo, events.TypeSystem, fmt.Sprintf("[HUB] %s 已连接", peer.ID))
 }
 
@@ -114,8 +123,12 @@ func (a *Authority) PendingPeerCall(id string, timeout time.Duration, peer *hub.
 func (a *Authority) GetHandInfo(ctx context.Context, handID string) (protocol.HandInfoResp, error) {
 	peer := a.Hub.PeerByType(hub.PeerHand, handID)
 	if peer == nil || peer.Type != hub.PeerHand {
-		return protocol.HandInfoResp{}, fmt.Errorf("Hand %q is offline", handID)
+		return protocol.HandInfoResp{}, fmt.Errorf("Hand %q: %w", handID, ErrHandOffline)
 	}
+	return a.handInfoForPeer(ctx, peer)
+}
+
+func (a *Authority) handInfoForPeer(ctx context.Context, peer *hub.Peer) (protocol.HandInfoResp, error) {
 	requestID := protocol.MustNewMsgID()
 	responses, cancel := a.PendingPeerCall(requestID, 0, peer)
 	defer cancel()
@@ -128,12 +141,18 @@ func (a *Authority) GetHandInfo(ctx context.Context, handID string) (protocol.Ha
 	}
 	select {
 	case response := <-responses:
+		if response.Type != protocol.TypeHandInfoResp {
+			return protocol.HandInfoResp{}, fmt.Errorf("unexpected Hand info response type %q", response.Type)
+		}
 		info, err := protocol.DecodePayload[protocol.HandInfoResp](&response)
 		if err != nil {
 			return protocol.HandInfoResp{}, fmt.Errorf("decode Hand info response: %w", err)
 		}
 		if info.ID != requestID {
 			return protocol.HandInfoResp{}, fmt.Errorf("invalid Hand info response")
+		}
+		if a.Hub.PeerByType(hub.PeerHand, peer.ID) != peer {
+			return protocol.HandInfoResp{}, ErrDeviceConnectionChanged
 		}
 		return info, nil
 	case <-ctx.Done():

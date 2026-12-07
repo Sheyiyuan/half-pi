@@ -145,6 +145,9 @@ func (m *Model) activeToolKeys() []string {
 		return nil
 	}
 	var keys []string
+	for _, tool := range conversation.sortedToolHistory() {
+		keys = append(keys, tool.activity.Key)
+	}
 	for _, requestID := range conversation.ChatOrder {
 		chat := conversation.Chats[requestID]
 		if chat == nil {

@@ -66,6 +66,7 @@ func (r *Registry) ApplyRejectedFrom(handID, connectionID string, msg protocol.R
 		return err
 	}
 	run.Rejection = &rejection
+	run.handRejected = true
 	run.Error = msg.Reason
 	return nil
 }

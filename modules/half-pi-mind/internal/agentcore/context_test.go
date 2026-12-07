@@ -163,7 +163,7 @@ func TestHardContextBudgetStopsProviderAdmission(t *testing.T) {
 	}
 }
 
-func TestToolLoopHardBudgetStopsSecondProviderAfterCompleteBatch(t *testing.T) {
+func TestToolLoopHardBudgetSpillsOutputAndAllowsFinalReply(t *testing.T) {
 	tool := executor.Tool{
 		Name: "compact_large_output_test",
 		Execute: func(context.Context, json.RawMessage) *executor.ToolResult {
@@ -187,29 +187,85 @@ func TestToolLoopHardBudgetStopsSecondProviderAfterCompleteBatch(t *testing.T) {
 		MainMaxTokens: 256, ReservedOutputTokens: 256, ProviderMarginTokens: 128,
 		HighWatermark: .8, LowWatermark: .6,
 	}, recorder)
-	_, err = core.Chat(requestctx.WithRequestID(context.Background(), "tool-loop-request"), "run the tool")
-	if compact.ErrorCodeOf(err) != compact.ErrContextLimit {
+	ctx := requestctx.WithRequestID(context.Background(), "tool-loop-request")
+	session, err := db.GetSession(sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = requestctx.WithAccess(ctx, func(context.Context) (requestctx.Access, error) {
+		return requestctx.Access{ConversationID: sessionID, GroupID: session.GroupID, Local: true}, nil
+	})
+	_, err = core.Chat(ctx, "run the tool")
+	if err != nil {
 		t.Fatalf("error = %v", err)
 	}
-	if provider.calls.Load() != 1 {
+	if provider.calls.Load() != 2 {
 		t.Fatalf("provider calls = %d", provider.calls.Load())
 	}
 	messages, err := db.GetMessages(sessionID)
-	if err != nil || len(messages) != 3 || messages[1].Role != "assistant" || messages[2].Role != "tool" || messages[2].ToolID != "large-call" {
+	if err != nil || len(messages) != 4 || messages[1].Role != "assistant" || messages[2].Role != "tool" || messages[2].ToolID != "large-call" {
 		t.Fatalf("persisted tool batch = %+v, err=%v", messages, err)
 	}
+	_, suffix, _ := strings.Cut(messages[2].Content, "output_id=")
+	outputID, _, _ := strings.Cut(suffix, " ")
+	page, err := db.ReadToolOutput(ctx, store.ToolOutputAccess{GroupID: session.GroupID, ConversationID: sessionID}, outputID, 0, 32)
+	if err != nil || !strings.HasPrefix(page.Details, "large tool output ") ||
+		len(messages[2].Content) > toolOutputInlineLimit || !strings.Contains(messages[2].CompactProjection, outputID) {
+		t.Fatalf("tool evidence summary=%q, page=%+v, err=%v", messages[2].Content, page, err)
+	}
 	runtime, err := db.GetSessionRuntime(context.Background(), sessionID)
-	if err != nil || !runtime.PendingCompact || runtime.PendingCompactID == "" || runtime.PendingAttempt != 0 {
+	if err != nil || runtime.PendingCompact {
 		t.Fatalf("tool batch pending = %+v, err=%v", runtime, err)
 	}
-	if recorder.committed.Load() != 1 {
+	if recorder.committed.Load() != 0 {
 		t.Fatalf("committed pending notifications = %d", recorder.committed.Load())
 	}
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
 	if len(recorder.observations) != 2 || recorder.observations[0].FirstRequest != true || recorder.observations[1].FirstRequest ||
-		recorder.observations[1].EstimatedTokens <= recorder.observations[1].HardLimit {
+		recorder.observations[1].EstimatedTokens > recorder.observations[1].HardLimit {
 		t.Fatalf("budget observations = %+v", recorder.observations)
+	}
+}
+
+func TestToolLoopRejectsBatchBeforeAnySideEffectWhenMinimumWillNotFit(t *testing.T) {
+	var runs atomic.Int64
+	tool := executor.Tool{
+		Name: "compact_tool_batch_minimum_test",
+		Execute: func(context.Context, json.RawMessage) *executor.ToolResult {
+			runs.Add(1)
+			return &executor.ToolResult{Success: true, Output: "done"}
+		},
+	}
+	executor.Register(tool)
+	var providerCalls atomic.Int64
+	provider := providerFuncForContext(func(context.Context, *llm.LLMRequest) (*llm.LLMResponse, error) {
+		providerCalls.Add(1)
+		calls := make([]llm.ToolCall, 25)
+		for i := range calls {
+			calls[i] = llm.ToolCall{ID: "minimum-" + string(rune('a'+i)), Name: tool.Name, Args: "{}"}
+		}
+		return &llm.LLMResponse{ToolCalls: calls}, nil
+	})
+	core, err := New(provider, fixedToolCatalog{tools: []executor.Tool{tool}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, sessionID := newContextTestStore(t)
+	if err := core.SetStore(db, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	core.SetCompactRuntime(compact.RuntimeConfig{
+		MainProviderID: "main", MainModelID: "main", MainContextWindow: 1000,
+		MainMaxTokens: 128, ReservedOutputTokens: 128, ProviderMarginTokens: 64,
+	}, nil)
+	_, err = core.Chat(context.Background(), "run the batch")
+	if compact.ErrorCodeOf(err) != compact.ErrContextLimit || providerCalls.Load() != 1 || runs.Load() != 0 {
+		t.Fatalf("minimum reservation err=%v provider calls=%d tool runs=%d", err, providerCalls.Load(), runs.Load())
+	}
+	messages, err := db.GetMessages(sessionID)
+	if err != nil || len(messages) != 1 || messages[0].Role != "user" {
+		t.Fatalf("rejected tool batch history=%+v, err=%v", messages, err)
 	}
 }
 

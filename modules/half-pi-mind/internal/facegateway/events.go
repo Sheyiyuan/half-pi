@@ -50,6 +50,16 @@ func (g *Gateway) PublishConversationChanged(conversationID string) {
 	})
 }
 
+func (g *Gateway) publishChatReconciliation(conversationID string) {
+	g.domainMu.Lock()
+	defer g.domainMu.Unlock()
+	g.publish(domainEvent{
+		conversationID: conversationID, typ: protocol.FaceEventConversationChanged,
+		source: "chat", message: "Chat outcome needs reconciliation",
+		data: protocol.ConversationChangedEventData{ConversationID: conversationID, SnapshotVersion: g.version.Add(1)},
+	})
+}
+
 // PublishApprovalRequested 发布可由具备审批 scope 的 Face 裁决的请求。
 func (g *Gateway) PublishApprovalRequested(request protocol.ApprovalRequest) {
 	if request.ApprovalID == "" || request.ConversationID == "" {
@@ -80,6 +90,7 @@ func (g *Gateway) PublishApprovalFinished(request protocol.ApprovalRequest, stat
 			typ: protocol.FaceEventApprovalResolved, source: "approval", message: "Approval resolved",
 			data: protocol.ApprovalResolvedEventData{
 				ApprovalID: request.ApprovalID, Decision: resolution.Decision, Actor: resolution.Actor.ID,
+				Delegation: request.Delegation,
 			},
 		})
 	}
@@ -229,6 +240,7 @@ type domainEvent struct {
 	level          protocol.FaceEventLevel
 	message        string
 	data           any
+	ruleDelegation bool
 }
 
 func (g *Gateway) publish(event domainEvent) {
@@ -311,5 +323,28 @@ func (g *Gateway) matchesLocked(state *connection, event domainEvent) bool {
 			return false
 		}
 	}
+	if event.typ == protocol.FaceEventReportChanged {
+		return g.matchesReportLocked(state, event)
+	}
+	if event.typ == protocol.FaceEventDelegationChanged {
+		return g.matchesDelegationLocked(state, event.ruleDelegation)
+	}
+	if delegationApprovalEvent(event.data) {
+		if _, ok := state.features[protocol.FaceFeatureDelegationApprovals]; !ok || !canResolveDelegationApproval(state.identity) {
+			return false
+		}
+		return state.identity.ID == state.peer.PrincipalID && g.canCurrentFaceResolveDelegationApproval(state.identity)
+	}
 	return true
+}
+
+func delegationApprovalEvent(data any) bool {
+	switch approval := data.(type) {
+	case protocol.ApprovalRequestedEventData:
+		return approval.Delegation != nil
+	case protocol.ApprovalResolvedEventData:
+		return approval.Delegation != nil
+	default:
+		return false
+	}
 }

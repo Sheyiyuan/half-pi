@@ -3,13 +3,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 // OutboxRecord 是待可靠投递的脱敏生命周期事实。
@@ -83,10 +86,32 @@ func insertLifecycleEvent(ctx context.Context, tx *sql.Tx, event LifecycleEvent)
 
 // AppendSecurityDecision 原子保存安全决策及对应 outbox 事实。
 func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecycle.AuditMutation) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin security decision: %w", err)
+	}
+	defer tx.Rollback()
+	if err := insertSecurityDecision(ctx, tx, mutation); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit security decision: %w", err)
+	}
+	return nil
+}
+
+func insertSecurityDecision(ctx context.Context, tx *sql.Tx, mutation corelifecycle.AuditMutation) error {
 	if mutation.EventID == "" || mutation.TraceID == "" || mutation.SpanID == "" || mutation.ActionKind == "" || mutation.Decision == "" {
 		return fmt.Errorf("invalid security decision identity")
 	}
 	details := sanitizeAuditDetails(mutation.Details)
+	if projection, present := mutation.Details["model_report_context"]; present && mutation.ActionKind == "model_request" {
+		reportContext, ok := projection.(reports.ContextAudit)
+		if !ok || !reportContext.Valid() {
+			return fmt.Errorf("invalid model report context audit")
+		}
+		details["model_report_context"] = reportContext
+	}
 	detailsJSON, err := json.Marshal(details)
 	if err != nil {
 		return fmt.Errorf("encode security decision details: %w", err)
@@ -114,11 +139,6 @@ func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecyc
 	if createdAt.IsZero() {
 		createdAt = time.Now().UTC()
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return fmt.Errorf("begin security decision: %w", err)
-	}
-	defer tx.Rollback()
 	if _, err = tx.ExecContext(ctx, `INSERT INTO security_decisions (
 		id, trace_id, span_id, request_id, conversation_id, group_id, principal_id, node_id,
 			action_kind, resource_name, target_node, input_digest, risk_labels, decision, reason_code, rule_id, policy_version,
@@ -130,23 +150,18 @@ func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecyc
 		mutation.ApprovalID, mutation.RunID, string(detailsJSON), createdAt.UnixMilli()); err != nil {
 		return fmt.Errorf("insert security decision: %w", err)
 	}
-	if err = insertLifecycleEvent(ctx, tx, LifecycleEvent{
+	return insertLifecycleEvent(ctx, tx, LifecycleEvent{
 		ID: mutation.EventID, EventType: "security.decision", SchemaVersion: mutation.SchemaVersion,
 		TraceID: mutation.TraceID, SpanID: mutation.SpanID, SubjectID: mutation.ConversationID,
 		Payload: payload, OccurredAt: createdAt,
-	}); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return fmt.Errorf("commit security decision: %w", err)
-	}
-	return nil
+	})
 }
 
 func sanitizeAuditDetails(source map[string]any) map[string]any {
 	allowed := map[string]struct{}{
 		"provider_id": {}, "model_id": {}, "profile": {}, "duration_ms": {}, "failure_code": {},
 		"execution_outcome": {}, "delivery_outcome": {},
+		"tool_catalog_revision": {}, "tool_catalog_digest": {}, "tool_definition_digest": {},
 	}
 	result := make(map[string]any)
 	for key, value := range source {
@@ -156,7 +171,17 @@ func sanitizeAuditDetails(source map[string]any) map[string]any {
 		reflected := reflect.ValueOf(value)
 		switch reflected.Kind() {
 		case reflect.String:
-			result[key] = reflected.String()
+			value := reflected.String()
+			if key == "tool_catalog_digest" || key == "tool_definition_digest" {
+				digest, prefixed := strings.CutPrefix(value, "sha256:")
+				if !prefixed || len(digest) != 64 {
+					continue
+				}
+				if _, err := hex.DecodeString(digest); err != nil {
+					continue
+				}
+			}
+			result[key] = value
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 			result[key] = reflected.Int()
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:

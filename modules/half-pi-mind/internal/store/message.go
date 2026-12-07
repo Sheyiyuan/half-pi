@@ -19,6 +19,7 @@ type Message struct {
 	ToolID            string
 	ToolCalls         string
 	CompactProjection string
+	ToolOutput        *ToolOutput // 仅在追加时携带，与消息同事务写入。
 	Seq               int
 	CreatedAt         time.Time
 }
@@ -48,7 +49,7 @@ func (s *Store) GetMessages(sessionID string) ([]Message, error) {
 
 // AppendMessages 在 expectedLastSeq 未变化时原子追加一个连续消息批次。
 func (s *Store) AppendMessages(sessionID string, expectedLastSeq int, messages []Message) error {
-	_, err := s.appendMessages(sessionID, expectedLastSeq, messages, "", LifecycleEvent{})
+	_, err := s.appendMessages(sessionID, expectedLastSeq, messages, "", LifecycleEvent{}, nil)
 	return err
 }
 
@@ -59,11 +60,25 @@ func (s *Store) AppendMessagesWithCompactPending(sessionID string, expectedLastS
 	if !validUUIDv7(pendingID) || requestedEvent.SubjectID != sessionID {
 		return CompactPendingResult{}, fmt.Errorf("invalid compact pending message append")
 	}
-	return s.appendMessages(sessionID, expectedLastSeq, messages, pendingID, requestedEvent)
+	return s.appendMessages(sessionID, expectedLastSeq, messages, pendingID, requestedEvent, nil)
+}
+
+// AppendMessagesWithFaceChatReply 将最终 assistant 消息与 Face Chat 历史检查点一同提交。
+func (s *Store) AppendMessagesWithFaceChatReply(sessionID string, expectedLastSeq int, messages []Message, principalID, requestID string) error {
+	if len(messages) == 0 || principalID == "" || requestID == "" {
+		return fmt.Errorf("Face Chat history checkpoint requires a principal, request and final message")
+	}
+	final := messages[len(messages)-1]
+	if final.Role != "assistant" || final.RequestID == "" {
+		return fmt.Errorf("Face Chat history checkpoint does not match final message")
+	}
+	checkpoint := FaceChatReceipt{PrincipalID: principalID, RequestID: requestID, ChatID: final.RequestID, HistorySeq: final.Seq}
+	_, err := s.appendMessages(sessionID, expectedLastSeq, messages, "", LifecycleEvent{}, &checkpoint)
+	return err
 }
 
 func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages []Message,
-	pendingID string, requestedEvent LifecycleEvent,
+	pendingID string, requestedEvent LifecycleEvent, chatReply *FaceChatReceipt,
 ) (CompactPendingResult, error) {
 	if sessionID == "" {
 		return CompactPendingResult{}, fmt.Errorf("sessionID cannot be empty")
@@ -102,10 +117,32 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		return CompactPendingResult{}, fmt.Errorf("prepare append messages: %w", err)
 	}
 	defer stmt.Close()
+	outcomesSaved := false
 	for _, message := range messages {
 		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.RequestID, message.ToolID,
 			message.ToolCalls, message.CompactProjection, message.Seq); err != nil {
 			return CompactPendingResult{}, fmt.Errorf("append message: %w", err)
+		}
+		if message.ToolOutput != nil {
+			if err := insertToolOutput(tx, sessionID, message); err != nil {
+				return CompactPendingResult{}, err
+			}
+			outcomesSaved = true
+		}
+	}
+	if outcomesSaved {
+		if err := trimToolOutputs(tx, sessionID, time.Now()); err != nil {
+			return CompactPendingResult{}, err
+		}
+	}
+	if chatReply != nil {
+		update, err := tx.Exec(`UPDATE face_chat_receipts SET history_seq = ?
+			WHERE principal_id = ? AND request_id = ? AND conversation_id = ?
+			AND COALESCE(NULLIF(chat_id, ''), request_id) = ?
+			AND history_seq = 0 AND completed_at = 0`,
+			chatReply.HistorySeq, chatReply.PrincipalID, chatReply.RequestID, sessionID, chatReply.ChatID)
+		if err := requireFaceChatReceiptUpdate(update, err); err != nil {
+			return CompactPendingResult{}, err
 		}
 	}
 	result, err := tx.Exec(`UPDATE sessions SET updated_at = datetime('now') WHERE id = ?`, sessionID)

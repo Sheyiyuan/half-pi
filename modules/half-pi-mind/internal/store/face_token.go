@@ -23,6 +23,7 @@ var validFaceScopes = map[protocol.FaceScope]struct{}{
 	protocol.FaceScopeTasksCancel:   {},
 	protocol.FaceScopePathsComplete: {},
 	protocol.FaceScopeSkillsUse:     {},
+	protocol.FaceScopeRulesManage:   {},
 }
 
 // FaceCredential 是带有规范权限集合的 Face 凭据。

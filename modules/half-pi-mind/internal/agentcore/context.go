@@ -32,6 +32,7 @@ type modelPreflight struct {
 	environment modelEnvironmentToken
 	estimated   int64
 	degraded    compact.ErrorCode
+	reports     modelReportContext
 }
 
 func (c *Core) rawContextView(ctx context.Context) ([]llm.Message, int64, compact.ErrorCode, error) {
@@ -69,7 +70,7 @@ func (c *Core) captureModelEnvironment(contextVersion int64) modelEnvironmentTok
 	if catalog == nil {
 		catalog = executor.DefaultCatalog()
 	}
-	tools := catalog.Snapshot()
+	tools := catalog.Version()
 	token.ToolRevision, token.ToolDigest = tools.Revision, tools.Digest
 	return token
 }
@@ -140,12 +141,13 @@ func (c *Core) CompactContextRequest(ctx context.Context, messages []store.Messa
 	return *request, nil
 }
 
-func (c *Core) prepareToolBatchPending(ctx context.Context) *ToolBatchPending {
+func (c *Core) prepareToolBatchPending(ctx context.Context, batch []llm.Message) *ToolBatchPending {
 	c.stateMu.RLock()
 	runtime, coordinator := c.compactRuntime, c.compaction
+	storage, sessionID := c.store, c.sessionID
 	c.stateMu.RUnlock()
 	preparer, ok := coordinator.(ToolBatchCompactionCoordinator)
-	if !ok || !runtime.Automatic || runtime.MainContextWindow == 0 {
+	if storage == nil || sessionID == "" || !ok || !runtime.Automatic || runtime.MainContextWindow == 0 {
 		return nil
 	}
 	view, _, _, err := c.rawContextView(ctx)
@@ -155,7 +157,8 @@ func (c *Core) prepareToolBatchPending(ctx context.Context) *ToolBatchPending {
 	if c.persistedMessages < 0 || c.persistedMessages > len(c.history) {
 		return nil
 	}
-	view = append(view, cloneMessages(c.history[c.persistedMessages:])...)
+	view = append(view, c.history[c.persistedMessages:]...)
+	view = append(view, batch...)
 	request, err := c.transformModelRequest(ctx, c.newChatMeta(ctx), view)
 	if err != nil {
 		return nil

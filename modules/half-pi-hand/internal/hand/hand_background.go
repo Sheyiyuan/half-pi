@@ -70,7 +70,7 @@ func (h *Hand) handleTaskCancel(env protocol.Envelope) {
 	status, cancelErr := h.taskManager.Cancel(req.TaskID)
 	errMsg := ""
 	if cancelErr != nil {
-		errMsg = cancelErr.Error()
+		errMsg = "task cancellation could not be confirmed"
 	}
 	h.sendTaskResponse(req.ID, protocol.TypeTaskCancelResult, protocol.TaskCancelResult{
 		ID: req.ID, TaskID: req.TaskID, Status: status, Error: errMsg,

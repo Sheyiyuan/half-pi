@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
@@ -15,6 +17,32 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 )
+
+func TestReviewRequestUsesFrozenCatalogAndBoundedPurpose(t *testing.T) {
+	const toolName = "scoped_review_projection_test"
+	shared := coreexec.NewCatalog()
+	shared.MustRegister(coreexec.Tool{Name: toolName})
+	scoped := coreexec.NewCatalog()
+	scoped.MustRegister(coreexec.Tool{
+		Name: toolName, Parameters: &coreexec.ObjectSchema{Properties: []coreexec.PropertySchema{
+			{Name: "document", Type: "string", Review: coreexec.ReviewRequireUser},
+		}},
+	})
+	frozen, err := scoped.Freeze(coreexec.Invocation{
+		Tool: toolName, Args: json.RawMessage(`{"document":"internal document"}`),
+		Purpose: strings.Repeat("用途", 65),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := NewReviewRequest(frozen, "v1", shared)
+	if request.ProjectionComplete || strings.Contains(string(request.Args), "internal document") {
+		t.Fatalf("reviewer received fields outside the frozen projection: %+v", request)
+	}
+	if !request.PurposeIncomplete || len(request.Purpose) > maxReviewSummary || !utf8.ValidString(request.Purpose) {
+		t.Fatal("review purpose did not preserve its UTF-8 boundary and incomplete status")
+	}
+}
 
 func TestAIReviewerStrictVerdict(t *testing.T) {
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{Content: `{

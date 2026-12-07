@@ -38,6 +38,8 @@ func (s *stubExecutor) Tools() []executor.Tool {
 	return nil
 }
 
+func (s *stubExecutor) Catalog() *executor.Catalog { return executor.DefaultCatalog() }
+
 func TestNewDefaults(t *testing.T) {
 	core, err := New(&stubLLM{}, &stubExecutor{})
 	if err != nil {
@@ -229,9 +231,16 @@ func TestGenericConfirmIsConsumedByAgentCore(t *testing.T) {
 	const toolName = "phase4_generic_confirm_tool"
 	executor.Register(executor.Tool{Name: toolName})
 	core, _ := New(nil, nil)
-	args, llmConfirm := core.prepareToolArgs(toolName, `{"value":"kept","confirm":true}`)
+	args, llmConfirm := core.prepareToolArgs(toolName, `{"value":9007199254740993,"confirm":true}`)
 	if !llmConfirm || strings.Contains(string(args), "confirm") {
 		t.Fatalf("generic confirmation was not consumed: confirm=%t args=%s", llmConfirm, args)
+	}
+	if !strings.Contains(string(args), "9007199254740993") {
+		t.Fatalf("argument precision was lost: %s", args)
+	}
+	const invalidConfirm = `{"confirm":"true"}`
+	if invalid, force := core.prepareToolArgs(toolName, invalidConfirm); string(invalid) != invalidConfirm || force {
+		t.Fatalf("invalid confirm did not reach validation: confirm=%t args=%s", force, invalid)
 	}
 }
 

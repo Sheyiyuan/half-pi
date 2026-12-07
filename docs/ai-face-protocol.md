@@ -53,12 +53,17 @@ AI Face 发送：
 face.chat
 face.chat.cancel
 face.chat.stream.get
+face.chat.receipt.get
 face.capabilities.get
 face.conversation.list
 face.conversation.create
 face.conversation.snapshot
 face.conversation.rename
 face.conversation.messages
+face.conversation.tool_history
+face.report.list
+face.tool_output.list
+face.tool_output.read
 face.subscribe
 face.approval.resolve
 face.run.get
@@ -157,7 +162,13 @@ subscribe transient streams
   → discard buffered seq<=S and append contiguous seq>S
 ```
 
-delta 必须同时满足 Chat 内 `seq` 连续、当前 response 的 UTF-8 字节 `offset` 连续；否则停止直接追加并重新执行 `stream.get`。收到 `stream.end` 后仍以发起端的 `face.result.Content` 或 conversation messages 为最终校正值。完成后的长历史通过 `face.conversation.messages(before_seq, limit)` 向前分页，响应按 seq 升序，默认 100、最大 500。
+delta 必须同时满足 Chat 内 `seq` 连续和当前 response 的 UTF-8 字节 `offset` 连续。遇到缺口时停止直接追加并重新执行 `stream.get`。完成后的长历史通过 `face.conversation.messages(before_seq, limit)` 向前分页，响应按 seq 升序，默认 100、最大 500，按响应字节预算进一步裁剪。
+
+在 `face.capabilities.get.accept_features` 中请求 `history_pagination.v1` 和 `chat_receipts.v1`，并以响应中的交集为准。历史能力提供快照中的 `history.next_before_seq` 和 `history.tool_next_cursor`，工具历史可通过 `face.conversation.tool_history` 使用后一个游标独立读取。旧 Mind 继续使用既有消息分页。 [历史协议](face-protocol.md#会话快照与订阅)
+
+拥有回执能力时，对未确认的原 Chat 先以 `face.chat.receipt.get` 查询状态。`active` 可携原 ID 和原载荷重放以登记终态接收，`terminal` 直接提供已提交的结果。`history_committed` 可按历史位置查询，状态未确认或回执能力缺失时应保留输入，等待用户决定是否发起新请求。`stream.end` 用于校正流状态。 [回执状态与幂等语义](face-protocol.md#幂等与并发)
+
+协商 `chat_correlation.v1` 后，命令响应和已知回执中的可选 `chat_id` 用于关联共享流及历史。缺少该字段时使用原 Chat 的 `request_id`。查询和重放原命令仍使用原始 ID。 [Chat 命令协议](face-protocol.md#chat)
 
 快照中的数组必须显式编码为空数组而不是 `null`：
 
@@ -167,6 +178,22 @@ delta 必须同时满足 Chat 内 `seq` 连续、当前 response 的 UTF-8 字�
 - `active_runs`
 
 AI Face 只能依赖结构化 `data` 和稳定枚举，不得解析 `message` 展示文本。
+
+## 跨设备报告恢复
+
+协商 `reports.v1` 后，先订阅当前会话的 `report.changed`，再发送 `face.report.list` 获取最近的可见报告。用 `before` 向前查历史，用 `after` 补查更新。收到重复提示时可合并补查，通过 `report_id` 去重。按 `report.list` 校验响应中的 `face.result.data`，并在重连及权限变化时重新按会话查询。证据按 `evidence` 引用走各自的既有查询。连接较旧 Mind 时继续使用任务与审批接口。 [会话报告协议](face-protocol.md#会话报告)
+
+## 单设备只读委派
+
+请求 `delegations.v1`、`reports.v1` 和 `chat_correlation.v1`。确认 `delegations.v1` 后，可按用户明确授权把 `{"hand_id":"hand-a","task_ids":["task-id"]}` 放入 `face.chat` 的 `delegation` 字段。记录 `face.accepted.chat_id`。省略时沿用该 Chat 的 `request_id`。父 Chat 返回后可用 `face.delegation.list` 的 `parent_chat_id` 找回任务，包括接纳已提交但响应未收到的情况。
+
+订阅 `delegation.changed` 并按 ID 与版本补查 `face.delegation.get`。获准的取消方使用 `face.delegation.cancel`，断线重试时沿用原请求 ID。再次查询状态以确认是 `cancelled`、已有结论或需要人工确认的 `interrupted`。在报告列表中，`task_status`、`task_result` 和 `task_log` 分别指向既有任务查询、结构化结果和日志接口。 [单设备只读委派协议](face-protocol.md#单设备只读委派)
+
+需要处理委派审批时，再协商 `delegation_approvals.v1`。按审批事件或快照中的 `delegation`、`tool`、`args_digest` 和 `expires_at` 明示本次动作，只提交单次允许或拒绝。等待状态及终态随后可用 `face.delegation.get` 查询，重启后从委派终态和会话报告恢复。 [委派单次审批协议](face-protocol.md#委派的单次审批)
+
+## 工具输出证据分页
+
+协商 `tool_output.v1` 后，具备 `face:sessions:read` 和 `face:runs:output` 的 operator 可在透明模式用 `face.tool_output.list` 找到证据 ID，再用 `face.tool_output.read` 从 `offset=0` 开始读取。任务来源的证据还需 `face:tasks:read`，每页按当前权限检查。按挂起的列表或读取操作校验嵌套结果。读取时沿用返回的 `next_offset`，到达 `eof` 时停止。以 `digest` 验证已完整读回的脱敏 UTF-8 正文。 [工具输出证据协议](face-protocol.md#工具输出证据)
 
 ## 审批与远程执行
 

@@ -197,12 +197,17 @@ func (m *Model) renderActivity() string {
 	lines := []string{strings.Join(tabLabels, " "), ""}
 	ids := m.activityIDs()
 	conversation := m.activeConversation()
-	for index, id := range ids {
+	start, end := m.activityListWindow(len(ids))
+	for index := start; index < end; index++ {
+		id := ids[index]
 		line := id
 		switch m.activityTab {
 		case tabApprovals:
 			approval := conversation.Approvals[id]
 			line = "pending  " + approval.Tool
+			if approval.Delegation != nil {
+				line += " · " + sanitizeRemoteText(approval.Delegation.HandID)
+			}
 		case tabRuns:
 			run := conversation.Runs[id]
 			line = string(run.Status) + "  " + run.Tool
@@ -218,6 +223,10 @@ func (m *Model) renderActivity() string {
 			if task.Truncated {
 				line += "  [truncated]"
 			}
+		case tabReports:
+			line = reportLabel(conversation.Reports.byID[id])
+		case tabDelegations:
+			line = delegationLabel(conversation.Delegations.byID[id])
 		}
 		lines = append(lines, selectableLine(line, index == m.selectedActivity))
 	}
@@ -232,15 +241,36 @@ func (m *Model) renderActivity() string {
 		}
 		lines = append(lines, "", "["+focus+"]", m.renderSelected(selectionActivity, m.activityViewport.View()))
 	}
+	if m.activityTab == tabDelegations && conversation != nil {
+		var actions []string
+		if conversation.Delegations.next != "" {
+			actions = append(actions, "PgUp older")
+		}
+		if conversation.Delegations.cursor != "" {
+			actions = append(actions, "PgDn latest")
+		}
+		if len(ids) > 0 && m.selectedActivity < len(ids) && !m.activityDetail &&
+			m.hasScope(protocol.FaceScopeTasksCancel) && !conversation.Delegations.byID[ids[m.selectedActivity]].Status.Terminal() {
+			actions = append(actions, "c cancel")
+		}
+		if len(actions) > 0 {
+			lines = append(lines, strings.Join(actions, "  "))
+		}
+	}
 	return strings.Join(lines, "\n")
 }
 
 func (m *Model) renderActivityDetail(id string) string {
 	conversation := m.activeConversation()
 	switch m.activityTab {
+	case tabReports:
+		return m.renderReportDetail(conversation, conversation.Reports.byID[id])
+	case tabDelegations:
+		return m.renderDelegationDetail(conversation, conversation.Delegations.byID[id])
 	case tabApprovals:
 		approval := conversation.Approvals[id]
-		return fmt.Sprintf("Tool: %s\nReason: %s\nExpires: %s", approval.Tool, approval.Reason, approval.ExpiresAt.Local().Format(time.DateTime))
+		return fmt.Sprintf("%sTool: %s\nReason: %s\nExpires: %s", renderApprovalBinding(approval.Delegation),
+			approval.Tool, approval.Reason, approval.ExpiresAt.Local().Format(time.DateTime))
 	case tabRuns:
 		output := conversation.RunOutput[id]
 		if output == nil || !m.hasScope("face:runs:output") {
@@ -312,7 +342,10 @@ func (m *Model) renderHands() string {
 
 func (m *Model) renderApprovalModal() string {
 	approval := m.modal.Approval
-	choices := []string{"Deny once", "Allow once", "Deny session", "Allow session"}
+	choices := []string{"Deny once", "Allow once"}
+	if approval.Delegation == nil {
+		choices = append(choices, "Deny session", "Allow session")
+	}
 	for index := range choices {
 		choices[index] = selectableLine(choices[index], index == m.modal.Choice)
 	}
@@ -324,9 +357,17 @@ func (m *Model) renderApprovalModal() string {
 	if approval.Args != nil {
 		arguments = strings.Join(renderToolArgs(approval.Args), "\n")
 	}
-	return fmt.Sprintf("Tool: %s\nReason: %s\nArguments: %s\nDigest: %s\nExpires: %s\n\n%s%s",
-		approval.Tool, approval.Reason, arguments, approval.ArgsDigest,
+	return fmt.Sprintf("%sTool: %s\nReason: %s\nArguments: %s\nDigest: %s\nExpires: %s\n\n%s%s",
+		renderApprovalBinding(approval.Delegation), approval.Tool, approval.Reason, arguments, sanitizeRemoteText(approval.ArgsDigest),
 		approval.ExpiresAt.Local().Format(time.DateTime), strings.Join(choices, "   "), state)
+}
+
+func renderApprovalBinding(binding *protocol.DelegationApprovalBinding) string {
+	if binding == nil {
+		return ""
+	}
+	return fmt.Sprintf("Delegation: %s\nHand: %s · Step %d · Policy %s\n", sanitizeRemoteText(binding.DelegationID),
+		sanitizeRemoteText(binding.HandID), binding.Step, sanitizeRemoteText(binding.PolicyVersion))
 }
 
 func (m *Model) renderCompletions() string {
@@ -406,18 +447,13 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 		sections = append(sections, content)
 		line += strings.Count(content, "\n") + 1
 	}
-	persistedTools := make(map[string]int)
+	tools := conversation.sortedToolHistory()
+	nextTool := 0
 	for _, message := range conversation.sortedMessages() {
-		if message.Role == "tool" && message.RequestID != "" {
-			if chat := conversation.Chats[message.RequestID]; chat != nil {
-				index := persistedTools[message.RequestID]
-				if index < len(chat.Tools) {
-					key := toolKey(message.RequestID, &chat.Tools[index], index)
-					appendSection(m.renderTool(conversation, &chat.Tools[index], key), key)
-					persistedTools[message.RequestID] = index + 1
-					continue
-				}
-			}
+		for nextTool < len(tools) && !tools[nextTool].createdAt.After(message.CreatedAt) {
+			tool := &tools[nextTool].activity
+			appendSection(m.renderTool(conversation, tool, tool.Key), tool.Key)
+			nextTool++
 		}
 		label := strings.ToUpper(message.Role)
 		content := message.Content
@@ -427,6 +463,10 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			content = ansi.Wrap(content, width, " \t-")
 		}
 		appendSection(roleLabel(label)+"\n"+content, "")
+	}
+	for _, record := range tools[nextTool:] {
+		tool := record.activity
+		appendSection(m.renderTool(conversation, &tool, tool.Key), tool.Key)
 	}
 	seen := make(map[string]struct{}, len(conversation.ChatOrder))
 	for _, requestID := range conversation.ChatOrder {
@@ -460,9 +500,6 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			}
 			appendSection(roleLabel("HALF-PI")+"\n"+content, "")
 			for toolIndex, tool := range chat.Tools {
-				if toolIndex < persistedTools[requestID] {
-					continue
-				}
 				if tool.AfterResponse == index {
 					key := toolKey(requestID, &chat.Tools[toolIndex], toolIndex)
 					appendSection(m.renderTool(conversation, &chat.Tools[toolIndex], key), key)
@@ -470,9 +507,6 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			}
 		}
 		for toolIndex, tool := range chat.Tools {
-			if toolIndex < persistedTools[requestID] {
-				continue
-			}
 			if tool.AfterResponse == 0 {
 				key := toolKey(requestID, &chat.Tools[toolIndex], toolIndex)
 				appendSection(m.renderTool(conversation, &chat.Tools[toolIndex], key), key)
@@ -487,6 +521,14 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 	}
 	if conversation.Notice != "" {
 		appendSection(lipgloss.NewStyle().Foreground(colorWarning).Render(conversation.Notice), "")
+	}
+	if ids := m.reportIDs(conversation); len(ids) > 0 {
+		lines := []string{roleLabel("REPORTS") + "  /reports"}
+		for _, id := range ids[:min(3, len(ids))] {
+			report := conversation.Reports.byID[id]
+			lines = append(lines, ansi.Wrap(reportLabel(report)+"  "+report.FinishedAt.Local().Format(time.DateTime), width, " \t-"))
+		}
+		appendSection(strings.Join(lines, "\n"), "")
 	}
 	if len(sections) == 0 {
 		return lipgloss.NewStyle().Foreground(colorMuted).Render("New conversation")

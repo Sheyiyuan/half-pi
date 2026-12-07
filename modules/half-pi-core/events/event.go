@@ -46,6 +46,7 @@ const (
 	TypeSecurity           = "security"
 	TypeModeChange         = "mode_change"
 	TypeCompactUnsupported = "compact.unsupported_version"
+	TypeDelegationWorker   = "delegation.worker"
 )
 
 // New 创建一条事件。会话 ID 和来源由调用方传入，其余字段自动填充。

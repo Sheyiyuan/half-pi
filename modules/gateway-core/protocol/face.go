@@ -54,6 +54,7 @@ const (
 	TypeFaceChat                 = "face.chat"
 	TypeFaceChatCancel           = "face.chat.cancel"
 	TypeFaceChatStreamGet        = "face.chat.stream.get"
+	TypeFaceChatReceiptGet       = "face.chat.receipt.get"
 	TypeFaceCapabilitiesGet      = "face.capabilities.get"
 	TypeFaceConversationList     = "face.conversation.list"
 	TypeFaceConversationCreate   = "face.conversation.create"
@@ -113,6 +114,8 @@ type FaceFeature string
 const (
 	FaceFeatureChatStream        FaceFeature = "chat_stream.v1"
 	FaceFeatureChatStreamResume  FaceFeature = "chat_stream_resume.v1"
+	FaceFeatureChatReceipts      FaceFeature = "chat_receipts.v1"
+	FaceFeatureChatCorrelation   FaceFeature = "chat_correlation.v1"
 	FaceFeatureRunProgress       FaceFeature = "run_progress.v1"
 	FaceFeatureMessagePaging     FaceFeature = "message_pagination.v1"
 	FaceFeatureContextCompaction FaceFeature = "context_compaction.v1"
@@ -271,6 +274,7 @@ const (
 	FaceOperationChat                 FaceOperation = "chat"
 	FaceOperationChatCancel           FaceOperation = "chat.cancel"
 	FaceOperationChatStreamGet        FaceOperation = "chat.stream.get"
+	FaceOperationChatReceiptGet       FaceOperation = "chat.receipt.get"
 	FaceOperationCapabilitiesGet      FaceOperation = "capabilities.get"
 	FaceOperationConversationList     FaceOperation = "conversation.list"
 	FaceOperationConversationCreate   FaceOperation = "conversation.create"
@@ -330,11 +334,12 @@ type FaceCommandMeta struct {
 
 // FaceChat 请求在指定对话中发起一轮 Chat。
 type FaceChat struct {
-	RequestID       string               `json:"request_id"`
-	ConversationID  string               `json:"conversation_id"`
-	Content         string               `json:"content"`
-	PathReferences  []FacePathReference  `json:"path_references,omitempty"`
-	SkillReferences []FaceSkillReference `json:"skill_references,omitempty"`
+	RequestID       string                       `json:"request_id"`
+	ConversationID  string                       `json:"conversation_id"`
+	Content         string                       `json:"content"`
+	PathReferences  []FacePathReference          `json:"path_references,omitempty"`
+	SkillReferences []FaceSkillReference         `json:"skill_references,omitempty"`
+	Delegation      *FaceDelegationAuthorization `json:"delegation,omitempty"`
 }
 
 // FacePathReference 把用户消息中的路径 token 绑定到一个 Hand 工作区相对路径。
@@ -361,6 +366,13 @@ type FaceChatCancel struct {
 
 // FaceChatStreamGet 请求读取活动或短期保留 Chat 的可恢复文本前缀。
 type FaceChatStreamGet struct {
+	RequestID       string `json:"request_id"`
+	ConversationID  string `json:"conversation_id"`
+	TargetRequestID string `json:"target_request_id"`
+}
+
+// FaceChatReceiptGet 查询本身份发起的 Chat 接纳与终态。
+type FaceChatReceiptGet struct {
 	RequestID       string `json:"request_id"`
 	ConversationID  string `json:"conversation_id"`
 	TargetRequestID string `json:"target_request_id"`
@@ -538,6 +550,7 @@ type FaceTaskResult struct {
 // FaceAccepted 表示 command 已进入处理流程。
 type FaceAccepted struct {
 	RequestID       string        `json:"request_id"`
+	ChatID          string        `json:"chat_id,omitempty"`
 	ConversationID  string        `json:"conversation_id,omitempty"`
 	Operation       FaceOperation `json:"operation"`
 	SnapshotVersion int64         `json:"snapshot_version,omitempty"`
@@ -546,6 +559,7 @@ type FaceAccepted struct {
 // FaceResult 是已接受请求的最终结果。
 type FaceResult struct {
 	RequestID      string           `json:"request_id"`
+	ChatID         string           `json:"chat_id,omitempty"`
 	ConversationID string           `json:"conversation_id,omitempty"`
 	Status         FaceResultStatus `json:"status"`
 	Content        string           `json:"content,omitempty"`
@@ -642,19 +656,20 @@ type ChatSummary struct {
 
 // ApprovalRequest 是等待 Face 裁决的审批请求。
 type ApprovalRequest struct {
-	ApprovalID        string        `json:"approval_id"`
-	ConversationID    string        `json:"conversation_id"`
-	RequestID         string        `json:"request_id,omitempty"`
-	RunID             string        `json:"run_id,omitempty"`
-	Tool              string        `json:"tool"`
-	Reason            string        `json:"reason"`
-	ArgsDigest        string        `json:"args_digest"`
-	Args              *ToolArgsView `json:"args,omitempty"`
-	ProjectionVersion string        `json:"projection_version,omitempty"`
-	ScanWarnings      []string      `json:"scan_warnings,omitempty"`
-	ArgsBytes         int           `json:"args_bytes,omitempty"`
-	ArgsTruncated     bool          `json:"args_truncated,omitempty"`
-	ExpiresAt         time.Time     `json:"expires_at"`
+	ApprovalID        string                     `json:"approval_id"`
+	ConversationID    string                     `json:"conversation_id"`
+	RequestID         string                     `json:"request_id,omitempty"`
+	RunID             string                     `json:"run_id,omitempty"`
+	Tool              string                     `json:"tool"`
+	Reason            string                     `json:"reason"`
+	ArgsDigest        string                     `json:"args_digest"`
+	Args              *ToolArgsView              `json:"args,omitempty"`
+	ProjectionVersion string                     `json:"projection_version,omitempty"`
+	ScanWarnings      []string                   `json:"scan_warnings,omitempty"`
+	ArgsBytes         int                        `json:"args_bytes,omitempty"`
+	ArgsTruncated     bool                       `json:"args_truncated,omitempty"`
+	ExpiresAt         time.Time                  `json:"expires_at"`
+	Delegation        *DelegationApprovalBinding `json:"delegation,omitempty"`
 }
 
 // ApprovalSummary 是快照中的待处理审批摘要。
@@ -705,19 +720,20 @@ type TaskSummary struct {
 
 // ConversationSnapshot 是断线恢复所需的对话权威状态。
 type ConversationSnapshot struct {
-	ConversationID       string                  `json:"conversation_id"`
-	Name                 string                  `json:"name"`
-	Mode                 string                  `json:"mode"`
-	ActiveHand           string                  `json:"active_hand,omitempty"`
-	Messages             []FaceMessage           `json:"messages"`
-	PendingChats         []ChatSummary           `json:"pending_chats"`
-	PendingApprovals     []ApprovalSummary       `json:"pending_approvals"`
-	ActiveRuns           []RemoteRunSummary      `json:"active_runs"`
-	Tasks                []TaskSummary           `json:"tasks"`
-	ToolHistory          []ToolHistoryProjection `json:"tool_history,omitempty"`
-	TaskHistoryLimit     int                     `json:"task_history_limit"`
-	TaskHistoryTruncated bool                    `json:"task_history_truncated"`
-	SnapshotVersion      int64                   `json:"snapshot_version"`
+	ConversationID       string                     `json:"conversation_id"`
+	Name                 string                     `json:"name"`
+	Mode                 string                     `json:"mode"`
+	ActiveHand           string                     `json:"active_hand,omitempty"`
+	Messages             []FaceMessage              `json:"messages"`
+	PendingChats         []ChatSummary              `json:"pending_chats"`
+	PendingApprovals     []ApprovalSummary          `json:"pending_approvals"`
+	ActiveRuns           []RemoteRunSummary         `json:"active_runs"`
+	Tasks                []TaskSummary              `json:"tasks"`
+	ToolHistory          []ToolHistoryProjection    `json:"tool_history,omitempty"`
+	History              *ConversationHistoryWindow `json:"history,omitempty"`
+	TaskHistoryLimit     int                        `json:"task_history_limit"`
+	TaskHistoryTruncated bool                       `json:"task_history_truncated"`
+	SnapshotVersion      int64                      `json:"snapshot_version"`
 }
 
 // ToolHistoryProjection 是新工具调用在断线恢复时使用的持久化展示记录。
@@ -860,6 +876,27 @@ type ChatStreamGetResult struct {
 	Responses       []ChatStreamResponse `json:"responses"`
 	Terminal        bool                 `json:"terminal"`
 	Status          FaceResultStatus     `json:"status,omitempty"`
+}
+
+// FaceChatReceiptState 表示 Chat 回执的持久化及执行状态。
+type FaceChatReceiptState string
+
+const (
+	FaceChatReceiptActive           FaceChatReceiptState = "active"
+	FaceChatReceiptInterrupted      FaceChatReceiptState = "interrupted"
+	FaceChatReceiptHistoryCommitted FaceChatReceiptState = "history_committed"
+	FaceChatReceiptTerminal         FaceChatReceiptState = "terminal"
+	FaceChatReceiptExpired          FaceChatReceiptState = "expired"
+	FaceChatReceiptUnknown          FaceChatReceiptState = "unknown"
+)
+
+// ChatReceiptGetResult 是原 Chat 的回执，可携带最终历史位置和已提交终态。
+type ChatReceiptGetResult struct {
+	TargetRequestID string               `json:"target_request_id"`
+	ChatID          string               `json:"chat_id,omitempty"`
+	State           FaceChatReceiptState `json:"state"`
+	HistorySeq      int                  `json:"history_seq,omitempty"`
+	Result          *FaceResult          `json:"result,omitempty"`
 }
 
 // ConversationMessagesResult 是稳定 seq 消息分页结果。
@@ -1070,9 +1107,10 @@ type ApprovalRequestedEventData = ApprovalRequest
 
 // ApprovalResolvedEventData 是 approval.resolved 的结构化数据。
 type ApprovalResolvedEventData struct {
-	ApprovalID string               `json:"approval_id"`
-	Decision   FaceApprovalDecision `json:"decision"`
-	Actor      string               `json:"actor"`
+	ApprovalID string                     `json:"approval_id"`
+	Decision   FaceApprovalDecision       `json:"decision"`
+	Actor      string                     `json:"actor"`
+	Delegation *DelegationApprovalBinding `json:"delegation,omitempty"`
 }
 
 // RemoteRunChangedEventData 是 remote_run.changed 的结构化数据。

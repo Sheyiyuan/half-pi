@@ -24,33 +24,35 @@ import (
 
 // Core 是 agent core 的主体。
 type Core struct {
-	llm               llm.Provider
-	providerID        string
-	modelID           string
-	exec              toolCatalog
-	catalog           *executor.Catalog
-	history           []llm.Message
-	persistedMessages int
-	persistedSeq      int
-	Bus               *events.EventBus // Mind 的事件总线，nil 时不发事件
-	skills            *skill.Store
-	store             *store.Store
-	sessionID         string
-	Debug             bool
-	Mode              string // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
-	approver          Approver
-	activeHand        string // 当前会话的默认 Hand ID
-	groupID           string
-	chatMu            sync.Mutex
-	stateMu           sync.RWMutex
-	policy            *security.Policy
-	lifecycle         *corelifecycle.LifecycleRegistry
-	authorizer        *mindlifecycle.MindAuthorizer
-	toolRuntime       *executor.ToolRuntime
-	sessionChanges    observer.Hub[struct{}]
-	compactRuntime    compact.RuntimeConfig
-	compaction        CompactionCoordinator
-	usageAnchor       *compact.UsageAnchor
+	llm                      llm.Provider
+	providerID               string
+	modelID                  string
+	exec                     toolCatalog
+	catalog                  *executor.Catalog
+	history                  []llm.Message
+	persistedMessages        int
+	persistedSeq             int
+	Bus                      *events.EventBus // Mind 的事件总线，nil 时不发事件
+	skills                   *skill.Store
+	store                    *store.Store
+	sessionID                string
+	Debug                    bool
+	Mode                     string // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
+	approver                 Approver
+	activeHand               string // 当前会话的默认 Hand ID
+	groupID                  string
+	chatMu                   sync.Mutex
+	stateMu                  sync.RWMutex
+	policy                   *security.Policy
+	lifecycle                *corelifecycle.LifecycleRegistry
+	authorizer               *mindlifecycle.MindAuthorizer
+	toolRuntime              *executor.ToolRuntime
+	sessionChanges           observer.Hub[struct{}]
+	compactRuntime           compact.RuntimeConfig
+	compaction               CompactionCoordinator
+	usageAnchor              *compact.UsageAnchor
+	disableToolOutputCapture bool
+	disableReportContext     bool
 }
 
 // BudgetObservation 是一次最终主模型请求的上下文预算事实。
@@ -103,10 +105,32 @@ type toolCatalog interface {
 	Tools() []executor.Tool
 }
 
+// New 创建 Core，并从执行器选择模型和运行时共同使用的工具目录。
 func New(llmProvider llm.Provider, exec toolCatalog) (*Core, error) {
+	if source, ok := exec.(interface{ Catalog() *executor.Catalog }); ok {
+		return NewWithCatalog(llmProvider, exec, source.Catalog())
+	}
+	if exec == nil {
+		return NewWithCatalog(llmProvider, nil, nil)
+	}
+	catalog := executor.NewCatalog()
+	for _, tool := range exec.Tools() {
+		if err := catalog.Register(tool); err != nil {
+			return nil, fmt.Errorf("build conversation tool catalog: %w", err)
+		}
+	}
+	return NewWithCatalog(llmProvider, exec, catalog)
+}
+
+// NewWithCatalog 将作用域目录用于模型工具定义、运行时和安全授权。
+func NewWithCatalog(llmProvider llm.Provider, exec toolCatalog, catalog *executor.Catalog) (*Core, error) {
+	if catalog == nil {
+		catalog = executor.DefaultCatalog()
+	}
 	policy := security.New()
 	registry := corelifecycle.NewRegistry()
 	authorizer := mindlifecycle.NewMindAuthorizer("normal", policy, nil)
+	authorizer.SetCatalog(catalog)
 	core := &Core{
 		llm:        llmProvider,
 		exec:       exec,
@@ -114,7 +138,7 @@ func New(llmProvider llm.Provider, exec toolCatalog) (*Core, error) {
 		policy:     policy,
 		lifecycle:  registry,
 		authorizer: authorizer,
-		catalog:    executor.DefaultCatalog(),
+		catalog:    catalog,
 	}
 	if err := core.installLifecycleRegistry(registry); err != nil {
 		return nil, err
@@ -212,6 +236,14 @@ func (c *Core) SetModelIdentity(providerID, modelID string) {
 	c.stateMu.Lock()
 	c.providerID = providerID
 	c.modelID = modelID
+	c.stateMu.Unlock()
+}
+
+// SetContextEvidenceControls 设置新增证据写入和报告注入的开关。
+func (c *Core) SetContextEvidenceControls(disableCapture, disableReportContext bool) {
+	c.stateMu.Lock()
+	c.disableToolOutputCapture = disableCapture
+	c.disableReportContext = disableReportContext
 	c.stateMu.Unlock()
 }
 
@@ -385,8 +417,10 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 			WithRequest(requestctx.RequestID(ctx)).
 			WithNode("mind")
 	}
+	purpose, purposeIncomplete := executor.ProjectPurpose(purpose, executor.MaxInvocationPurposeBytes)
 	result := runtime.Execute(ctx, executor.Invocation{
 		Meta: meta, Tool: name, Args: args, ForceUserApproval: forceApproval, Purpose: purpose,
+		PurposeIncomplete: purposeIncomplete,
 	})
 	toolResult := &executor.ToolResult{
 		Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...), CompactReason: result.CompactProjection.ReasonCategory,

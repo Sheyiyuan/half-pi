@@ -4,11 +4,11 @@
 
 ## 状态
 
-Face Alpha P0-P4 runtime 和应用协议 revision 3 已落地。`gateway-core` 已提供 Web、TUI、IM Bot 和 Headless Agent Face 共用的 typed payload、独立凭据、四步挑战握手、强制加密、严格验证和 transparent/summary 工具详情；Mind 已提供 Conversation Manager、scope 驱动的 Face Gateway、快照、订阅、分级有界队列、可恢复 Chat 流、工具/run progress、Chat/cancel、异步审批、run/task cancel 以及结构化事件。工具可见性、展示策略和个人 operator 风险以 [`tool-visibility.md`](tool-visibility.md) 为准；流式细节见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)，AI/自动化客户端接入约定见 [`ai-face-protocol.md`](ai-face-protocol.md)。
+Face Alpha P0-P4 runtime 已落地，当前 Face 应用协议为 revision 4。`gateway-core` 已提供 Web、TUI、IM Bot 和 Headless Agent Face 共用的 typed payload、独立凭据、四步挑战握手、强制加密、严格验证和 transparent/summary 工具详情；Mind 已提供 Conversation Manager、scope 驱动的 Face Gateway、快照、订阅、分级有界队列、可恢复 Chat 流、工具/run progress、Chat/cancel、异步审批、run/task cancel 以及结构化事件。工具可见性、展示策略和个人 operator 风险以 [`tool-visibility.md`](tool-visibility.md) 为准；流式细节见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)，AI/自动化客户端接入约定见 [`ai-face-protocol.md`](ai-face-protocol.md)。
 
 2026-07-19 的 v2 安全升级已通过 Unix 五模块 race/E2E、Windows `386/amd64/arm64` 交叉编译，以及 WinBoat Windows 11 Pro AMD64 原生 protocol/wss/hub/dispatcher race 测试和 Mind/Hand/Face 进程链路。原生链路验证 version 2 encrypted `registered`、Face/Hand 同时在线、凭据撤销立即断连和日志秘密扫描；更新后的官方 `scripts/test-windows.ps1 -PrebuiltDir` 使用当前源码运行，11 组测试全部 PASS 且 stderr 为空。
 
-当前正式 command runtime 还支持 capability 查询、Chat 流恢复和 conversation 消息分页。
+当前正式 command runtime 还支持 capability 查询、Chat 流恢复和回执、conversation 消息分页和会话报告。
 
 ## 目标
 
@@ -227,12 +227,17 @@ Face 消息使用 `face.` 前缀，避免和 Hand RPC 混淆。
 face.chat
 face.chat.cancel
 face.chat.stream.get
+face.chat.receipt.get
 face.capabilities.get
 face.conversation.list
 face.conversation.create
 face.conversation.snapshot
 face.conversation.rename
 face.conversation.messages
+face.conversation.tool_history
+face.report.list
+face.tool_output.list
+face.tool_output.read
 face.subscribe
 face.approval.resolve
 face.run.get
@@ -364,7 +369,9 @@ type FaceResult struct {
 }
 ```
 
-`status` 取值为 `succeeded`、`failed`、`cancelled` 或 `timed_out`。每个已接受 Chat 必须恰好产生一个终态 `face.result`，中间工具事件不能代替最终结果。
+`status` 取值为 `succeeded`、`failed`、`cancelled` 或 `timed_out`。Mind 持久化接纳后发出 `face.accepted`，提交命令终态后才投递 `face.result`。执行被中断时可通过回执查询已提交的检查点。
+
+Chat 接纳和终态响应使用发起方的 `request_id`。会话共享的流、事件、历史和取消目标使用 Mind 在接纳时固定的会话关联 ID。请求 ID 在会话内可用时直接沿用，已有占用时分配独立 ID。协商 `chat_correlation.v1` 后，存在独立 ID 时，`face.accepted`、Chat 的 `face.result` 和已知回执以可选的 `chat_id` 提供关联。流恢复和取消使用该关联 ID。重放和查询自己的回执继续提交原始请求 ID。旧版 Face 继续收到基础 v4 响应。遇到 ID 冲突时，旧版 Face 可使用快照或事件中的会话关联 ID，无法区分的流和取消查询返回结构化错误。
 
 ### Chat 并发
 
@@ -401,11 +408,16 @@ type ConversationSnapshot struct {
 	PendingApprovals []ApprovalSummary  `json:"pending_approvals"`
 	ActiveRuns       []RemoteRunSummary `json:"active_runs"`
 	ToolHistory      []ToolHistoryProjection `json:"tool_history,omitempty"`
+	History          *ConversationHistoryWindow `json:"history,omitempty"`
 	SnapshotVersion  int64              `json:"snapshot_version"`
 }
 ```
 
-`ToolHistory` 只包含 revision 3 之后 admission 时持久化的版本化投影；旧消息保持摘要且不回填。`SnapshotVersion` 是业务快照版本，不等于连接级 `seq`。Alpha 可只保证单个 Mind 进程内递增；持久化事件游标属于后续增强。
+`ToolHistory` 返回近期工具展示投影。普通消息时间线中的 `role=tool` 始终使用摘要，工具详情按当前身份、连接模式和接纳模式投影。`SnapshotVersion` 标识进程内递增的业务快照版本。连接级 `seq` 另用于传输排序。
+
+声明并协商 `history_pagination.v1` 的 Face 可用快照的 `history.next_before_seq` 和 `history.tool_next_cursor` 继续读取较旧记录。`face.conversation.messages` 接受 `before_seq`，返回按序号升序排列的消息，后续请求使用 `next_before_seq`。工具历史通过 `face.conversation.tool_history` 独立读取，提交 `request_id`、`conversation_id`、可选 `cursor` 和 `limit`。工具页默认 32 条，最大 128 条，按创建时间、序号和请求 ID 升序排列，使用 `next_cursor` 向前翻页。省略续页位置表示已到最早一页。工具游标绑定会话，同一连接再次查询仍需重新授权。
+
+快照和历史页按最终 JSON 字节数和条数限制，单次响应预算为 4 MiB。超大条目保留其分页位置并返回正文预览或元数据。旧 Face 仍收到基础快照字段，可按最早消息序号继续翻页。新 Face 连接旧 Mind 时沿用原快照和消息查询。
 
 订阅命令：
 
@@ -441,6 +453,42 @@ connect and authenticate
 
 声明 `chat_stream_resume.v1` 的客户端在订阅安装后，对快照中的 pending Chat 调用 `face.chat.stream.get`，以 `last_seq` 为边界合并查询期间缓存的 delta。Chat 结束后改用 `face.conversation.messages` 读取 append-only 权威历史。完整算法和限额见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)。
 
+## 会话报告
+
+在 `face.capabilities.get.accept_features` 声明 `reports.v1`，且响应确认该能力后，Face 可订阅 `report.changed` 并调用 `face.report.list`。基础快照格式沿用 revision 4。报告列表和提示都要求 `face:sessions:read` 和当前会话归属，任务主体还要求 `face:tasks:read`，审批主体还要求 `face:approve`。
+
+查询提交 `request_id`、`conversation_id`、可选 `limit`，以及互斥的 `before` 或 `after`。两者均省略时获取最近报告。`face.result.data` 包含按持久顺序排列的 `reports`、`has_more`、可选 `older_cursor` 和 `newer_cursor`。默认 32 条，单页最多 128 条，并受 4 MiB 序列化预算约束。`has_more` 指向当前查询方向。游标由当前可读的报告 ID 充当锚点，锚点不可用时重新取最近页。
+
+报告包含 `report_id`、`subject_id`、`subject_kind`、`report_kind`、`outcome`、`needs_action`、`evidence`、`created_at` 和 `finished_at`。任务结论来自已确认的 Hand 终态或 Mind 明确判定的 `start_not_admitted`。审批报告用于呈现 `expired` 或 `interrupted`。证据通过既有任务或会话接口查询，各入口分别检查归属和详情权限。
+
+客户端先完成订阅，再查询报告。`report.changed` 只携报告 ID 和主体类型，用于提示补查。客户端以报告 ID 合并记录，重连从仍可访问的报告锚点继续追赶。报告和证据各有保留语义，证据回收后仍可查询已保存的报告。
+
+## 单设备只读委派
+
+在 `face.capabilities.get.accept_features` 声明 `delegations.v1`，并在响应中确认该能力。发起方须有 `face:chat`、`face:sessions:read` 和 `face:tasks:read`，其会话和稳定 Face 主体 ID 都须在 Mind 试点名单中。用户可在 `face.chat` 添加 `delegation`，其中 `hand_id` 指定一台 Hand，`task_ids` 指定同会话、同 Hand 的一至八个已有任务。父 Chat 最多接纳一条委派。授权和接纳分开，客户端通过父 Chat 的关联 ID 查询已接纳任务。
+
+| 命令 | 请求和结果 |
+| --- | --- |
+| `face.delegation.list` | 提交 `conversation_id`，可附 `parent_chat_id`、`cursor` 和 `limit`。结果按接纳顺序从新到旧返回 `delegations` 及可选 `next_cursor`。默认 20 条，最多 50 条。游标绑定会话和父 Chat 过滤条件 |
+| `face.delegation.get` | 提交 `conversation_id` 和 `delegation_id`。结果含 `version`、`status`、`reason`、时间及报告 ID。获准时返回短结论和已有任务的证据引用 |
+| `face.delegation.cancel` | 提交 `request_id`、`conversation_id` 和 `delegation_id`。额外要求 `face:tasks:cancel`。Mind 按稳定主体和请求 ID 持久去重，重复提交同一命令读取当前记录。`accepted` 确认意图已落库，最终状态以详情为准 |
+
+三个命令均要求 `request_id`、`face:sessions:read`、`face:tasks:read` 和当前会话归属。订阅的 `delegation.changed` 只传 `delegation_id` 和 `version`。重连后先订阅，再重新请求列表或详情。只有同时协商 `reports.v1` 和 `delegations.v1` 的连接才可查询或订阅 `delegation` 主体的终态报告。结果和日志的引用沿用原任务详情权限，历史任务缺少工作区和工具契约来源时提供状态摘要。 [D 阶段试点配置](super-agent-phase-d.md#启用试点)
+
+### 委派的单次审批
+
+同时协商 `delegations.v1` 和 `delegation_approvals.v1` 后，委派详情可显示 `awaiting_approval`。具备 `face:approve`、`face:sessions:read` 和 `face:tasks:read` 的审批者可获得仍待裁决的 `approval_id`，在会话快照或 `approval.requested` 中查看 `delegation` 绑定，包含 `delegation_id`、`hand_id`、`step` 和 `policy_version`。既有的 `tool`、`args_digest` 和 `expires_at` 仍表示同一个冻结动作。`face.approval.resolve` 只接受 `allow_once` 或 `deny_once`。能力确认在启用对应事件前进入出站队列。
+
+再协商 `delegation_approval_state.v1` 后，`approval_granted: true` 表示委派已获准，正在等待执行槽。该记录省略 `approval_id`。只协商 `delegations.v1` 的连接在等待期间显示 `running`。 [D5 调度与恢复](super-agent-phase-d.md#d5-扩展到需要显式审批的委派)
+
+## 工具输出证据
+
+在 `face.capabilities.get.accept_features` 声明 `tool_output.v1`，并取得该能力后，透明模式的 operator 可按会话读取已留存的脱敏文本。Mind 每次检查当前 `face:sessions:read`、`face:runs:output`、会话归属及证据的接纳详情模式。任务来源的证据还要求当前 `face:tasks:read` 和同一会话内透明接纳的来源任务，列表在分页前应用同一规则。
+
+`face.tool_output.list` 通过 `conversation_id`、可选的 `before_seq` 和 `limit` 查找已提交的证据，默认 32 条，最多 64 条。`outputs` 按消息序号从新到旧返回 ID、序号、状态、保留字节数和摘要。`next_before_seq` 是继续向前读的位置，省略时到达末页。目录只返回元数据。
+
+`face.tool_output.read` 接收 `request_id`、`conversation_id`、`output_id` 和可选的 `offset`、`limit`。偏移和上限均为 UTF-8 字节数，单页默认 4 KiB，最多 16 KiB。读取 `face.result.data` 的 `status`、`data`、`next_offset`、`total_bytes`、`digest` 和 `eof`，按返回的 `next_offset` 继续。摘要对应留存的脱敏正文。`expired` 表示正文已到期或因留存配额回收，`unsupported` 表示输出为二进制或无效 UTF-8，`unavailable` 表示超出留存预算或正文未通过脱敏检查。Mind 启动时和运行期间每分钟清理到期正文，保留引用、字节数和摘要。未知与不可见的引用均返回 `tool_output_not_found`。Hand 后台任务的日志和结构化结果沿用原有查询。
+
 ## Face Event
 
 ```go
@@ -470,6 +518,8 @@ Alpha 必须结构化的事件：
 | `chat.failed` | `request_id`, `code` |
 | `approval.requested` | 审批 ID、工具、原因、参数摘要和过期时间 |
 | `approval.resolved` | 审批 ID、decision 和 actor |
+| `report.changed` | `report_id`、`subject_kind`，要求协商 `reports.v1` |
+| `delegation.changed` | `delegation_id`、`version`，要求协商 `delegations.v1` |
 | `remote_run.changed` | `run_id`, `hand_id`, `tool`, `status`, `duration_ms` |
 | `hand.connected` | `hand_id`, `hostname`, `os`, `arch` |
 | `hand.disconnected` | `hand_id` |
@@ -542,7 +592,27 @@ type FaceRunCancel struct {
 
 Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取消只能通过 RemoteRun Authority 发起。
 
-后台任务取消通过 `face.task.cancel` 发起，同时要求 `face:tasks:read` 与 `face:tasks:cancel`。Gateway 校验 task 的 conversation 归属后复用 TaskService，Hand 确认取消后再次查询状态，最终 `face.result.data` 返回取消 outcome 与脱敏 task 快照。
+后台任务取消通过 `face.task.cancel` 发起，同时要求 `face:tasks:read` 与 `face:tasks:cancel`。Gateway 校验会话归属后通过 TaskService 请求取消并回查。`cancelled` 对应 Hand 已提交的取消终态，`already_done` 对应 Hand 已提交的其他终态。成功的 `face.result.data` 返回取消 outcome 与脱敏 task 快照，无法确认时保留待对账状态。
+
+## Mind 与 Hand 的版本兼容和部署
+
+Gateway 握手版本与 Hand 的业务消息各自演化。`6e709f9` 引入的 Gateway v3 仍是当前握手基线。Hand 采用严格 JSON 解码，业务兼容由部署版本决定。同样通过 v3 握手的构建仍可能使用不同的 RPC 消息。 [Gateway 握手](gateway-handshake-v3.md) [兼容规划](super-agent-roadmap.md#独立发布项与兼容性)
+
+| 使用范围 | 源码最低基线 |
+| --- | --- |
+| 接收当前 Hand 的前台 RPC 终态 | Mind 从 `6b3b7a7` 起可解码 `RPCResult.blocks`。Hand 从 `0c7c68b` 起随有结构化结果的前台调用发送该字段 |
+| 通过 Face 读取结构化结果和后台任务结果 | Mind 从 `5839d1c` 起处理结构化输出和 `task_result_resp`，Hand 从 `0c7c68b` 起提供保留的后台结果。证据能否读取仍取决于任务接纳模式、当前权限和 Hand 的留存状态 |
+| 当前工作区路径补全与设备契约复核 | Hand 须能返回匹配注册工作区的 `hand_info_resp` 和动态工具 schema。补全要求 `32d966b` 引入的 `list_files` 工作区限制与结构化返回。Mind 在派发前复核原认证连接、工作区和工具定义 |
+| 后台任务目录独占、持久取消确认及可靠报告 | 使用已纳入 A5/A6 的 Hand 构建和支持 B 阶段报告的 Mind。上述提交提供协议基线，完整恢复语义以对应阶段的验收结果为准 |
+
+早于 `6b3b7a7` 的 v3 Mind 会拒绝带 `blocks` 的前台终态并最终超时，此时 Hand 可能已完成文件修改。早于 `0c7c68b` 的 Hand 对结构化任务结果查询可能超时。确认部署组合时应核对实际二进制来源。 [RPC 定义](../modules/gateway-core/protocol/rpc.go) [设备契约](../modules/half-pi-mind/internal/remoteexec/device_binding.go) [A 阶段验收](super-agent-phase-a.md#阶段验收) [B 阶段验收](super-agent-phase-b.md#阶段验收与发布)
+
+1. 切换前暂停新派发并让在途操作收束。若仍有 v1/v2 节点，按 Gateway v3 切换流程停机升级。
+2. 先升级 Mind，再分批升级 Hand。先确认 Mind 已能处理结构化终态，再把会返回 `blocks` 的 Hand 接入。逐台确认注册、动态工作区与工具定义、前台调用和终态、后台状态查询，以及需要的结构化结果。
+3. 升级到 A5 时，先停止同一 `tasks.dir` 的旧进程，再以原有目录启动新 Hand。Hand 进程重启后把遗留非终态任务收束为 `lost`，仍待执行的工作需要重新判断后发起。
+4. 回退 Mind 时按对应阶段的回退流程备份数据库，再确认目标构建和库的兼容性。若目标 Mind 早于 `6b3b7a7`，先停止会发送 `blocks` 的 Hand，恢复已验证的组合后再开放派发。升级或回退期间发生超时的操作，先查询 Run 或 Task 及其证据，再决定是否重试。
+
+Linux 真实进程测试使用当前 Face，分别验证了当前 Mind 与 D5 Hand、D5 Mind 与当前 Hand。两种组合均通过远程文件写入及终态查询、前台取消、后台任务状态及日志、后台报告及恢复、无模型路径补全。 [进程执行用例](../modules/half-pi-mind/e2e/face_e2e_test.go) [后台报告用例](../modules/half-pi-mind/e2e/phase_b_reports_test.go) [路径补全用例](../modules/half-pi-mind/e2e/phase_c_device_test.go)
 
 ## 顺序、背压与断线
 
@@ -553,7 +623,7 @@ Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取
 保证：
 
 - accepted、相关事件和 result 按产生顺序发送。
-- 同一 `request_id` 终态只发送一次。
+- 每个活跃 Chat 的终态向已登记的连接各投递一次。主动查询与重放可重新取得原终态。
 - 同一 run 的状态不会在该连接上倒退。
 
 不保证不同 conversation 间的全局业务顺序，也不保证断线前最后一条未确认写入一定被客户端收到。
@@ -568,17 +638,24 @@ Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取
 
 ### 断线恢复
 
-Alpha 通过重新认证、安装订阅和获取快照恢复。断线期间的瞬时事件可以不完整回放，但 snapshot 必须包含权威消息、pending 状态和 run 终态。
+Face 重新认证并恢复 capability 和订阅后，以快照的 `pending_chats` 对账活跃 Chat，再用 `face.chat.stream.get` 补齐需要显示的暂存文本。命令进度通过原 Chat 回执查询。断线期间的瞬时数据可能已过期，已提交的消息可从历史分页读取。
 
 ## 幂等与并发
 
-Mind 按 Face identity 和 `request_id` 记录近期 command：
+Mind 在接纳 Chat 前以 `(principal_id, request_id)` 持久保存会话和请求摘要。同键同摘要的活跃请求可取得 `accepted`，并为当前连接登记终态投递。已提交终态在 10 分钟内可重放。摘要不匹配返回 `request_conflict`。详细结果到期后，持久绑定继续阻止原请求重新执行。Cancel 的近期重放与审批的首个裁决仍使用各自的幂等机制。
 
-- 相同 ID 和相同 payload：返回已有 accepted 或最终结果。
-- 相同 ID 和不同 payload：返回 `request_conflict`。
-- 已开始 Chat 不重复调用 LLM。
-- 已发起 cancel 不重复创建取消流程。
-- 已裁决 approval 不重复改变结果。
+显式协商 `chat_receipts.v1` 后，发起方可通过 `face.chat.receipt.get` 提交查询自己的 `request_id`、`conversation_id` 和原 Chat 的 `target_request_id`。查询要求当前身份拥有 `face:chat` 且可访问该会话。`face.result.data.state` 有六种取值。
+
+| 状态 | 含义 |
+| --- | --- |
+| `active` | Mind 仍在执行，持有原请求的客户端可原样重放以接收终态 |
+| `interrupted` | 已接纳，重启后原执行的结果待确认 |
+| `history_committed` | `history_seq` 指向已提交的最终消息，命令终态待确认 |
+| `terminal` | `result` 携带原 Chat 的已提交终态。过大的正文可依 `history_seq` 从历史读取有界预览 |
+| `expired` | 详细回执已过期，原请求仍保有去重绑定 |
+| `unknown` | 当前主体和会话没有可查回执 |
+
+客户端应保留未确认发件的输入，无法确认时由用户显式发起新请求。升级前历史可从会话读取，其执行状态由可用的历史证据确认。
 
 多个 Face 可以订阅同一 conversation。一个 Face 发起的 Chat 和 run 状态应推送给所有有权限订阅者。Face 断开默认不取消已经接受的 Chat。
 

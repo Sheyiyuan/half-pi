@@ -77,13 +77,18 @@ func TestEventBusAdapter(t *testing.T) {
 
 func TestToolLogProjectionHonorsDetailMode(t *testing.T) {
 	toolName := "visibility_log_test"
-	testRegisterTool(t, toolName, &coreexec.ObjectSchema{Properties: []coreexec.PropertySchema{
+	typeSchema := &coreexec.ObjectSchema{Properties: []coreexec.PropertySchema{
 		{Name: "command", Type: "string"},
 		{Name: "api_token", Type: "string", Display: coreexec.DisplayShow},
-	}})
+	}}
+	raw := json.RawMessage(`{"command":"pwd","api_token":"secret"}`)
+	view, err := coreexec.ProjectDisplayArgs(coreexec.Tool{Name: toolName, Parameters: typeSchema}, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	event := corelifecycle.RedactedEvent{
 		Phase: corelifecycle.PhaseToolFrozen, ResourceName: toolName, InputDigest: "sha256:args",
-		Sensitive: map[string]any{"args": json.RawMessage(`{"command":"pwd","api_token":"secret"}`)},
+		Sensitive: map[string]any{"args": raw, "display_args": view},
 	}
 	summary := projectToolLogData(context.Background(), event)
 	if summary["args"] != nil || summary["args_digest"] != "sha256:args" {
@@ -95,6 +100,10 @@ func TestToolLogProjectionHonorsDetailMode(t *testing.T) {
 	if !ok || args.Fields["command"].Value != "pwd" || args.Fields["api_token"].State != coreexec.DisplayMask ||
 		args.Fields["api_token"].Value != "[masked]" {
 		t.Fatalf("transparent log projection = %+v", transparent)
+	}
+	delete(event.Sensitive, "display_args")
+	if data := projectToolLogData(ctx, event); data["args"] != nil {
+		t.Fatalf("unprojected arguments reached the log: %+v", data)
 	}
 
 	progress := corelifecycle.RedactedEvent{
@@ -111,9 +120,13 @@ func TestToolLogProjectionHonorsDetailMode(t *testing.T) {
 
 func TestCoordinatorCarriesTransparentModeThroughObserverQueue(t *testing.T) {
 	toolName := "visibility_observer_context_test"
-	testRegisterTool(t, toolName, &coreexec.ObjectSchema{Properties: []coreexec.PropertySchema{
+	schema := &coreexec.ObjectSchema{Properties: []coreexec.PropertySchema{
 		{Name: "command", Type: "string"},
-	}})
+	}}
+	view, err := coreexec.ProjectDisplayArgs(coreexec.Tool{Name: toolName, Parameters: schema}, json.RawMessage(`{"command":"pwd"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	bus := events.NewEventBus()
 	defer bus.Close()
 	writer := &coordinatorEventWriter{events: make(chan events.Event, 4)}
@@ -126,7 +139,7 @@ func TestCoordinatorCarriesTransparentModeThroughObserverQueue(t *testing.T) {
 	coordinator.Registry.Publish(ctx, corelifecycle.RedactedEvent{
 		Meta: corelifecycle.NewMeta(corelifecycle.SourceMind), Phase: corelifecycle.PhaseToolFrozen,
 		ResourceName: toolName, InputDigest: "sha256:args",
-		Sensitive: map[string]any{"args": json.RawMessage(`{"command":"pwd"}`)},
+		Sensitive: map[string]any{"display_args": view},
 	})
 	if err := coordinator.Registry.FlushObservers(context.Background()); err != nil {
 		t.Fatal(err)

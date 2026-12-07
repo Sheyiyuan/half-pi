@@ -234,6 +234,16 @@ func environmentWithHome(home string) []string {
 
 func buildTestBinaries(t *testing.T, destination string) testBinaries {
 	t.Helper()
+	if prebuilt := os.Getenv("HALF_PI_E2E_PREBUILT_DIR"); prebuilt != "" {
+		for _, name := range []string{"mind", "hand", "face"} {
+			path := filepath.Join(prebuilt, name)
+			info, err := os.Stat(path)
+			if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+				t.Fatalf("missing executable E2E binary %s: %v", path, err)
+			}
+		}
+		return testBinaries{mind: filepath.Join(prebuilt, "mind"), hand: filepath.Join(prebuilt, "hand"), face: filepath.Join(prebuilt, "face")}
+	}
 	root := repositoryRoot(t)
 	if err := os.MkdirAll(destination, 0700); err != nil {
 		t.Fatalf("create binary directory: %v", err)

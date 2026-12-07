@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 )
 
 // AuditMetadata 是创建远程执行审计记录所需的脱敏元数据。
@@ -22,6 +23,7 @@ type AuditMetadata struct {
 	ApprovalMode   string
 	ApprovalReason string
 	DetailMode     protocol.FaceDetailMode
+	DelegationStep delegation.StepBinding
 }
 
 // AuditRun 是审计层的 run 创建记录。

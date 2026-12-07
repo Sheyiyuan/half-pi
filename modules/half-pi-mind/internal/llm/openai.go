@@ -21,6 +21,11 @@ type openaiRequestBody struct {
 	MaxTokens     int                  `json:"max_tokens,omitempty"`
 	Stream        bool                 `json:"stream,omitempty"`
 	StreamOptions *openaiStreamOptions `json:"stream_options,omitempty"`
+	Thinking      *openaiThinking      `json:"thinking,omitempty"`
+}
+
+type openaiThinking struct {
+	Type string `json:"type"`
 }
 
 type openaiStreamOptions struct {
@@ -104,9 +109,10 @@ type openaiStreamToolCallFunc struct {
 
 // openaiProvider 适配 OpenAI 兼容 API（deepseek、groq、openrouter 等）。
 type openaiProvider struct {
-	BaseURL string
-	APIKey  string
-	Model   string
+	BaseURL         string
+	APIKey          string
+	Model           string
+	disableThinking bool
 }
 
 // NewOpenAI 创建一个 OpenAI 兼容的 provider。
@@ -263,6 +269,10 @@ func (p *openaiProvider) buildRequestBody(req *LLMRequest) *openaiRequestBody {
 		Model:       p.Model,
 		Temperature: req.Temperature,
 		MaxTokens:   req.MaxTokens,
+	}
+	if p.disableThinking {
+		// DeepSeek 的思考模式要求工具调用续轮回传 reasoning_content。
+		body.Thinking = &openaiThinking{Type: "disabled"}
 	}
 
 	// system prompt 作为 messages 的第一条

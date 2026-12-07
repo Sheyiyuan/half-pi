@@ -1,9 +1,11 @@
 package taskmanager
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +131,130 @@ func TestManagerPersistsAndPrunesStructuredResultBlocks(t *testing.T) {
 	}
 }
 
+func TestManagerTerminalCommitFailureWithholdsResultAndCancellation(t *testing.T) {
+	var logs bytes.Buffer
+	cfg := testConfig(t.TempDir())
+	cfg.Logger = slog.New(slog.NewTextHandler(&logs, nil))
+	m, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if _, err := m.db.Exec(`CREATE TRIGGER refuse_terminal_test BEFORE UPDATE OF status ON tasks
+		WHEN NEW.status = 'cancelled' BEGIN SELECT RAISE(ABORT, 'injected terminal write failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	rpc := backgroundRPC("7878787878787878")
+	rpc.Background.MaxRuntimeMS = 10000
+	started := make(chan struct{})
+	var executions atomic.Int32
+	execute := func(ctx context.Context, _ executor.ProgressFunc) *executor.ToolResult {
+		executions.Add(1)
+		close(started)
+		<-ctx.Done()
+		return &executor.ToolResult{Blocks: []executor.ResultBlock{{Kind: executor.ResultBlockDiff, Content: "+uncommitted result"}}}
+	}
+	if _, _, err := m.Start(rpc, "digest", execute); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("task did not start")
+	}
+	if status, err := m.Cancel(rpc.RunID); status != protocol.TaskCancelFailed || err == nil {
+		t.Fatalf("failed terminal write returned %s, %v", status, err)
+	}
+	if status, err := m.Cancel(rpc.RunID); status != protocol.TaskCancelFailed || err == nil {
+		t.Fatalf("repeated cancel returned %s, %v", status, err)
+	}
+	task, err := m.Status(rpc.RunID)
+	if err != nil || task.Status != protocol.TaskRunning || task.FinishedAt != 0 {
+		t.Fatalf("failed terminal update modified task: %+v, %v", task, err)
+	}
+	var persistedBlocks string
+	if err := m.db.QueryRow(`SELECT result_blocks FROM tasks WHERE id = ?`, rpc.RunID).Scan(&persistedBlocks); err != nil || persistedBlocks != "[]" {
+		t.Fatalf("result survived failed terminal write: %q, %v", persistedBlocks, err)
+	}
+	if _, err := m.ResultBlocks(rpc.RunID); !errors.Is(err, ErrResultUnavailable) {
+		t.Fatalf("nonterminal result query = %v", err)
+	}
+	if !strings.Contains(logs.String(), "injected terminal write failure") {
+		t.Fatalf("terminal commit error was not logged: %s", logs.String())
+	}
+	if _, created, err := m.Start(rpc, "digest", execute); err != nil || created || executions.Load() != 1 {
+		t.Fatalf("terminal write failure changed admission: created=%v, err=%v, executions=%d", created, err, executions.Load())
+	}
+}
+
+func TestManagerRetriesTerminalCommitWithoutReexecuting(t *testing.T) {
+	m, err := New(testConfig(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	if _, err := m.db.Exec(`CREATE TABLE terminal_write_failures (task_id TEXT PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	// FAIL 保留触发器的标记，第二次写入同一终态时即可正常提交。
+	if _, err := m.db.Exec(`CREATE TRIGGER fail_first_terminal_write BEFORE UPDATE OF status ON tasks
+		WHEN NEW.status = 'succeeded' AND NOT EXISTS (SELECT 1 FROM terminal_write_failures WHERE task_id = NEW.id)
+		BEGIN
+			INSERT INTO terminal_write_failures VALUES (NEW.id);
+			SELECT RAISE(FAIL, 'temporary terminal write failure');
+		END`); err != nil {
+		t.Fatal(err)
+	}
+	rpc := backgroundRPC("8989898989898989")
+	var executions atomic.Int32
+	if _, _, err := m.Start(rpc, "digest", func(context.Context, executor.ProgressFunc) *executor.ToolResult {
+		executions.Add(1)
+		return &executor.ToolResult{Success: true, Blocks: []executor.ResultBlock{{
+			Kind: executor.ResultBlockDiff, Content: "+retained across commit retry",
+		}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if task := waitTerminal(t, m, rpc.RunID); task.Status != protocol.TaskSucceeded || task.FinishedAt == 0 {
+		t.Fatalf("terminal state after retry = %+v", task)
+	}
+	blocks, err := m.ResultBlocks(rpc.RunID)
+	if err != nil || len(blocks) != 1 || blocks[0].Content != "+retained across commit retry" {
+		t.Fatalf("stored result after retry = %+v, %v", blocks, err)
+	}
+	var failures int
+	if err := m.db.QueryRow(`SELECT COUNT(*) FROM terminal_write_failures WHERE task_id = ?`, rpc.RunID).Scan(&failures); err != nil {
+		t.Fatal(err)
+	}
+	if failures != 1 || executions.Load() != 1 {
+		t.Fatalf("terminal write failures = %d, tool executions = %d", failures, executions.Load())
+	}
+}
+
+func TestManagerResultProjectionFailurePreservesExecutionOutcome(t *testing.T) {
+	m, err := New(testConfig(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	rpc := backgroundRPC("8787878787878787")
+	if _, _, err := m.Start(rpc, "digest", func(context.Context, executor.ProgressFunc) *executor.ToolResult {
+		return &executor.ToolResult{Success: true, Blocks: []executor.ResultBlock{{Kind: "invalid_block", Content: "ignored"}}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if task := waitTerminal(t, m, rpc.RunID); task.Status != protocol.TaskSucceeded {
+		t.Fatalf("projection changed outcome: %+v", task)
+	}
+	if _, err := m.ResultBlocks(rpc.RunID); !errors.Is(err, ErrResultUnavailable) {
+		t.Fatalf("invalid result query = %v", err)
+	}
+	var reason string
+	if err := m.db.QueryRow(`SELECT result_error FROM tasks WHERE id = ?`, rpc.RunID).Scan(&reason); err != nil || reason == "" {
+		t.Fatalf("missing result unavailable reason: %q, %v", reason, err)
+	}
+}
+
 func TestManagerLogCapPagingAndPathSafety(t *testing.T) {
 	cfg := testConfig(t.TempDir())
 	cfg.MaxLogBytes = 5
@@ -226,11 +352,17 @@ func TestManagerTimeoutCancelRaceAndIdempotency(t *testing.T) {
 		t.Fatalf("cancel = %q, %v", status, err)
 	}
 	task := waitTerminal(t, m, rpc.RunID)
-	if task.Status != protocol.TaskCancelled && task.Status != protocol.TaskTimedOut {
+	want := protocol.TaskCancelAlreadyDone
+	if task.Status == protocol.TaskCancelled {
+		want = protocol.TaskCancelCancelled
+	} else if task.Status != protocol.TaskTimedOut {
 		t.Fatalf("terminal status = %q", task.Status)
 	}
+	if status != want {
+		t.Fatalf("cancel was %q, want %q for persisted %q", status, want, task.Status)
+	}
 	status, err = m.Cancel(rpc.RunID)
-	if err != nil || (status != protocol.TaskCancelCancelled && status != protocol.TaskCancelAlreadyDone) {
+	if err != nil || status != want {
 		t.Fatalf("idempotent cancel = %q, %v", status, err)
 	}
 }
@@ -243,12 +375,16 @@ func TestManagerReopenMarksNonterminalLostWithoutRerun(t *testing.T) {
 	}
 	id := "4444444444444444"
 	now := time.Now().UnixMilli()
-	_, err = m.db.Exec(`INSERT INTO tasks (id, tool, approval_digest, args_digest, max_runtime_ms, status, created_at) VALUES (?, 'test', 'a', 'b', 1000, ?, ?)`, id, protocol.TaskRunning, now)
+	_, err = m.db.Exec(`INSERT INTO tasks (id, tool, approval_digest, args_digest, max_runtime_ms, status, created_at, result_blocks)
+		VALUES (?, 'test', 'a', 'b', 1000, ?, ?, '[{"kind":"diff","bytes":5,"content":"+old!"}]')`, id, protocol.TaskRunning, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m.db.Close()
 	m.cancel()
+	<-m.cleanupDone
+	if err := m.closeStorage(); err != nil {
+		t.Fatal(err)
+	}
 	m.closed = true
 	reopened, err := New(testConfig(dir))
 	if err != nil {
@@ -258,6 +394,54 @@ func TestManagerReopenMarksNonterminalLostWithoutRerun(t *testing.T) {
 	task, err := reopened.Status(id)
 	if err != nil || task.Status != protocol.TaskLost || task.StartedAt == 0 || task.FinishedAt == 0 {
 		t.Fatalf("recovered task = %+v, err = %v", task, err)
+	}
+	var blocks string
+	if err := reopened.db.QueryRow(`SELECT result_blocks FROM tasks WHERE id = ?`, id).Scan(&blocks); err != nil || blocks != "[]" {
+		t.Fatalf("recovery retained half-written result: %q, %v", blocks, err)
+	}
+	if _, err := reopened.ResultBlocks(id); !errors.Is(err, ErrResultUnavailable) {
+		t.Fatalf("recovered result query = %v", err)
+	}
+}
+
+func TestTaskDirectoryLockPrecedesRecovery(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "tasks")
+	m, err := New(testConfig(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { m.Close() })
+	const id = "5454545454545454"
+	if _, err := m.db.Exec(`INSERT INTO tasks (id, tool, approval_digest, args_digest, max_runtime_ms, status, created_at)
+		VALUES (?, 'test', 'a', 'b', 1000, ?, ?)`, id, protocol.TaskPending, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(testConfig(dir)); !errors.Is(err, ErrTaskDirectoryBusy) {
+		t.Fatalf("contending manager: %v", err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err == nil {
+		if _, err := New(testConfig(filepath.Join(alias, "tasks"))); !errors.Is(err, ErrTaskDirectoryBusy) {
+			t.Fatalf("contending manager through parent alias: %v", err)
+		}
+	} else {
+		t.Logf("parent symlink unavailable: %v", err)
+	}
+	task, err := m.Status(id)
+	if err != nil || task.Status != protocol.TaskPending {
+		t.Fatalf("contending manager touched task: %+v, %v", task, err)
+	}
+	if err := m.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(testConfig(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if task, err := reopened.Status(id); err != nil || task.Status != protocol.TaskLost {
+		t.Fatalf("recovered task: %+v, %v", task, err)
 	}
 }
 
@@ -354,7 +538,8 @@ func TestManagerQueuedCancelNeverExecutes(t *testing.T) {
 }
 
 func TestManagerCloseIsBoundedForIgnoringTool(t *testing.T) {
-	m, err := New(testConfig(t.TempDir()))
+	cfg := testConfig(t.TempDir())
+	m, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +566,24 @@ func TestManagerCloseIsBoundedForIgnoringTool(t *testing.T) {
 	if err != nil || task.Status != protocol.TaskLost {
 		t.Fatalf("shutdown task = %+v, %v", task, err)
 	}
+	if _, err := New(cfg); !errors.Is(err, ErrTaskDirectoryBusy) {
+		t.Errorf("directory lock released before async cleanup: %v", err)
+	}
 	close(release)
+	deadline = time.Now().Add(time.Second)
+	for {
+		reopened, err := New(cfg)
+		if err == nil {
+			if err := reopened.Close(); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+		if !errors.Is(err, ErrTaskDirectoryBusy) || time.Now().After(deadline) {
+			t.Fatalf("directory did not unlock after cleanup: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func TestManagerRejectsSymlinkStorageAndLog(t *testing.T) {

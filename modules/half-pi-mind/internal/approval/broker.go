@@ -41,13 +41,15 @@ type entry struct {
 
 // Broker 是审批请求、裁决、过期和审计的唯一进程级权威。
 type Broker struct {
-	mu       sync.Mutex
-	entries  map[string]*entry
-	auditor  Auditor
-	ttl      time.Duration
-	now      func() time.Time
-	closed   bool
-	fallback FallbackResolver
+	mu         sync.Mutex
+	entries    map[string]*entry
+	auditor    Auditor
+	ttl        time.Duration
+	now        func() time.Time
+	closed     bool
+	fallback   FallbackResolver
+	retries    map[string]invalidationRetry
+	retryTimer *time.Timer
 
 	observerMu sync.RWMutex
 	observerID uint64
@@ -132,6 +134,7 @@ func (b *Broker) Confirm(ctx context.Context, request Request) Resolution {
 		len(request.Reason) > protocol.MaxFaceApprovalReasonBytes {
 		return Resolution{}
 	}
+	issuedAt := time.Now()
 	now := b.now()
 	faceRequest := protocol.ApprovalRequest{
 		ApprovalID: protocol.MustNewMsgID(), ConversationID: request.ConversationID,
@@ -139,6 +142,15 @@ func (b *Broker) Confirm(ctx context.Context, request Request) Resolution {
 		Reason: request.Reason, ArgsDigest: request.ArgsDigest, Args: request.Args,
 		ProjectionVersion: request.ProjectionVersion, ScanWarnings: append([]string(nil), request.ScanWarnings...),
 		ExpiresAt: now.Add(b.ttl),
+	}
+	if binding := request.Delegation; binding != (DelegationBinding{}) {
+		if binding.ID == "" || binding.HandID == "" || binding.Step <= 0 || binding.PolicyVersion == "" ||
+			request.RunID != "" || request.RequestID == "" || request.Meta.PrincipalID == "" || request.Meta.GroupID == "" {
+			return Resolution{}
+		}
+		faceRequest.Delegation = &protocol.DelegationApprovalBinding{
+			DelegationID: binding.ID, HandID: binding.HandID, Step: binding.Step, PolicyVersion: binding.PolicyVersion,
+		}
 	}
 	if request.Args != nil {
 		faceRequest.ArgsBytes = request.Args.Bytes
@@ -152,15 +164,15 @@ func (b *Broker) Confirm(ctx context.Context, request Request) Resolution {
 		meta = meta.ChildMeta(corelifecycle.SourceMind).
 			WithConversation(request.ConversationID).WithRequest(request.RequestID)
 	}
-	record := AuditRecord{Request: faceRequest, Meta: meta, Status: StatusPending, CreatedAt: now}
-	if err := b.auditor.CreateApproval(record); err != nil {
-		return Resolution{}
-	}
+	record := AuditRecord{Request: faceRequest, Meta: meta, Status: StatusPending, CreatedAt: now, Delegation: request.Delegation}
 	item := &entry{request: faceRequest, meta: meta, status: StatusPending, createdAt: now, done: make(chan struct{})}
 	b.mu.Lock()
-	if b.closed {
+	if b.closed || ctx.Err() != nil {
 		b.mu.Unlock()
-		_ = b.auditor.FinishApproval(faceRequest.ApprovalID, StatusCancelled, Resolution{ResolvedAt: now})
+		return Resolution{}
+	}
+	if err := b.auditor.CreateApproval(record); err != nil {
+		b.mu.Unlock()
 		return Resolution{}
 	}
 	b.pruneLocked(now)
@@ -187,7 +199,7 @@ func (b *Broker) Confirm(ctx context.Context, request Request) Resolution {
 		}()
 	}
 
-	timer := time.NewTimer(b.ttl)
+	timer := time.NewTimer(b.ttl - time.Since(issuedAt))
 	defer timer.Stop()
 	for {
 		select {
@@ -196,17 +208,20 @@ func (b *Broker) Confirm(ctx context.Context, request Request) Resolution {
 			goto finished
 		case <-ctx.Done():
 			cancelFallback()
-			b.finishPending(item, StatusCancelled)
+			b.finishPending(item, ctx)
 			goto finished
 		case <-timer.C:
+			if remaining := b.expirePending(item); remaining > 0 {
+				timer.Reset(remaining)
+				continue
+			}
 			cancelFallback()
-			b.finishPending(item, StatusExpired)
 			goto finished
 		case result := <-fallbackResults:
 			fallbackResults = nil
 			if ctx.Err() != nil {
 				cancelFallback()
-				b.finishPending(item, StatusCancelled)
+				b.finishPending(item, ctx)
 				goto finished
 			}
 			if result.ok {
@@ -219,6 +234,10 @@ finished:
 	<-item.done
 	b.mu.Lock()
 	resolution := item.confirmResult
+	if item.request.Delegation != nil {
+		resolution.Status = item.status
+		resolution.ExpiresAt = item.request.ExpiresAt
+	}
 	b.mu.Unlock()
 	return resolution
 }
@@ -230,13 +249,17 @@ func (b *Broker) Resolve(approvalID string, actor Actor, decision protocol.FaceA
 		len(reason) > protocol.MaxFaceApprovalReasonBytes {
 		return Resolution{}, fmt.Errorf("invalid approval resolution")
 	}
-	now := b.now()
 	b.mu.Lock()
+	now := b.now()
 	b.pruneLocked(now)
 	item := b.entries[approvalID]
 	if item == nil {
 		b.mu.Unlock()
-		return b.resolveMissing(approvalID)
+		return b.resolveMissing(approvalID, hooks.Validate)
+	}
+	if item.request.Delegation != nil && hooks.Validate != nil && !hooks.Validate(item.request) {
+		b.mu.Unlock()
+		return Resolution{}, ErrNotOwned
 	}
 	if item.status == StatusResolved {
 		b.mu.Unlock()
@@ -250,18 +273,22 @@ func (b *Broker) Resolve(approvalID string, actor Actor, decision protocol.FaceA
 		b.mu.Unlock()
 		return Resolution{}, ErrNotFound
 	}
+	if item.request.Delegation == nil && hooks.Validate != nil && !hooks.Validate(item.request) {
+		b.mu.Unlock()
+		return Resolution{}, ErrNotOwned
+	}
+	if item.request.Delegation != nil && decision != protocol.FaceApprovalAllowOnce && decision != protocol.FaceApprovalDenyOnce {
+		b.mu.Unlock()
+		return Resolution{}, ErrOnceOnly
+	}
+	now = b.now()
 	if !now.Before(item.request.ExpiresAt) {
-		var finishErr error
-		finishErr = b.forceFinishLocked(item, StatusExpired, Resolution{ResolvedAt: now})
+		finishErr := b.forceFinishLocked(item, StatusExpired, Resolution{ResolvedAt: now})
 		request := item.request
 		b.mu.Unlock()
 		b.notifyFinished(request, item.meta, StatusExpired, Resolution{ResolvedAt: now})
 		close(item.done)
 		return Resolution{}, errors.Join(ErrExpired, finishErr)
-	}
-	if hooks.Validate != nil && !hooks.Validate(item.request) {
-		b.mu.Unlock()
-		return Resolution{}, ErrNotOwned
 	}
 	resolution := Resolution{
 		ApprovalID: approvalID, ConversationID: item.request.ConversationID,
@@ -289,8 +316,8 @@ func (b *Broker) Resolve(approvalID string, actor Actor, decision protocol.FaceA
 
 // Pending 返回指定 conversation 尚可裁决的审批摘要。
 func (b *Broker) Pending(conversationID string) ([]protocol.ApprovalSummary, error) {
-	now := b.now()
 	b.mu.Lock()
+	now := b.now()
 	b.pruneLocked(now)
 	result := make([]protocol.ApprovalSummary, 0)
 	expired := make([]*entry, 0)
@@ -322,16 +349,17 @@ func (b *Broker) Pending(conversationID string) ([]protocol.ApprovalSummary, err
 
 // Close 取消全部仍在等待的审批。
 func (b *Broker) Close() error {
-	now := b.now()
 	b.mu.Lock()
+	now := b.now()
 	b.closed = true
-	var result error
+	result := b.stopInvalidationRetriesLocked()
 	finished := make([]*entry, 0)
 	for _, item := range b.entries {
 		if item.status != StatusPending {
 			continue
 		}
-		if err := b.forceFinishLocked(item, StatusCancelled, Resolution{ResolvedAt: now}); err != nil {
+		resolution := Resolution{ResolvedAt: now, CancellationCause: CancellationProcessInterrupted}
+		if err := b.forceFinishLocked(item, StatusCancelled, resolution); err != nil {
 			result = errors.Join(result, err)
 		}
 		finished = append(finished, item)
@@ -344,18 +372,20 @@ func (b *Broker) Close() error {
 	return result
 }
 
-func (b *Broker) finishPending(item *entry, status Status) {
+func (b *Broker) finishPending(item *entry, ctx context.Context) {
 	b.mu.Lock()
-	finished := false
-	if item.status == StatusPending {
-		_ = b.forceFinishLocked(item, status, Resolution{ResolvedAt: b.now()})
-		finished = true
+	if item.status != StatusPending {
+		b.mu.Unlock()
+		return
 	}
+	resolution := Resolution{ResolvedAt: b.now()}
+	if errors.Is(context.Cause(ctx), ErrProcessInterrupted) {
+		resolution.CancellationCause = CancellationProcessInterrupted
+	}
+	_ = b.forceFinishLocked(item, StatusCancelled, resolution)
 	b.mu.Unlock()
-	if finished {
-		b.notifyFinished(item.request, item.meta, status, item.resolution)
-		close(item.done)
-	}
+	b.notifyFinished(item.request, item.meta, StatusCancelled, item.resolution)
+	close(item.done)
 }
 
 func (b *Broker) finishLocked(item *entry, status Status, resolution Resolution) error {
@@ -370,6 +400,7 @@ func (b *Broker) forceFinishLocked(item *entry, status Status, resolution Resolu
 	err := b.auditor.FinishApproval(item.request.ApprovalID, status, resolution)
 	b.completeLocked(item, status, resolution)
 	if err != nil {
+		b.deferInvalidationLocked(item.request.ApprovalID, status, resolution, err)
 		return fmt.Errorf("finish approval audit: %w", err)
 	}
 	return nil
@@ -379,13 +410,16 @@ func (b *Broker) completeLocked(item *entry, status Status, resolution Resolutio
 	item.status, item.resolution, item.confirmResult, item.completedAt = status, resolution, resolution, b.now()
 }
 
-func (b *Broker) resolveMissing(approvalID string) (Resolution, error) {
+func (b *Broker) resolveMissing(approvalID string, validate func(protocol.ApprovalRequest) bool) (Resolution, error) {
 	record, found, err := b.auditor.LookupApproval(approvalID)
 	if err != nil {
 		return Resolution{}, fmt.Errorf("lookup approval audit: %w", err)
 	}
 	if !found || record.Status == StatusCancelled || record.Status == StatusPending {
 		return Resolution{}, ErrNotFound
+	}
+	if record.Request.Delegation != nil && validate != nil && !validate(record.Request) {
+		return Resolution{}, ErrNotOwned
 	}
 	if record.Status == StatusExpired {
 		return Resolution{}, ErrExpired
