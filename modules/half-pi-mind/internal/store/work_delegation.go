@@ -14,29 +14,47 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/work"
 )
 
-// AdvanceWorkDelegations 处理可推进的工作，并在提交后发布委派与报告。
-func (s *Store) AdvanceWorkDelegations(ctx context.Context, now time.Time, limit int,
+// AdvanceWorkDelegations 对账撤权与取消，启用时推进其余工作，并在提交后发布委派与报告。
+func (s *Store) AdvanceWorkDelegations(ctx context.Context, now time.Time, limit int, enabled bool,
 	allowed func(context.Context, string, string) bool) error {
 	if now.IsZero() || limit < 1 || limit > 128 || allowed == nil {
 		return work.ErrInvalid
 	}
 	type key struct{ conversation, work string }
-	rows, err := s.db.QueryContext(ctx, `SELECT w.conversation_id, w.work_id FROM works w
-		LEFT JOIN work_controls c ON c.work_id = w.work_id
-		WHERE w.status IN ('queued', 'running') AND COALESCE(c.control_state, '') <> 'paused' AND NOT EXISTS (
+	rows, err := s.db.QueryContext(ctx, `SELECT w.conversation_id, w.work_id, w.principal_id,
+		COALESCE(c.control_state, ''), face.scopes, EXISTS (
 			SELECT 1 FROM work_attempts a JOIN delegations d ON d.delegation_id = a.delegation_id
-			WHERE a.work_id = w.work_id AND a.status = 'running'
-				AND d.status IN ('queued', 'running', 'awaiting_approval'))
-		ORDER BY w.sequence LIMIT ?`, limit)
+			WHERE a.work_id = w.work_id AND a.status = 'running' AND d.status IN ('queued', 'running', 'awaiting_approval'))
+		FROM works w LEFT JOIN work_controls c ON c.work_id = w.work_id
+		LEFT JOIN face_tokens face ON face.id = CAST(w.principal_id AS INTEGER) AND CAST(face.id AS TEXT) = w.principal_id
+		WHERE w.status IN ('queued', 'running') ORDER BY w.sequence LIMIT ?`, maxActiveWorks)
 	if err != nil {
 		return fmt.Errorf("query advanceable works: %w", err)
 	}
 	defer rows.Close()
 	candidates := make([]key, 0, limit)
-	for rows.Next() {
+	for len(candidates) < limit && rows.Next() {
 		var candidate key
-		if err := rows.Scan(&candidate.conversation, &candidate.work); err != nil {
+		var principal string
+		var control work.ControlState
+		var scopes sql.NullString
+		var childActive bool
+		if err := rows.Scan(&candidate.conversation, &candidate.work, &principal, &control, &scopes, &childActive); err != nil {
 			return fmt.Errorf("read advanceable work: %w", err)
+		}
+		// 只为需要推进或权限可能变化的记录开启事务，事务内重新检查当前状态。
+		switch control {
+		case work.ControlCancelling:
+			if childActive {
+				continue
+			}
+		default:
+			permissionsCurrent := scopes.Valid && verifyDelegationScopes(scopes.String) == nil &&
+				(!enabled || allowed(ctx, candidate.conversation, principal))
+			progressAllowed := control == work.ControlStopping || enabled && control != work.ControlPaused
+			if permissionsCurrent && (childActive || !progressAllowed) {
+				continue
+			}
 		}
 		candidates = append(candidates, candidate)
 	}
@@ -48,7 +66,7 @@ func (s *Store) AdvanceWorkDelegations(ctx context.Context, now time.Time, limit
 	}
 	var advanceErr error
 	for _, candidate := range candidates {
-		queued, report, err := s.advanceWorkDelegations(ctx, candidate.conversation, candidate.work, now, allowed)
+		queued, stopped, err := s.advanceWorkDelegations(ctx, candidate.conversation, candidate.work, now, enabled, allowed)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -59,47 +77,76 @@ func (s *Store) AdvanceWorkDelegations(ctx context.Context, now time.Time, limit
 		if queued.ID != "" {
 			s.publishDelegation(queued)
 		}
-		if report.ReportID != "" {
-			s.publishConversationReport(report)
-		}
+		s.publishWorkStop(stopped)
 	}
 	return advanceErr
 }
 
-func (s *Store) advanceWorkDelegations(ctx context.Context, conversationID, workID string, now time.Time,
-	allowed func(context.Context, string, string) bool) (delegation.Record, reports.Report, error) {
+func (s *Store) advanceWorkDelegations(ctx context.Context, conversationID, workID string, now time.Time, enabled bool,
+	allowed func(context.Context, string, string) bool) (delegation.Record, workStopResult, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return delegation.Record{}, reports.Report{}, fmt.Errorf("begin work advance: %w", err)
+		return delegation.Record{}, workStopResult{}, fmt.Errorf("begin work advance: %w", err)
 	}
 	defer tx.Rollback()
 	record, err := getWork(ctx, tx, conversationID, workID)
-	if errors.Is(err, work.ErrNotFound) || err == nil && (record.Status.Terminal() || record.ControlState == work.ControlPaused) {
-		return delegation.Record{}, reports.Report{}, nil
+	if errors.Is(err, work.ErrNotFound) || err == nil && record.Status.Terminal() {
+		return delegation.Record{}, workStopResult{}, nil
 	}
 	if err != nil {
-		return delegation.Record{}, reports.Report{}, err
+		return delegation.Record{}, workStopResult{}, err
 	}
 	now = now.UTC().Truncate(time.Millisecond)
 	if now.Before(record.UpdatedAt) {
 		now = record.UpdatedAt
 	}
-	queued, report, err := advanceWorkTx(ctx, tx, record, now, allowed)
+	var queued delegation.Record
+	var stopped workStopResult
+	if record.ControlState == work.ControlCancelling {
+		stopped.workReport, err = settleWorkStop(ctx, tx, record, now)
+	} else {
+		permissionErr := verifyWorkPrincipal(ctx, tx, record.PrincipalID, record.ConversationID, record.GroupID)
+		switch {
+		case permissionErr != nil && !errors.Is(permissionErr, work.ErrForbidden):
+			return delegation.Record{}, workStopResult{}, permissionErr
+		case permissionErr != nil || enabled && !allowed(ctx, record.ConversationID, record.PrincipalID):
+			stopped, err = revokeWorkTx(ctx, tx, record, now)
+		case record.ControlState == work.ControlStopping:
+			stopped.workReport, err = settleWorkStop(ctx, tx, record, now)
+		case enabled && record.ControlState != work.ControlPaused:
+			queued, stopped.workReport, err = advanceWorkTx(ctx, tx, record, now)
+		default:
+			return delegation.Record{}, workStopResult{}, nil
+		}
+	}
 	if err != nil {
-		return delegation.Record{}, reports.Report{}, err
+		return delegation.Record{}, workStopResult{}, err
 	}
 	if err := tx.Commit(); err != nil {
-		return delegation.Record{}, reports.Report{}, fmt.Errorf("commit work advance: %w", err)
+		return delegation.Record{}, workStopResult{}, fmt.Errorf("commit work advance: %w", err)
 	}
-	return queued, report, nil
+	return queued, stopped, nil
 }
 
-func advanceWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time,
-	allowed func(context.Context, string, string) bool) (delegation.Record, reports.Report, error) {
-	if record.ControlState == work.ControlStopping {
-		report, err := settleWorkTakeover(ctx, tx, record, now)
-		return delegation.Record{}, report, err
+func revokeWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time) (workStopResult, error) {
+	result, err := requestWorkStopTx(ctx, tx, record, work.ControlCancelling, now)
+	if err != nil {
+		return workStopResult{}, err
 	}
+	meta := lifecycle.NewMeta(lifecycle.SourceMind).WithConversation(record.ConversationID).WithGroup(record.GroupID).
+		WithPrincipal(record.PrincipalID).WithRequest(record.RequestID).WithNode("mind").EventMeta(0)
+	meta.OccurredAt = now
+	err = insertSecurityDecision(ctx, tx, lifecycle.AuditMutation{
+		Meta: meta, ActionKind: "work_control", ResourceName: record.ID,
+		InputDigest: record.IntentDigest, Decision: "allow", ReasonCode: "permission_revoked",
+	})
+	if err != nil {
+		return workStopResult{}, fmt.Errorf("audit work revocation: %w", err)
+	}
+	return result, nil
+}
+
+func advanceWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time) (delegation.Record, reports.Report, error) {
 	record, child, err := settleWorkAttempt(ctx, tx, record, now)
 	if err != nil || child.ID != "" && !child.Status.Terminal() {
 		return delegation.Record{}, reports.Report{}, err
@@ -115,10 +162,6 @@ func advanceWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time
 			report, err := finishWorkReport(ctx, tx, record, work.StatusInterrupted, now)
 			return delegation.Record{}, report, err
 		case work.StepPending:
-			if !allowed(ctx, record.ConversationID, record.PrincipalID) {
-				report, err := finishWorkReport(ctx, tx, record, work.StatusFailed, now)
-				return delegation.Record{}, report, err
-			}
 			queued, err := enqueueWorkStep(ctx, tx, record, step, now)
 			switch {
 			case errors.Is(err, delegation.ErrQueueFull), errors.Is(err, delegation.ErrPrincipalQuota):
@@ -241,7 +284,8 @@ func verifyWorkDelegation(ctx context.Context, tx *sql.Tx, child delegation.Reco
 	if err != nil {
 		return err
 	}
-	if record.Status != work.StatusRunning || (record.ControlState != "" && !(finishing && record.ControlState == work.ControlStopping)) ||
+	stopped := record.ControlState == work.ControlStopping || record.ControlState == work.ControlCancelling
+	if record.Status != work.StatusRunning || (record.ControlState != "" && !(finishing && stopped)) ||
 		child.WorkOrigin.Step < work.FailedStepOrdinal ||
 		child.WorkOrigin.Step > work.BaselineStepOrdinal {
 		return delegation.ErrForbidden
@@ -322,7 +366,7 @@ func (s *Store) GetWorkDelegation(ctx context.Context, principalID string, owner
 func finishWorkReport(ctx context.Context, tx *sql.Tx, record work.Record, status work.Status, now time.Time) (reports.Report, error) {
 	report := reports.Report{
 		ConversationID: record.ConversationID, SubjectKind: reports.SubjectWork, SubjectID: record.ID,
-		ReportKind: reports.KindWorkTerminal, Outcome: reports.Outcome(status), NeedsAction: status != work.StatusSucceeded,
+		ReportKind: reports.KindWorkTerminal, Outcome: reports.Outcome(status), NeedsAction: status != work.StatusSucceeded && status != work.StatusCancelled,
 		CreatedAt: now, FinishedAt: now,
 	}
 	for _, step := range record.Steps {

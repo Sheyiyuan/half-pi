@@ -90,7 +90,7 @@ func (g *Gateway) handleReportList(state *connection, identity protocol.FaceIden
 	if (includeRuleDelegations || slices.Contains(kinds, reports.SubjectWork)) && !g.recheckReportAccess(state, meta, identity, kinds, transparent) {
 		return
 	}
-	result, err := fitReportPage(meta, page, request.After != "")
+	result, err := fitReportPage(meta, page, request.After != "", g.connectionHasFeature(state, protocol.FaceFeatureWorkCancel))
 	if err == nil {
 		err = g.sendHistoryResult(state, meta, protocol.FaceOperationReportList, result)
 	}
@@ -120,10 +120,10 @@ func (g *Gateway) recheckReportAccess(state *connection, meta protocol.FaceComma
 	return true
 }
 
-func fitReportPage(meta protocol.FaceCommandMeta, page reports.Page, newer bool) (protocol.FaceReportListResult, error) {
+func fitReportPage(meta protocol.FaceCommandMeta, page reports.Page, newer, workCancel bool) (protocol.FaceReportListResult, error) {
 	result := protocol.FaceReportListResult{Reports: make([]protocol.FaceReport, len(page.Reports)), HasMore: page.HasMore}
 	for i, report := range page.Reports {
-		result.Reports[i] = projectReport(report)
+		result.Reports[i] = projectReport(report, workCancel)
 	}
 	for len(result.Reports) > 0 {
 		result.NewerCursor = result.Reports[len(result.Reports)-1].ReportID
@@ -154,14 +154,18 @@ func fitReportPage(meta protocol.FaceCommandMeta, page reports.Page, newer bool)
 	return result, nil
 }
 
-func projectReport(report reports.Report) protocol.FaceReport {
+func projectReport(report reports.Report, workCancel bool) protocol.FaceReport {
 	evidence := make([]protocol.FaceReportEvidenceRef, len(report.Evidence))
 	for i, ref := range report.Evidence {
 		evidence[i] = protocol.FaceReportEvidenceRef{Kind: protocol.FaceReportEvidenceKind(ref.Kind), ID: ref.ID}
 	}
+	outcome := protocol.FaceReportOutcome(report.Outcome)
+	if report.SubjectKind == reports.SubjectWork && outcome == protocol.FaceReportOutcomeCancelled && !workCancel {
+		outcome = protocol.FaceReportOutcomeInterrupted
+	}
 	return protocol.FaceReport{
 		ReportID: report.ReportID, SubjectID: report.SubjectID, SubjectKind: protocol.FaceReportSubjectKind(report.SubjectKind),
-		ReportKind: protocol.FaceReportKind(report.ReportKind), Outcome: protocol.FaceReportOutcome(report.Outcome),
+		ReportKind: protocol.FaceReportKind(report.ReportKind), Outcome: outcome,
 		NeedsAction: report.NeedsAction, Evidence: evidence, CreatedAt: report.CreatedAt, FinishedAt: report.FinishedAt,
 	}
 }

@@ -194,6 +194,10 @@ func (m *Model) installReportPage(pending pendingRequest, page protocol.FaceRepo
 		if !m.mayReadReport(report.SubjectKind) {
 			return m.disconnect(fmt.Errorf("Mind sent a report outside Face scope"))
 		}
+		if report.SubjectKind == protocol.FaceReportSubjectWork && report.Outcome == protocol.FaceReportOutcomeCancelled &&
+			!m.hasFeature(protocol.FaceFeatureWorkCancel) {
+			return m.disconnect(fmt.Errorf("Mind sent an unnegotiated work cancellation report"))
+		}
 		if _, found := timeline.byID[report.ReportID]; !found {
 			inserted = append(inserted, report.ReportID)
 		}

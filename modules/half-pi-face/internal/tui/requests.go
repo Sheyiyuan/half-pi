@@ -72,6 +72,7 @@ func (m *Model) requestCapabilities() (tea.Cmd, error) {
 			string(protocol.FaceFeatureRuleAnalysis),
 			string(protocol.FaceFeatureWork),
 			string(protocol.FaceFeatureWorkControl),
+			string(protocol.FaceFeatureWorkCancel),
 		}},
 		pendingRequest{Operation: protocol.FaceOperationCapabilitiesGet})
 }

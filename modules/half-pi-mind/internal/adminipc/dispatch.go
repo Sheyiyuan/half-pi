@@ -42,6 +42,12 @@ func (s *Server) dispatch(req Request) (any, error) {
 			return nil, err
 		}
 		return s.service.Peers()
+	case "work.cancel":
+		params, err := decodeParams[management.WorkCancelParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.CancelWork(meta, params.WorkID)
 	case "hand.add":
 		params, err := decodeParams[addLabelParams](req.Params)
 		if err != nil {

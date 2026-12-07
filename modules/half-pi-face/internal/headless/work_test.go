@@ -97,6 +97,42 @@ func TestWorkControlFieldsAndListRespectNegotiation(t *testing.T) {
 	}
 }
 
+func TestWorkCancelRequiresNewCapabilityAndCommittedIntent(t *testing.T) {
+	request := protocol.FaceWorkControl{FaceCommandMeta: protocol.FaceCommandMeta{RequestID: "cancel", ConversationID: "conversation"},
+		WorkID: "work", ExpectedVersion: 3}
+	requestID, detail, ok := pendingDetailQuery(workEnvelope(t, protocol.TypeFaceWorkCancel, request))
+	if !ok || requestID != request.RequestID || detail.operation != protocol.FaceOperationWorkCancel {
+		t.Fatalf("pending cancellation request = %+v", detail)
+	}
+	pending := map[string]detailQuery{requestID: detail}
+	accepted := workEnvelope(t, protocol.TypeFaceAccepted, protocol.FaceAccepted{RequestID: requestID, ConversationID: request.ConversationID,
+		Operation: protocol.FaceOperationWorkCancel})
+	negotiated := negotiatedDetails{reports: true, work: true, workControl: true}
+	if err := validateDetailResponse(accepted, pending, &negotiated); err == nil {
+		t.Fatal("accepted cancellation without negotiation")
+	}
+	negotiated.workCancel = true
+	if err := validateDetailResponse(accepted, pending, &negotiated); err != nil {
+		t.Fatal(err)
+	}
+	item := testHeadlessWork()
+	result := protocol.FaceResult{RequestID: requestID, ConversationID: request.ConversationID, Status: protocol.FaceResultSucceeded,
+		Data: workJSON(t, item)}
+	if err := validateDetailResponse(workEnvelope(t, protocol.TypeFaceResult, result), pending, &negotiated); err == nil {
+		t.Fatal("accepted a cancel result without a committed intent")
+	}
+	item.ControlState, item.ControlAllowed = protocol.FaceWorkControlCancelling, false
+	result.Data = workJSON(t, item)
+	if err := validateDetailResponse(workEnvelope(t, protocol.TypeFaceResult, result), pending, &negotiated); err != nil {
+		t.Fatalf("committed cancellation rejected: %v", err)
+	}
+	negotiated.workCancel = false
+	get := detailQuery{operation: protocol.FaceOperationWorkGet, workID: item.WorkID}
+	if err := negotiated.validateResult(result.Data, get); err == nil {
+		t.Fatal("older work capability accepted cancelling state")
+	}
+}
+
 func testHeadlessWork() protocol.FaceWork {
 	return protocol.FaceWork{WorkID: "work", Version: 4, Status: "running", ControlState: "paused", ControlAllowed: true,
 		Steps: []protocol.FaceWorkStep{{Ordinal: 1, HandID: "a", TaskID: "failed", Status: "succeeded"},

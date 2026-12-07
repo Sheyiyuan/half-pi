@@ -184,23 +184,29 @@ func (m *Model) pageWorks(older bool) (tea.Cmd, error) {
 	return m.requestWorkPage("")
 }
 
-func (m *Model) workControlAllowed(work protocol.FaceWork, resume bool) bool {
-	if m.state != stateReady || !m.worksAvailable() || !m.hasScope(protocol.FaceScopeChat) || !work.ControlAllowed ||
+func (m *Model) workControlAllowed(work protocol.FaceWork, operation protocol.FaceOperation) bool {
+	if m.state != stateReady || !m.worksAvailable() || !m.hasScope(protocol.FaceScopeChat) ||
 		(work.Status != "queued" && work.Status != "running") {
 		return false
 	}
 	if _, stale := m.activeConversation().Works.staleControls[work.WorkID]; stale {
 		return false
 	}
-	if resume {
-		return work.ControlState == "paused"
+	switch operation {
+	case protocol.FaceOperationWorkCancel:
+		return m.hasFeature(protocol.FaceFeatureWorkCancel) && work.CancelAllowed && work.ControlState != protocol.FaceWorkControlCancelling
+	case protocol.FaceOperationWorkResume:
+		return work.ControlAllowed && work.ControlState == "paused"
+	case protocol.FaceOperationWorkTakeover:
+		return work.ControlAllowed && work.ControlState == ""
+	default:
+		return false
 	}
-	return work.ControlState == ""
 }
 
-func (m *Model) requestWorkControl(resume bool) (tea.Cmd, error) {
+func (m *Model) requestWorkControl(operation protocol.FaceOperation) (tea.Cmd, error) {
 	work, found := m.currentWork()
-	if !found || !m.workControlAllowed(work, resume) {
+	if !found || !m.workControlAllowed(work, operation) {
 		return nil, fmt.Errorf("work control is unavailable for this selection")
 	}
 	for _, pending := range m.pending {
@@ -212,9 +218,12 @@ func (m *Model) requestWorkControl(resume bool) (tea.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	messageType, operation := protocol.TypeFaceWorkTakeover, protocol.FaceOperationWorkTakeover
-	if resume {
-		messageType, operation = protocol.TypeFaceWorkResume, protocol.FaceOperationWorkResume
+	messageType := protocol.TypeFaceWorkTakeover
+	switch operation {
+	case protocol.FaceOperationWorkResume:
+		messageType = protocol.TypeFaceWorkResume
+	case protocol.FaceOperationWorkCancel:
+		messageType = protocol.TypeFaceWorkCancel
 	}
 	return m.sendRequest(meta.RequestID, messageType, protocol.FaceWorkControl{
 		FaceCommandMeta: meta, WorkID: work.WorkID, ExpectedVersion: work.Version,
@@ -226,8 +235,10 @@ func (m *Model) handleWorkActivityKey(key string) (tea.Cmd, bool) {
 	var cmd tea.Cmd
 	var err error
 	switch key {
-	case "t", "r":
-		cmd, err = m.requestWorkControl(key == "r")
+	case "t":
+		cmd, err = m.requestWorkControl(protocol.FaceOperationWorkTakeover)
+	case "r":
+		cmd, err = m.requestWorkControl(protocol.FaceOperationWorkResume)
 	case "e":
 		if !m.activityDetail {
 			return nil, false
@@ -278,7 +289,8 @@ func (m *Model) resetWorks() {
 }
 
 func (m *Model) installWorkPage(pending pendingRequest, page protocol.FaceWorkListResult) tea.Cmd {
-	if !m.hasFeature(protocol.FaceFeatureWorkControl) || pending.TargetID != "" && (page.NextBefore == pending.TargetID ||
+	if !m.hasFeature(protocol.FaceFeatureWorkControl) || !m.hasFeature(protocol.FaceFeatureWorkCancel) &&
+		slices.ContainsFunc(page.Works, protocol.FaceWork.UsesCancellation) || pending.TargetID != "" && (page.NextBefore == pending.TargetID ||
 		slices.ContainsFunc(page.Works, func(work protocol.FaceWork) bool { return work.WorkID == pending.TargetID })) {
 		return m.disconnect(fmt.Errorf("Mind sent an uncorrelated work page"))
 	}
@@ -295,7 +307,8 @@ func (m *Model) installWorkPage(pending pendingRequest, page protocol.FaceWorkLi
 			work = prior
 		}
 		if detail := timeline.detail; detail != nil && detail.WorkID == work.WorkID &&
-			(detail.Version < work.Version || detail.Version == work.Version && detail.ControlAllowed && !work.ControlAllowed) {
+			(detail.Version < work.Version || detail.Version == work.Version &&
+				(detail.ControlAllowed && !work.ControlAllowed || detail.CancelAllowed && !work.CancelAllowed)) {
 			// 权限变化未必写入工作版本。丢弃旧投影及其可复制文本。
 			timeline.detail = nil
 			m.clearWorkSelection(pending.ConversationID)
@@ -316,7 +329,8 @@ func (m *Model) installWorkPage(pending pendingRequest, page protocol.FaceWorkLi
 }
 
 func (m *Model) installWorkView(pending pendingRequest, work protocol.FaceWork) tea.Cmd {
-	if !m.hasFeature(protocol.FaceFeatureWorkControl) || work.Version < pending.WorkVersion {
+	if !m.hasFeature(protocol.FaceFeatureWorkControl) || work.Version < pending.WorkVersion ||
+		!m.hasFeature(protocol.FaceFeatureWorkCancel) && (work.UsesCancellation() || pending.Operation == protocol.FaceOperationWorkCancel) {
 		return m.disconnect(fmt.Errorf("Mind sent an uncorrelated work result"))
 	}
 	if pending.Operation == protocol.FaceOperationWorkCreate {
@@ -349,6 +363,12 @@ func (m *Model) installWorkView(pending pendingRequest, work protocol.FaceWork) 
 			m.selectWork(work.WorkID)
 		}
 		m.status = "Work created · " + sanitizeRemoteText(work.WorkID)
+	}
+	if pending.Operation == protocol.FaceOperationWorkCancel {
+		m.status = "Work cancellation requested"
+		if work.ReportID != "" {
+			m.status = "Work " + sanitizeRemoteText(work.Status)
+		}
 	}
 	summary := work
 	summary.Steps = slices.Clone(work.Steps)
@@ -398,7 +418,8 @@ func (m *Model) failWorkRequest(pending pendingRequest, code protocol.FaceErrorC
 			m.selection = nil
 		}
 	case protocol.FaceErrorRequestConflict:
-		if pending.Operation == protocol.FaceOperationWorkTakeover || pending.Operation == protocol.FaceOperationWorkResume {
+		switch pending.Operation {
+		case protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume, protocol.FaceOperationWorkCancel:
 			if timeline.staleControls == nil {
 				timeline.staleControls = make(map[string]int64)
 			}
@@ -420,6 +441,8 @@ func (m *Model) failWorkRequest(pending pendingRequest, code protocol.FaceErrorC
 func workLabel(work protocol.FaceWork, id string) string {
 	status := work.Status
 	switch work.ControlState {
+	case protocol.FaceWorkControlCancelling:
+		status = "cancelling"
 	case "stopping":
 		status = "stopping for takeover"
 	case "paused":
@@ -482,11 +505,14 @@ func (m *Model) workActions(conversation *conversationState) string {
 		}
 	}
 	if work, found := m.currentWork(); found {
-		if m.workControlAllowed(work, false) {
+		if m.workControlAllowed(work, protocol.FaceOperationWorkTakeover) {
 			actions = append(actions, "t take over")
 		}
-		if m.workControlAllowed(work, true) {
+		if m.workControlAllowed(work, protocol.FaceOperationWorkResume) {
 			actions = append(actions, "r resume")
+		}
+		if m.workControlAllowed(work, protocol.FaceOperationWorkCancel) {
+			actions = append(actions, "c cancel work")
 		}
 		if !m.activityDetail {
 			actions = append(actions, "Enter details")

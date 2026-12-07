@@ -14,6 +14,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/work"
 )
 
 const selectConversationReport = `SELECT sequence, report_id, conversation_id, subject_kind, subject_id,
@@ -89,8 +90,7 @@ func validateConversationReport(report reports.Report) error {
 			return fmt.Errorf("invalid rule match report")
 		}
 	case reports.SubjectWork:
-		if report.ReportKind != reports.KindWorkTerminal ||
-			(report.Outcome != reports.OutcomeSucceeded && report.Outcome != reports.OutcomeFailed && report.Outcome != reports.OutcomeInterrupted) {
+		if report.ReportKind != reports.KindWorkTerminal || !work.Status(report.Outcome).Terminal() {
 			return fmt.Errorf("invalid work report")
 		}
 	default:

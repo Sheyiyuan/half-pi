@@ -56,7 +56,7 @@ func TestWorkControlRecoversOnASecondConnection(t *testing.T) {
 	if len(conn.sent) != 1 || conn.sent[0].Type != protocol.TypeFaceWorkList {
 		t.Fatalf("persisted Work page sent %+v", conn.sent)
 	}
-	if cmd, _ := m.requestWorkControl(false); cmd != nil {
+	if cmd, _ := m.requestWorkControl(protocol.FaceOperationWorkTakeover); cmd != nil {
 		t.Fatal("non-owner could take over from a summary page")
 	}
 	_, cmd, handled := m.handleOverlayKey(tea.KeyMsg{Type: tea.KeyEnter})
@@ -81,7 +81,7 @@ func TestWorkControlRecoversOnASecondConnection(t *testing.T) {
 	if err != nil || conn.sent[3].Type != protocol.TypeFaceWorkTakeover || control.WorkID != work.WorkID || control.ExpectedVersion != 1 {
 		t.Fatalf("takeover request = %+v, %v", control, err)
 	}
-	if cmd, _ := m.requestWorkControl(true); cmd != nil {
+	if cmd, _ := m.requestWorkControl(protocol.FaceOperationWorkResume); cmd != nil {
 		t.Fatal("resume was available before takeover confirmed stop")
 	}
 	oldGeneration := m.generation
@@ -121,13 +121,47 @@ func TestWorkControlRecoversOnASecondConnection(t *testing.T) {
 	if len(other.sent) != 4 || other.sent[3].Type != protocol.TypeFaceWorkGet {
 		t.Fatalf("stale Work control did not re-read the latest view: %+v", other.sent)
 	}
-	if cmd, err := m.requestWorkControl(true); cmd != nil || err == nil {
+	if cmd, err := m.requestWorkControl(protocol.FaceOperationWorkResume); cmd != nil || err == nil {
 		t.Fatal("stale controls remained available while refreshing")
 	}
 	work.Version++
 	runCommand(t, m.applyResult(successfulWorkResult(t, m.activeID, "conflict-refresh", work)))
-	if current, _ := m.currentWork(); !m.workControlAllowed(current, true) || current.Version != work.Version {
+	if current, _ := m.currentWork(); !m.workControlAllowed(current, protocol.FaceOperationWorkResume) || current.Version != work.Version {
 		t.Fatalf("fresh paused state did not restore resume: %+v", current)
+	}
+}
+
+func TestWorkCancelAvailableWithoutTakeoverPermission(t *testing.T) {
+	m, conn := readyModel(t)
+	m.activeID = "conversation"
+	m.installSnapshot(validSnapshot(m.activeID))
+	for _, feature := range []protocol.FaceFeature{protocol.FaceFeatureReports, protocol.FaceFeatureWork, protocol.FaceFeatureWorkControl,
+		protocol.FaceFeatureWorkCancel} {
+		m.features[feature] = struct{}{}
+	}
+	m.idSource = sequenceIDSource(t, "page", "cancel")
+	m.showWorks()
+	runCommand(t, m.syncWorks(m.activeID))
+	work := workTestRecord()
+	work.ControlState, work.ControlAllowed, work.CancelAllowed = "paused", false, true
+	runCommand(t, m.applyResult(successfulWorkResult(t, m.activeID, "page", workPage(work))))
+	if actions := m.workActions(m.activeConversation()); !strings.Contains(actions, "c cancel work") || strings.Contains(actions, "resume") {
+		t.Fatalf("paused work actions = %q", actions)
+	}
+	runWorkKey(t, m, "c")
+	request, err := protocol.DecodePayload[protocol.FaceWorkControl](&conn.sent[1])
+	if err != nil || conn.sent[1].Type != protocol.TypeFaceWorkCancel || request.WorkID != work.WorkID || request.ExpectedVersion != work.Version {
+		t.Fatalf("unexpected cancel request %+v, %v", request, err)
+	}
+	m.applyAccepted(protocol.FaceAccepted{RequestID: request.RequestID, ConversationID: m.activeID, Operation: protocol.FaceOperationWorkCancel})
+	work.Version++
+	work.ControlState, work.CancelAllowed = protocol.FaceWorkControlCancelling, false
+	m.applyResult(successfulWorkResult(t, m.activeID, "cancel", work))
+	if current, _ := m.currentWork(); current.ControlState != protocol.FaceWorkControlCancelling || m.status != "Work cancellation requested" {
+		t.Fatalf("unconfirmed cancellation shown as %+v, %q", current, m.status)
+	}
+	if cmd, err := m.cancelActivitySelection(); cmd != nil || err == nil {
+		t.Fatal("cancelling work still offered a fresh cancel")
 	}
 }
 

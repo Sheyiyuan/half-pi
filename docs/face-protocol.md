@@ -481,6 +481,16 @@ connect and authenticate
 
 再协商 `delegation_approval_state.v1` 后，`approval_granted: true` 表示委派已获准，正在等待执行槽。该记录省略 `approval_id`。只协商 `delegations.v1` 的连接在等待期间显示 `running`。 [D5 调度与恢复](super-agent-phase-d.md#d5-扩展到需要显式审批的委派)
 
+## 跨 Hand Work
+
+`work.v1` 试点用 `face.work.create` 接纳同一会话的失败任务 `failed_task_id` 和另一台 Hand 上的成功基线 `baseline_task_id`，用 `face.work.get` 查询。`work_control.v1` 增加 `face.work.list`、`face.work.takeover` 和 `face.work.resume`。接管在确认子委派已收束后进入 `paused`。交还只重新领取尚未完成的步骤。
+
+永久取消要求协商 `reports.v1`、`work.v1`、`work_control.v1` 和 `work_cancel.v1`。持有会话读取、任务读取和 Chat 权限的原发起主体可在 Work 返回 `cancel_allowed: true` 时调用 `face.work.cancel`。提交 `request_id`、`conversation_id`、`work_id` 和最近读取的 `expected_version`。关闭 Work 试点后仍可查询和取消已有工作。TUI 在工作列表和详情中用 `c` 提交取消。
+
+成功响应返回已持久化的当前 Work。`control_state: cancelling` 表示取消已接纳，仍在等待子委派对账。终态 `cancelled` 和唯一报告同事务提交，释放活跃配额，保留已完成步骤和历史尝试。相同请求 ID 与相同请求内容可重放并查询当前状态。已完成的 Work 保留权威终态。未协商 `work_cancel.v1` 的客户端将取消中和已取消的 Work 分别读取为 `stopping` 和 `interrupted`，已取消报告的 ID 保持一致。
+
+原主体撤权后，Mind 通过同一收束路径处理已有工作。本地 Mind 管理员也可执行 `half-pi-mind work cancel --id <work-id> --format json`。该命令通过本地 IPC 或离线状态锁提交取消，并写入管理审计。`control_state` 仍为 `cancelling` 时可再次执行同一命令查询已持久化的状态，或在 Mind 启动后通过获授权的 Face 查询报告。
+
 ## 工具输出证据
 
 在 `face.capabilities.get.accept_features` 声明 `tool_output.v1`，并取得该能力后，透明模式的 operator 可按会话读取已留存的脱敏文本。Mind 每次检查当前 `face:sessions:read`、`face:runs:output`、会话归属及证据的接纳详情模式。任务来源的证据还要求当前 `face:tasks:read` 和同一会话内透明接纳的来源任务，列表在分页前应用同一规则。

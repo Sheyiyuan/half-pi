@@ -5,16 +5,22 @@ import "fmt"
 const (
 	// FaceFeatureWorkControl 协商工作单分页、人工接管和交还。
 	FaceFeatureWorkControl FaceFeature = "work_control.v1"
+	// FaceFeatureWorkCancel 协商工作单永久取消及相应状态投影。
+	FaceFeatureWorkCancel FaceFeature = "work_cancel.v1"
 	// TypeFaceWorkTakeover 请求持久接管当前工作单。
 	TypeFaceWorkTakeover = "face.work.takeover"
 	// TypeFaceWorkResume 请求把已暂停的工作单交还给 Worker。
 	TypeFaceWorkResume = "face.work.resume"
+	// TypeFaceWorkCancel 请求永久取消工作单。
+	TypeFaceWorkCancel = "face.work.cancel"
 	// TypeFaceWorkList 读取当前会话的工作单摘要页。
 	TypeFaceWorkList = "face.work.list"
 	// FaceOperationWorkTakeover 标识人工接管结果。
 	FaceOperationWorkTakeover FaceOperation = "work.takeover"
 	// FaceOperationWorkResume 标识工作单交还结果。
 	FaceOperationWorkResume FaceOperation = "work.resume"
+	// FaceOperationWorkCancel 标识工作单永久取消结果。
+	FaceOperationWorkCancel FaceOperation = "work.cancel"
 	// FaceOperationWorkList 标识工作单摘要页结果。
 	FaceOperationWorkList FaceOperation = "work.list"
 	// MaxFaceWorkListLimit 是单页工作单摘要的最大数量。
@@ -23,7 +29,7 @@ const (
 	DefaultFaceWorkListLimit = MaxFaceWorkListLimit
 )
 
-// FaceWorkControl 将显式人工接管或交还绑定到所见工作版本。
+// FaceWorkControl 将显式人工接管、交还或永久取消绑定到所见工作版本。
 type FaceWorkControl struct {
 	FaceCommandMeta
 	WorkID          string `json:"work_id"`

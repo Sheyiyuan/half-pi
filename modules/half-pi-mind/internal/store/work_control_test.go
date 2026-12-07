@@ -41,7 +41,7 @@ func TestWorkControlTakeoverAndResumeAfterReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 		t.Fatal(err)
 	}
 	if replay, err := db.ControlWork(t.Context(), takeover); err != nil || !reflect.DeepEqual(replay, paused) {
@@ -68,7 +68,7 @@ func TestWorkControlTakeoverAndResumeAfterReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	completeWorkFixtureChild(t, db, retry, delegation.EvidenceLog)
-	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 		t.Fatal(err)
 	}
 	finished := readControlWork(t, db, record)
@@ -118,7 +118,7 @@ func TestWorkControlRunningChildAuthority(t *testing.T) {
 			if _, err := db.FinishDelegation(t.Context(), claimed.ID, delegation.StatusRunning, test.outcome, time.Now()); err != nil {
 				t.Fatal(err)
 			}
-			if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+			if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 				t.Fatal(err)
 			}
 			final := readControlWork(t, db, record)
@@ -135,6 +135,13 @@ func TestWorkControlRunningChildAuthority(t *testing.T) {
 }
 
 func TestWorkControlPreservesSuccessfulBCompletionRace(t *testing.T) {
+	for _, action := range []work.ControlAction{work.ControlTakeover, work.ControlCancel} {
+		t.Run(string(action), func(t *testing.T) { testWorkControlCompletionRace(t, action) })
+	}
+}
+
+func testWorkControlCompletionRace(t *testing.T, action work.ControlAction) {
+	t.Helper()
 	db, input := newWorkFixture(t)
 	record := admitTestWork(t, db, input)
 	allowed := func(context.Context, string, string) bool { return true }
@@ -145,13 +152,13 @@ func TestWorkControlPreservesSuccessfulBCompletionRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	takeover := workControlRequest(readControlWork(t, db, record), "takeover-race", work.ControlTakeover)
+	request := workControlRequest(readControlWork(t, db, record), "work-completion-race", action)
 	ref := delegation.EvidenceRef{TaskID: input.BaselineTaskID, Kind: delegation.EvidenceLog, Limit: 256}
 	errs := make(chan error, 2)
 	start := make(chan struct{})
 	go func() {
 		<-start
-		_, err := db.ControlWork(t.Context(), takeover)
+		_, err := db.ControlWork(t.Context(), request)
 		errs <- err
 	}()
 	go func() {
@@ -169,12 +176,12 @@ func TestWorkControlPreservesSuccessfulBCompletionRace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 		t.Fatal(err)
 	}
 	finished := readControlWork(t, db, record)
 	if finished.Status != work.StatusSucceeded || finished.ControlState != "" || finished.ReportID == "" {
-		t.Fatalf("takeover replaced legitimate success: %+v", finished)
+		t.Fatalf("%s replaced legitimate success: %+v", action, finished)
 	}
 	page, err := db.ListConversationReports(t.Context(), reports.Query{ConversationID: input.ConversationID,
 		VisibleKinds: []reports.SubjectKind{reports.SubjectWork}, Limit: 5})

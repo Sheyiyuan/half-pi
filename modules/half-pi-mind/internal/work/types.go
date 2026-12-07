@@ -58,6 +58,8 @@ const (
 	ControlTakeover ControlAction = "takeover"
 	// ControlResume 从已确认停止的工作继续读取原来源。
 	ControlResume ControlAction = "resume"
+	// ControlCancel 永久停止工作，保留已提交的步骤和证据。
+	ControlCancel ControlAction = "cancel"
 )
 
 // ControlState 是独立于工作生命周期的接管状态。
@@ -68,6 +70,8 @@ const (
 	ControlStopping ControlState = "stopping"
 	// ControlPaused 表示当前没有未确认的执行，等待显式继续。
 	ControlPaused ControlState = "paused"
+	// ControlCancelling 表示已持久记录取消意图，正在等待子委派收束。
+	ControlCancelling ControlState = "cancelling"
 )
 
 // ControlRequest 绑定当前主体对一个工作版本的控制操作。
@@ -97,11 +101,12 @@ const (
 	StatusSucceeded   Status = "succeeded"
 	StatusFailed      Status = "failed"
 	StatusInterrupted Status = "interrupted"
+	StatusCancelled   Status = "cancelled"
 )
 
 // Terminal 报告工作是否已写入最终状态。
 func (status Status) Terminal() bool {
-	return status == StatusSucceeded || status == StatusFailed || status == StatusInterrupted
+	return status == StatusSucceeded || status == StatusFailed || status == StatusInterrupted || status == StatusCancelled
 }
 
 // StepStatus 是顺序诊断步骤和执行尝试的持久状态。

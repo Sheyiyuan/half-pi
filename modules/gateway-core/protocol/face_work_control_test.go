@@ -12,6 +12,8 @@ func TestFaceWorkControlCommands(t *testing.T) {
 	}{
 		{"takeover", TypeFaceWorkTakeover, `{"request_id":"r","conversation_id":"c","work_id":"w","expected_version":3}`, true},
 		{"resume", TypeFaceWorkResume, `{"request_id":"r","conversation_id":"c","work_id":"w","expected_version":4}`, true},
+		{"cancel", TypeFaceWorkCancel, `{"request_id":"r","conversation_id":"c","work_id":"w","expected_version":4}`, true},
+		{"cancel without version", TypeFaceWorkCancel, `{"request_id":"r","conversation_id":"c","work_id":"w"}`, false},
 		{"missing version", TypeFaceWorkTakeover, `{"request_id":"r","conversation_id":"c","work_id":"w"}`, false},
 		{"unknown field", TypeFaceWorkResume, `{"request_id":"r","conversation_id":"c","work_id":"w","expected_version":4,"force":true}`, false},
 		{"list", TypeFaceWorkList, `{"request_id":"r","conversation_id":"c","before":"w","limit":20}`, true},
@@ -48,6 +50,23 @@ func TestFaceWorkControlResultValidation(t *testing.T) {
 	if err := ValidateFaceResultData(FaceOperationWorkGet, workControlWireJSON(t, unknown)); err == nil {
 		t.Fatal("accepted unknown control state")
 	}
+	if err := ValidateFaceResultData(FaceOperationWorkCancel, workControlWireJSON(t, work)); err == nil {
+		t.Fatal("accepted a cancel result without committed intent")
+	}
+	cancelling := work
+	cancelling.ControlState, cancelling.ControlAllowed = FaceWorkControlCancelling, false
+	if err := ValidateFaceResultData(FaceOperationWorkCancel, workControlWireJSON(t, cancelling)); err != nil {
+		t.Fatalf("committed cancel intent rejected: %v", err)
+	}
+	cancelled := cancelling
+	cancelled.Status, cancelled.ControlState, cancelled.ReportID = FaceWorkStatusCancelled, "", "cancel-report"
+	if err := ValidateFaceResultData(FaceOperationWorkCancel, workControlWireJSON(t, cancelled)); err != nil {
+		t.Fatalf("terminal cancellation rejected: %v", err)
+	}
+	cancelling.CancelAllowed = true
+	if err := ValidateFaceResultData(FaceOperationWorkGet, workControlWireJSON(t, cancelling)); err == nil {
+		t.Fatal("cancelling work allowed further cancellation")
+	}
 
 	withEvidence := work
 	withEvidence.Steps = append([]FaceWorkStep(nil), work.Steps...)
@@ -81,12 +100,13 @@ func TestFaceWorkControlFeatureRequiresWorkAndReports(t *testing.T) {
 			MaxMessageListLimit: MaxFaceMessageListLimit, MaxToolArgsBytes: MaxFaceToolArgsBytes, MaxToolOutputBytes: MaxFaceToolOutputBytes,
 		},
 	}
-	caps.Features = []FaceFeature{FaceFeatureReports, FaceFeatureWork, FaceFeatureWorkControl}
+	caps.Features = []FaceFeature{FaceFeatureReports, FaceFeatureWork, FaceFeatureWorkControl, FaceFeatureWorkCancel}
 	if err := ValidateFaceResultData(FaceOperationCapabilitiesGet, workControlWireJSON(t, caps)); err != nil {
 		t.Fatalf("valid work control features were rejected: %v", err)
 	}
 	for _, features := range [][]FaceFeature{
 		{FaceFeatureWorkControl}, {FaceFeatureReports, FaceFeatureWorkControl}, {FaceFeatureWork, FaceFeatureWorkControl},
+		{FaceFeatureWorkCancel}, {FaceFeatureReports, FaceFeatureWork, FaceFeatureWorkCancel},
 	} {
 		caps.Features = features
 		if err := ValidateFaceResultData(FaceOperationCapabilitiesGet, workControlWireJSON(t, caps)); err == nil {

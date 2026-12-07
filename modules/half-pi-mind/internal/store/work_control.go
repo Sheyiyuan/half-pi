@@ -13,14 +13,14 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/work"
 )
 
-// ControlWork 按发起主体、请求摘要和版本提交工作接管或继续，并返回当前持久状态。
+// ControlWork 按发起主体、请求摘要和版本提交工作控制，并返回当前持久状态。
 func (s *Store) ControlWork(ctx context.Context, input work.ControlRequest) (work.Record, error) {
 	for _, id := range []string{input.ConversationID, input.GroupID, input.PrincipalID, input.RequestID, input.WorkID} {
 		if !validReportEvidenceID(id) {
 			return work.Record{}, work.ErrInvalid
 		}
 	}
-	if input.ExpectedVersion < 1 || (input.Action != work.ControlTakeover && input.Action != work.ControlResume) {
+	if input.ExpectedVersion < 1 || (input.Action != work.ControlTakeover && input.Action != work.ControlResume && input.Action != work.ControlCancel) {
 		return work.Record{}, work.ErrInvalid
 	}
 	digest := input.CanonicalDigest()
@@ -58,34 +58,16 @@ func (s *Store) ControlWork(ctx context.Context, input work.ControlRequest) (wor
 	if now.Before(record.UpdatedAt) {
 		now = record.UpdatedAt
 	}
-	var previousChild, child delegation.Record
-	var workReport, childReport reports.Report
-	var childReportCreated bool
+	var stopped workStopResult
+	var child delegation.Record
 	switch input.Action {
 	case work.ControlTakeover:
 		if record.ControlState != "" {
 			return work.Record{}, work.ErrStateChanged
 		}
-		if err := setWorkControl(ctx, tx, record, work.ControlStopping, now); err != nil {
-			return work.Record{}, err
-		}
-		record.Version++
-		record.ControlState = work.ControlStopping
-		for _, step := range record.Steps {
-			if step.Status != work.StepRunning {
-				continue
-			}
-			previousChild, err = readWorkAttemptDelegation(ctx, tx, record, step)
-			if err != nil {
-				return work.Record{}, err
-			}
-			child, childReport, childReportCreated, err = requestDelegationCancelTx(ctx, tx, previousChild, now)
-			if err != nil {
-				return work.Record{}, err
-			}
-			break
-		}
-		workReport, err = settleWorkTakeover(ctx, tx, record, now)
+		stopped, err = requestWorkStopTx(ctx, tx, record, work.ControlStopping, now)
+	case work.ControlCancel:
+		stopped, err = requestWorkStopTx(ctx, tx, record, work.ControlCancelling, now)
 	case work.ControlResume:
 		child, err = resumeWorkTx(ctx, tx, record, now)
 	}
@@ -114,16 +96,104 @@ func (s *Store) ControlWork(ctx context.Context, input work.ControlRequest) (wor
 		return work.Record{}, fmt.Errorf("commit work control: %w", err)
 	}
 	if child.ID != "" {
-		if input.Action == work.ControlTakeover {
-			s.publishDelegationCancel(previousChild, child, childReport, childReportCreated)
-		} else {
-			s.publishDelegation(child)
+		s.publishDelegation(child)
+	}
+	s.publishWorkStop(stopped)
+	return record, nil
+}
+
+// CancelWorkAsAdmin 由本机管理入口永久取消指定工作，审计与控制变更一同提交。
+func (s *Store) CancelWorkAsAdmin(ctx context.Context, workID string, audit ManagementAudit) (work.Record, error) {
+	if !validReportEvidenceID(workID) {
+		return work.Record{}, work.ErrInvalid
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return work.Record{}, fmt.Errorf("begin admin work cancellation: %w", err)
+	}
+	defer tx.Rollback()
+	var conversationID string
+	if err := tx.QueryRowContext(ctx, `SELECT conversation_id FROM works WHERE work_id = ?`, workID).Scan(&conversationID); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return work.Record{}, work.ErrNotFound
+		}
+		return work.Record{}, fmt.Errorf("find work for admin cancellation: %w", err)
+	}
+	record, err := getWork(ctx, tx, conversationID, workID)
+	if err != nil {
+		return work.Record{}, err
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	var stopped workStopResult
+	if !record.Status.Terminal() {
+		stopped, err = requestWorkStopTx(ctx, tx, record, work.ControlCancelling, now)
+		if err != nil {
+			return work.Record{}, err
+		}
+		record, err = getWork(ctx, tx, conversationID, workID)
+		if err != nil {
+			return work.Record{}, err
 		}
 	}
-	if workReport.ReportID != "" {
-		s.publishConversationReport(workReport)
+	audit.Operation, audit.TargetType, audit.TargetID, audit.Status = "work.cancel", "work", workID, "succeeded"
+	if audit.CreatedAt.IsZero() {
+		audit.CreatedAt = now
 	}
+	if err := insertManagementAudit(tx, audit); err != nil {
+		return work.Record{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return work.Record{}, fmt.Errorf("commit admin work cancellation: %w", err)
+	}
+	s.publishWorkStop(stopped)
 	return record, nil
+}
+
+type workStopResult struct {
+	previousChild, child    delegation.Record
+	workReport, childReport reports.Report
+	childReportCreated      bool
+}
+
+func (s *Store) publishWorkStop(result workStopResult) {
+	if result.child.ID != "" {
+		s.publishDelegationCancel(result.previousChild, result.child, result.childReport, result.childReportCreated)
+	}
+	if result.workReport.ReportID != "" {
+		s.publishConversationReport(result.workReport)
+	}
+}
+
+func requestWorkStopTx(ctx context.Context, tx *sql.Tx, record work.Record, state work.ControlState, now time.Time) (workStopResult, error) {
+	if now.Before(record.UpdatedAt) {
+		now = record.UpdatedAt
+	}
+	if record.ControlState != state {
+		if err := setWorkControl(ctx, tx, record, state, now); err != nil {
+			return workStopResult{}, err
+		}
+		record.Version++
+		record.ControlState = state
+	}
+	var result workStopResult
+	for _, step := range record.Steps {
+		if step.Status != work.StepRunning {
+			continue
+		}
+		child, err := readWorkAttemptDelegation(ctx, tx, record, step)
+		if err != nil {
+			return workStopResult{}, err
+		}
+		result.previousChild = child
+		result.child, result.childReport, result.childReportCreated, err = requestDelegationCancelTx(ctx, tx, child, now)
+		if err != nil {
+			return workStopResult{}, err
+		}
+		break
+	}
+	var err error
+	result.workReport, err = settleWorkStop(ctx, tx, record, now)
+	return result, err
 }
 
 func setWorkControl(ctx context.Context, tx *sql.Tx, record work.Record, state work.ControlState, now time.Time) error {
@@ -144,7 +214,7 @@ func setWorkControl(ctx context.Context, tx *sql.Tx, record work.Record, state w
 	return nil
 }
 
-func settleWorkTakeover(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time) (reports.Report, error) {
+func settleWorkStop(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time) (reports.Report, error) {
 	record, child, err := settleWorkAttempt(ctx, tx, record, now)
 	if err != nil || child.ID != "" && !child.Status.Terminal() {
 		return reports.Report{}, err
@@ -156,19 +226,25 @@ func settleWorkTakeover(ctx context.Context, tx *sql.Tx, record work.Record, now
 		case work.StepFailed:
 			return finishWorkReport(ctx, tx, record, work.StatusFailed, now)
 		case work.StepInterrupted:
-			// 只有权威取消可作为重试依据。中断的子委派可能仍有未确认的远端读取。
-			if child.Status != delegation.StatusCancelled || child.Reason != delegation.ReasonCancelled ||
-				child.CancelRequestedAt.IsZero() {
+			// 暂停时已持久化停止结果，取消前仍需确认结果来自对应的子委派。
+			child, err := readWorkAttemptDelegation(ctx, tx, record, step)
+			if err != nil {
+				return reports.Report{}, err
+			}
+			if child.Status != delegation.StatusCancelled || child.Reason != delegation.ReasonCancelled || child.CancelRequestedAt.IsZero() {
 				return finishWorkReport(ctx, tx, record, work.StatusInterrupted, now)
 			}
 			fallthrough
 		case work.StepPending:
-			return reports.Report{}, setWorkControl(ctx, tx, record, work.ControlPaused, now)
+			if record.ControlState == work.ControlStopping {
+				return reports.Report{}, setWorkControl(ctx, tx, record, work.ControlPaused, now)
+			}
+			return finishWorkReport(ctx, tx, record, work.StatusCancelled, now)
 		default:
 			return reports.Report{}, work.ErrStateChanged
 		}
 	}
-	// 两步已完成时保留权威成功，即使接管请求先于工作汇总。
+	// 两步都已提交成功时，保留完成结果。
 	return finishWorkReport(ctx, tx, record, work.StatusSucceeded, now)
 }
 

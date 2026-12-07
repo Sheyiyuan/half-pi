@@ -20,7 +20,7 @@ const (
 	maxActiveWorks             = 32
 )
 
-const workSchema = `
+const workRecordsSchema = `
 CREATE TABLE IF NOT EXISTS works (
 	sequence INTEGER PRIMARY KEY AUTOINCREMENT,
 	work_id TEXT NOT NULL UNIQUE,
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS works (
 	principal_id TEXT NOT NULL,
 	request_id TEXT NOT NULL,
 	intent_digest TEXT NOT NULL,
-	status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'interrupted')),
+	status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'interrupted', 'cancelled')),
 	version INTEGER NOT NULL CHECK (version >= 1),
 	report_id TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL,
@@ -37,8 +37,10 @@ CREATE TABLE IF NOT EXISTS works (
 	finished_at INTEGER NOT NULL DEFAULT 0,
 	UNIQUE(principal_id, request_id),
 	CHECK ((status IN ('queued', 'running') AND finished_at = 0 AND report_id = '') OR
-		(status IN ('succeeded', 'failed', 'interrupted') AND finished_at >= created_at AND report_id <> ''))
-);
+		(status IN ('succeeded', 'failed', 'interrupted', 'cancelled') AND finished_at >= created_at AND report_id <> ''))
+);`
+
+const workSchema = workRecordsSchema + `
 CREATE INDEX IF NOT EXISTS idx_works_active ON works(sequence) WHERE status IN ('queued', 'running');
 CREATE TABLE IF NOT EXISTS work_steps (
 	work_id TEXT NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
@@ -71,21 +73,26 @@ CREATE TABLE IF NOT EXISTS work_attempts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_work_attempts_active
 	ON work_attempts(work_id, step_ordinal) WHERE status = 'running';
+` + workControlsSchema + workReceiptsSchema + `
+CREATE INDEX IF NOT EXISTS idx_works_conversation_sequence ON works(conversation_id, sequence DESC);`
+
+const workControlsSchema = `
 CREATE TABLE IF NOT EXISTS work_controls (
 	work_id TEXT PRIMARY KEY REFERENCES works(work_id) ON DELETE CASCADE,
-	control_state TEXT NOT NULL CHECK (control_state IN ('stopping', 'paused'))
-);
+	control_state TEXT NOT NULL CHECK (control_state IN ('stopping', 'paused', 'cancelling'))
+);`
+
+const workReceiptsSchema = `
 CREATE TABLE IF NOT EXISTS work_control_receipts (
 	principal_id TEXT NOT NULL,
 	request_id TEXT NOT NULL,
 	work_id TEXT NOT NULL REFERENCES works(work_id) ON DELETE CASCADE,
-	action TEXT NOT NULL CHECK (action IN ('takeover', 'resume')),
+	action TEXT NOT NULL CHECK (action IN ('takeover', 'resume', 'cancel')),
 	expected_version INTEGER NOT NULL CHECK (expected_version >= 1),
 	digest TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY(principal_id, request_id)
-);
-CREATE INDEX IF NOT EXISTS idx_works_conversation_sequence ON works(conversation_id, sequence DESC);`
+);`
 
 const selectWork = `SELECT works.work_id, conversation_id, works.group_id, principal_id, request_id, intent_digest,
 	status, version, report_id, works.created_at, works.updated_at, finished_at, COALESCE(c.control_state, '') FROM works

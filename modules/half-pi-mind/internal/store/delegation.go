@@ -155,6 +155,10 @@ func verifyDelegationPrincipal(ctx context.Context, tx *sql.Tx, principalID stri
 		}
 		return fmt.Errorf("read delegation principal permissions: %w", err)
 	}
+	return verifyDelegationScopes(encoded)
+}
+
+func verifyDelegationScopes(encoded string) error {
 	var scopes []protocol.FaceScope
 	if err := json.Unmarshal([]byte(encoded), &scopes); err != nil {
 		return fmt.Errorf("decode delegation principal permissions: %w", err)

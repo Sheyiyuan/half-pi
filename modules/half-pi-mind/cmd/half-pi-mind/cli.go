@@ -39,7 +39,7 @@ func isManagementCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "config", "face", "hand", "status", "ready", "peers":
+	case "config", "face", "hand", "status", "ready", "peers", "work":
 		return true
 	default:
 		return false
@@ -57,6 +57,8 @@ func runCLI(args []string, output, logs io.Writer) error {
 		return runCredentialCLI("face", args[1:], output, logs)
 	case "hand":
 		return runCredentialCLI("hand", args[1:], output, logs)
+	case "work":
+		return runWorkCLI(args[1:], output)
 	case "status":
 		return runStatusCLI(args[1:], output)
 	case "ready":
@@ -500,7 +502,7 @@ func callManaged(operation string, params any, offline func(*management.Service,
 	}
 	var unavailable *adminipc.UnavailableError
 	if !errors.As(ipcErr, &unavailable) {
-		if strings.HasSuffix(operation, ".add") || strings.HasSuffix(operation, ".remove") {
+		if strings.HasSuffix(operation, ".add") || strings.HasSuffix(operation, ".remove") || operation == "work.cancel" {
 			return nil, &cliError{code: "result_unknown", exit: 5, msg: fmt.Sprintf("management IPC result is unknown: %v", ipcErr)}
 		}
 		return nil, &cliError{code: "control_unavailable", exit: 5, msg: fmt.Sprintf("management IPC protocol failed: %v", ipcErr)}

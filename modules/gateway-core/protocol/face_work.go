@@ -16,6 +16,10 @@ const (
 	FaceOperationWorkCreate FaceOperation = "work.create"
 	// FaceOperationWorkGet 标识工作单查询结果。
 	FaceOperationWorkGet FaceOperation = "work.get"
+	// FaceWorkStatusCancelled 表示工作单已提交取消终态。
+	FaceWorkStatusCancelled = "cancelled"
+	// FaceWorkControlCancelling 表示已持久记录取消意图，正在等待权威结果。
+	FaceWorkControlCancelling = "cancelling"
 )
 
 // FaceWorkCreate 由用户显式选定失败任务和另一台 Hand 上的成功对照任务。
@@ -39,7 +43,13 @@ type FaceWork struct {
 	ReportID       string         `json:"report_id,omitempty"`
 	ControlState   string         `json:"control_state,omitempty"`
 	ControlAllowed bool           `json:"control_allowed,omitempty"`
+	CancelAllowed  bool           `json:"cancel_allowed,omitempty"`
 	Steps          []FaceWorkStep `json:"steps"`
+}
+
+// UsesCancellation 返回投影是否包含需要协商的工作取消字段或状态。
+func (v FaceWork) UsesCancellation() bool {
+	return v.CancelAllowed || v.Status == FaceWorkStatusCancelled || v.ControlState == FaceWorkControlCancelling
 }
 
 // FaceWorkStep 投影单设备步骤及当前权限可见的证据。
@@ -82,14 +92,17 @@ func validateFaceWork(v FaceWork) error {
 		if v.ReportID != "" {
 			return fmt.Errorf("active work must not have a terminal report")
 		}
-		if v.ControlState != "" && v.ControlState != "stopping" && v.ControlState != "paused" {
+		if v.ControlState != "" && v.ControlState != "stopping" && v.ControlState != "paused" && v.ControlState != FaceWorkControlCancelling {
 			return fmt.Errorf("invalid work control state")
 		}
-	case "succeeded", "failed", "interrupted":
+		if v.ControlState == FaceWorkControlCancelling && (v.ControlAllowed || v.CancelAllowed) {
+			return fmt.Errorf("cancelling work cannot be controlled")
+		}
+	case "succeeded", "failed", "interrupted", FaceWorkStatusCancelled:
 		if !validFaceReportID(v.ReportID, MaxFaceReportIDBytes) {
 			return fmt.Errorf("terminal work report is required")
 		}
-		if v.ControlState != "" || v.ControlAllowed {
+		if v.ControlState != "" || v.ControlAllowed || v.CancelAllowed {
 			return fmt.Errorf("terminal work cannot be controlled")
 		}
 	default:

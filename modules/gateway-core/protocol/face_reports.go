@@ -188,7 +188,8 @@ func validateFaceReport(report FaceReport) error {
 		}
 	case FaceReportSubjectWork:
 		if report.ReportKind != FaceReportKindWorkTerminal || len(report.Evidence) > 2 ||
-			(report.Outcome != FaceReportOutcomeSucceeded && report.Outcome != FaceReportOutcomeFailed && report.Outcome != FaceReportOutcomeInterrupted) {
+			(report.Outcome != FaceReportOutcomeSucceeded && report.Outcome != FaceReportOutcomeFailed &&
+				report.Outcome != FaceReportOutcomeInterrupted && report.Outcome != FaceReportOutcomeCancelled) {
 			return fmt.Errorf("invalid work report")
 		}
 	default:

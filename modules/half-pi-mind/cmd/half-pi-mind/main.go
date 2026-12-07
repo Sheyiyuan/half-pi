@@ -324,19 +324,17 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 				runErr = errors.Join(runErr, fmt.Errorf("stop delegation scheduler: %w", err))
 			}
 		}()
-		if cfg.Delegation.WorkEnabled {
-			workCtx, stopWork := context.WithCancel(ctx)
-			workDone := make(chan struct{})
-			go func() {
-				defer close(workDone)
-				runWork(workCtx, db, evidence, logs)
-			}()
-			defer func() {
-				stopWork()
-				<-workDone
-			}()
-		}
 	}
+	workCtx, stopWork := context.WithCancel(context.Background())
+	workDone := make(chan struct{})
+	go func() {
+		defer close(workDone)
+		runWork(workCtx, db, evidence, cfg.Delegation.WorkEnabled && worker != nil, logs)
+	}()
+	defer func() {
+		stopWork()
+		<-workDone
+	}()
 	if cfg.Rule.Enabled {
 		stopRules := startRuleEvaluation(db, delegationScheduler, ruleAnalysis, logs)
 		defer stopRules()

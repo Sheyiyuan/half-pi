@@ -70,7 +70,7 @@ func (m *Model) applyAccepted(value protocol.FaceAccepted) tea.Cmd {
 		return m.disconnect(fmt.Errorf("Mind sent an uncorrelated accepted response"))
 	}
 	switch pending.Operation {
-	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume, protocol.FaceOperationWorkCancel:
 		pending.Sent = true
 		m.pending[value.RequestID] = pending
 	}
@@ -198,7 +198,8 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			return m.disconnect(err)
 		}
 		return m.installWorkPage(pending, data)
-	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume,
+		protocol.FaceOperationWorkCancel:
 		data, err := decodeResult[protocol.FaceWork](value.Data)
 		if err != nil {
 			return m.disconnect(err)
@@ -352,7 +353,7 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
 		m.failDelegationRequest(pending, value.ErrorCode)
 	case protocol.FaceOperationWorkList, protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet,
-		protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+		protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume, protocol.FaceOperationWorkCancel:
 		return m.failWorkRequest(pending, value.ErrorCode)
 	}
 	if pending.Operation == protocol.FaceOperationChat {
@@ -415,7 +416,7 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
 		m.failDelegationRequest(pending, value.Code)
 	case protocol.FaceOperationWorkList, protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet,
-		protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+		protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume, protocol.FaceOperationWorkCancel:
 		m.status = sanitizeRemoteText(value.Message)
 		return m.failWorkRequest(pending, value.Code)
 	}

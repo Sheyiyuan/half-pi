@@ -419,6 +419,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateRuleAnalysis(); err != nil {
 		return err
 	}
+	if err := s.migrateWorkCancellation(); err != nil {
+		return err
+	}
 
 	if err := s.addColumnIfNotExists("sessions", "active_hand", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate active_hand: %w", err)

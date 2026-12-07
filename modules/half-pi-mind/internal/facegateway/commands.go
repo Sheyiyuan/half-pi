@@ -54,6 +54,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleWorkControl(state, identity, env, work.ControlTakeover, protocol.FaceOperationWorkTakeover)
 	case protocol.TypeFaceWorkResume:
 		g.handleWorkControl(state, identity, env, work.ControlResume, protocol.FaceOperationWorkResume)
+	case protocol.TypeFaceWorkCancel:
+		g.handleWorkControl(state, identity, env, work.ControlCancel, protocol.FaceOperationWorkCancel)
 	case protocol.TypeFaceWorkList:
 		g.handleWorkList(state, identity, env)
 	case protocol.TypeFaceDelegationList:
@@ -142,6 +144,10 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureWorkControl)) {
 		nextFeatures[protocol.FaceFeatureWorkControl] = struct{}{}
 	}
+	if _, hasWorkControl := nextFeatures[protocol.FaceFeatureWorkControl]; hasWorkControl &&
+		slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureWorkCancel)) {
+		nextFeatures[protocol.FaceFeatureWorkCancel] = struct{}{}
+	}
 	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureRuleReports)) {
 		nextFeatures[protocol.FaceFeatureRuleReports] = struct{}{}
 	}
@@ -170,7 +176,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
 		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis, protocol.FaceFeatureWork,
-		protocol.FaceFeatureWorkControl,
+		protocol.FaceFeatureWorkControl, protocol.FaceFeatureWorkCancel,
 	} {
 		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
@@ -770,7 +776,7 @@ func commandScope(messageType string) protocol.FaceScope {
 		return protocol.FaceScopeSkillsUse
 	case protocol.TypeFaceRuleAnalysisSet:
 		return protocol.FaceScopeRulesManage
-	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkResume:
+	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkResume, protocol.TypeFaceWorkCancel:
 		return protocol.FaceScopeChat
 	case protocol.TypeFaceWorkGet, protocol.TypeFaceWorkList:
 		return protocol.FaceScopeTasksRead

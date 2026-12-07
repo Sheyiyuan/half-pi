@@ -334,6 +334,7 @@ make test         # 运行全部 5 个模块的测试
 - `delegation_approvals.v1` 在启用详细证据审批时提供单次裁决。待批释放执行槽并暂停执行预算，原冻结动作重新占槽后复核授权与设备，重启通过 B6 报告收束
 - `work.v1` 试点持久接纳跨 Hand 只读工作。失败诊断和成功对照各自复用单设备 Worker，已排队尝试跨 Mind 重启复用，工作终态与汇总报告同事务提交
 - `work_control.v1` 提供 Work 分页、持久接管及显式交还。TUI 可检查步骤、读取已授权的证据并在重连后恢复工作视图。交还只重领未完成步骤，已完成步骤及历史尝试继续保留
+- `work_cancel.v1` 支持原发起主体永久取消。试点停用后仍可取消已有工作。撤权与本地管理取消复用持久收束，已取消终态与报告同事务提交并释放活跃配额
 
 ##### Super-agent E 阶段规则报告与只读分析
 
@@ -346,6 +347,7 @@ make test         # 运行全部 5 个模块的测试
 - `half-pi-mind config init|path|validate|show`
 - `half-pi-mind face add|list|remove`，支持 `--scopes` 或 `--profile observer|operator`
 - `half-pi-mind hand add|list|remove`
+- `half-pi-mind work cancel --id <work-id>` 按本地管理权限永久取消，在线与离线模式均写管理审计
 - `half-pi-mind status` / `peers`
 - Mind 运行时通过本地 IPC 调用进程内 `management.Service`；Mind 未运行时在取得状态锁后离线打开 Store
 - service 与 REPL 在打开 Store 前持有 OS 状态锁；REPL `/face`、`/hand`、`/peers` 复用同一管理服务

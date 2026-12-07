@@ -45,6 +45,7 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceTaskResult:              protocol.FaceTaskResult{},
 	protocol.TypeFaceToolOutputList:          protocol.FaceToolOutputList{},
 	protocol.TypeFaceToolOutputRead:          protocol.FaceToolOutputRead{},
+	protocol.TypeFaceWorkCancel:              protocol.FaceWorkControl{},
 	protocol.TypeFaceWorkCreate:              protocol.FaceWorkCreate{},
 	protocol.TypeFaceWorkGet:                 protocol.FaceWorkGet{},
 	protocol.TypeFaceWorkList:                protocol.FaceWorkList{},
@@ -141,7 +142,7 @@ func commandOperation(typ string, dto reflect.Type) object {
 	schema := jsonSchema(dto)
 	switch typ {
 	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkGet, protocol.TypeFaceWorkList,
-		protocol.TypeFaceWorkResume, protocol.TypeFaceWorkTakeover:
+		protocol.TypeFaceWorkResume, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkCancel:
 		schema["required"] = append(schema["required"].([]string), "conversation_id")
 	}
 	return object{

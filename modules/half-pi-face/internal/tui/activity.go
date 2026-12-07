@@ -199,6 +199,8 @@ func (m *Model) cancelActivitySelection() (tea.Cmd, error) {
 		return m.cancelTask(ids[m.selectedActivity])
 	case tabDelegations:
 		return m.requestDelegation(ids[m.selectedActivity], true)
+	case tabWorks:
+		return m.requestWorkControl(protocol.FaceOperationWorkCancel)
 	default:
 		return nil, fmt.Errorf("selected activity cannot be cancelled")
 	}

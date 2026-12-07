@@ -55,13 +55,17 @@ func (g *Gateway) handleWorkGet(state *connection, identity protocol.FaceIdentit
 func (g *Gateway) handleWorkControl(state *connection, identity protocol.FaceIdentity, env protocol.Envelope, action work.ControlAction, op protocol.FaceOperation) {
 	request, _ := protocol.DecodePayload[protocol.FaceWorkControl](&env)
 	meta := request.FaceCommandMeta
-	if !g.requireWorkAccess(state, identity, meta) || !g.requireFeature(state, meta, protocol.FaceFeatureWorkControl) ||
+	feature := protocol.FaceFeatureWorkControl
+	if action == work.ControlCancel {
+		feature = protocol.FaceFeatureWorkCancel
+	}
+	if !g.requireWorkAccess(state, identity, meta) || !g.requireFeature(state, meta, feature) ||
 		!g.requireScope(state, identity, meta, protocol.FaceScopeChat) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(state.ctx, taskQueryTimeout)
 	defer cancel()
-	if !g.workPilotAllows(ctx, state, identity, meta.ConversationID) {
+	if action != work.ControlCancel && !g.workPilotAllows(ctx, state, identity, meta.ConversationID) {
 		g.sendWorkError(state, meta, work.ErrForbidden)
 		return
 	}
@@ -94,18 +98,20 @@ func (g *Gateway) handleWorkList(state *connection, identity protocol.FaceIdenti
 	}
 	page := protocol.FaceWorkListResult{Works: make([]protocol.FaceWork, 0, len(records)), NextBefore: next}
 	var extraScopes []protocol.FaceScope
+	var transparent bool
 	for _, record := range records {
 		if record.GroupID != g.conversations.GroupID() {
 			g.sendWorkError(state, meta, work.ErrForbidden)
 			return
 		}
 		view := g.projectWork(ctx, state, identity, record, false)
-		if view.ControlAllowed {
+		transparent = transparent || view.ControlAllowed
+		if view.ControlAllowed || view.CancelAllowed {
 			extraScopes = []protocol.FaceScope{protocol.FaceScopeChat}
 		}
 		page.Works = append(page.Works, view)
 	}
-	if g.recheckReportAccess(state, meta, identity, []reports.SubjectKind{reports.SubjectWork}, len(extraScopes) != 0, extraScopes...) {
+	if g.recheckReportAccess(state, meta, identity, []reports.SubjectKind{reports.SubjectWork}, transparent, extraScopes...) {
 		g.sendResult(state, meta, protocol.FaceOperationWorkList, page)
 	}
 }
@@ -131,7 +137,7 @@ func (g *Gateway) sendWork(state *connection, identity protocol.FaceIdentity, me
 		identity.Profile != protocol.FaceProfileObserver && g.connectionDetailMode(state) == protocol.FaceDetailModeTransparent
 	view := g.projectWork(ctx, state, identity, record, transparent)
 	var extraScopes []protocol.FaceScope
-	if transparent {
+	if transparent || view.CancelAllowed || op == protocol.FaceOperationWorkCancel {
 		extraScopes = []protocol.FaceScope{protocol.FaceScopeChat}
 	}
 	if g.recheckReportAccess(state, meta, identity, []reports.SubjectKind{reports.SubjectWork}, transparent, extraScopes...) {
@@ -142,10 +148,19 @@ func (g *Gateway) sendWork(state *connection, identity protocol.FaceIdentity, me
 func (g *Gateway) projectWork(ctx context.Context, state *connection, identity protocol.FaceIdentity, record work.Record, details bool) protocol.FaceWork {
 	view := protocol.FaceWork{WorkID: record.ID, Version: record.Version, Status: string(record.Status), ReportID: record.ReportID,
 		Steps: make([]protocol.FaceWorkStep, 0, len(record.Steps))}
+	workCancel := g.connectionHasFeature(state, protocol.FaceFeatureWorkCancel)
+	if !workCancel && record.Status == work.StatusCancelled {
+		view.Status = string(work.StatusInterrupted)
+	}
 	if g.connectionHasFeature(state, protocol.FaceFeatureWorkControl) {
+		canControl := !record.Status.Terminal() && record.ControlState != work.ControlCancelling &&
+			identity.ID == record.PrincipalID && hasScope(identity, protocol.FaceScopeChat)
 		view.ControlState = string(record.ControlState)
-		view.ControlAllowed = !record.Status.Terminal() && identity.ID == record.PrincipalID && hasScope(identity, protocol.FaceScopeChat) &&
-			g.workPilotAllows(ctx, state, identity, record.ConversationID)
+		if !workCancel && record.ControlState == work.ControlCancelling {
+			view.ControlState = string(work.ControlStopping)
+		}
+		view.ControlAllowed = canControl && g.workPilotAllows(ctx, state, identity, record.ConversationID)
+		view.CancelAllowed = canControl && workCancel
 	}
 	for _, step := range record.Steps {
 		projection := protocol.FaceWorkStep{Ordinal: step.Ordinal, HandID: step.HandID, TaskID: step.TaskID, Status: string(step.Status)}

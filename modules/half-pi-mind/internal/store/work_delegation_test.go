@@ -20,7 +20,7 @@ func TestWorkDelegationAdvanceRecoversCommittedChild(t *testing.T) {
 		WHEN NEW.action_kind = 'work_delegation_admission' BEGIN SELECT RAISE(ABORT, 'child audit failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err == nil {
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err == nil {
 		t.Fatal("work child was admitted without its audit")
 	}
 	unchanged, err := db.GetWork(t.Context(), input.ConversationID, record.ID)
@@ -55,7 +55,7 @@ func TestWorkDelegationAdvanceRecoversCommittedChild(t *testing.T) {
 	}
 	completeWorkFixtureChild(t, db, stepB, delegation.EvidenceLog)
 	for range 2 {
-		if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+		if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -96,7 +96,7 @@ func TestWorkDelegationRequiresCitedLogToAdvance(t *testing.T) {
 	if child.Status != delegation.StatusFailed || child.Reason != delegation.ReasonEvidenceUnavailable {
 		t.Fatalf("model output without a log counted as a successful step: %+v", child)
 	}
-	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 		t.Fatal(err)
 	}
 	finished, err := db.GetWork(t.Context(), input.ConversationID, record.ID)
@@ -106,10 +106,27 @@ func TestWorkDelegationRequiresCitedLogToAdvance(t *testing.T) {
 	}
 }
 
+func TestWorkAdvanceBatchSkipsHealthyPausedWork(t *testing.T) {
+	db, input := newWorkFixture(t)
+	first := admitTestWork(t, db, input)
+	if paused, err := db.ControlWork(t.Context(), workControlRequest(first, "pause-first", work.ControlTakeover)); err != nil || paused.ControlState != work.ControlPaused {
+		t.Fatalf("pause first work: %+v, %v", paused, err)
+	}
+	input.RequestID = "second-after-pause"
+	second := admitTestWork(t, db, input)
+	allowed := func(context.Context, string, string) bool { return true }
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 1, true, allowed); err != nil {
+		t.Fatal(err)
+	}
+	if got := readControlWork(t, db, second); got.Status != work.StatusRunning || got.Steps[0].Attempt == nil {
+		t.Fatalf("paused work starved the next work in the batch: %+v", got)
+	}
+}
+
 func queueWorkFixtureStep(t *testing.T, db *Store, input work.Admission, workID, taskID string,
 	allowed func(context.Context, string, string) bool) delegation.Record {
 	t.Helper()
-	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, allowed); err != nil {
+	if err := db.AdvanceWorkDelegations(t.Context(), time.Now(), 32, true, allowed); err != nil {
 		t.Fatal(err)
 	}
 	queued, err := db.ListQueuedDelegations(t.Context())
