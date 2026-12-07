@@ -290,7 +290,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	if params.Background {
 		run, ok := bridge.Runs.Snapshot(runID)
 		if !ok || run.Result == nil || !result.Success {
-			if ok && run.Status == protocol.RunRejected {
+			if ok && run.HandRejectedBeforeAdmission() {
 				return failBackgroundStart(bridge, runID, sessionID, result.Error)
 			}
 			return backgroundStartFailure(bridge, runID, sessionID, result.Error)
@@ -328,6 +328,7 @@ func deviceCallFailure(err error) *executor.ToolResult {
 }
 
 func backgroundStartFailure(bridge *RemoteBridge, taskID, sessionID, message string) *executor.ToolResult {
+	message = "后台任务状态待对账: " + message
 	task, err := bridge.Tasks.MarkStartStale(taskID, sessionID, message)
 	if err != nil {
 		return &executor.ToolResult{Error: fmt.Sprintf("%s; 保存 stale 任务快照失败: %v", message, err)}
@@ -453,8 +454,15 @@ func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Du
 		}
 		return toolResult
 	case protocol.RunRejected:
-		if run.Rejection != nil {
-			return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] Hand 拒绝执行 (%s): %s", runID, handID, run.Status, run.Rejection.Code, run.Rejection.Reason), Data: view}
+		if run.RejectedByHand() {
+			message := "Hand 返回错误"
+			if run.HandRejectedBeforeAdmission() {
+				message = "Hand 拒绝执行"
+			}
+			return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] %s (%s): %s", runID, handID, run.Status, message, run.Rejection.Code, run.Rejection.Reason), Data: view}
+		}
+		if run.Error != "" {
+			return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] %s", runID, handID, run.Status, run.Error), Data: view}
 		}
 	case protocol.RunCancelled:
 		return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 操作已取消", runID, handID, run.Status), Data: view}
