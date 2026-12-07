@@ -38,6 +38,7 @@ type Config struct {
 	DelegationAllowed   func(ctx context.Context, conversationID, principalID string) bool
 	DelegationGrant     func(ctx context.Context, conversationID, handID string, taskIDs []string) (delegation.Grant, error)
 	RuleAnalysisEnabled bool
+	WorkEnabled         bool
 }
 
 // Gateway 负责 Face command、scope、快照、订阅和有序出站投递。
@@ -54,6 +55,7 @@ type Gateway struct {
 	delegationAllowed   func(context.Context, string, string) bool
 	delegationGrant     func(context.Context, string, string, []string) (delegation.Grant, error)
 	ruleAnalysisEnabled bool
+	workEnabled         bool
 
 	mu          sync.Mutex
 	connections map[*hub.Peer]*connection
@@ -121,6 +123,7 @@ func New(config Config) (*Gateway, error) {
 		chats:       newChatRegistry(),
 		delegations: config.Delegations, delegationAllowed: config.DelegationAllowed, delegationGrant: config.DelegationGrant,
 		ruleAnalysisEnabled: config.RuleAnalysisEnabled,
+		workEnabled:         config.WorkEnabled,
 	}
 	gateway.chats.store = config.Store
 	if _, err := rand.Read(gateway.cursorKey[:]); err != nil {

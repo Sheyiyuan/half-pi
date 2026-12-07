@@ -136,13 +136,18 @@ func TestDelegationsRealProcessE2E(t *testing.T) {
 
 func runDelegationBuilds(t *testing.T, binaries testBinaries, fixture processFixture, conversationID string, builds []delegationBuildFixture) {
 	t.Helper()
+	runDelegationBuildCommands(t, binaries, fixture, conversationID, builds, [2]string{"cat build-result.txt", "cat build-result.txt"})
+}
+
+func runDelegationBuildCommands(t *testing.T, binaries testBinaries, fixture processFixture, conversationID string, builds []delegationBuildFixture, commands [2]string) {
+	t.Helper()
 	const buildPrompt, buildAnswer = "Read build results from both devices", "Both builds accepted"
 	var calls []any
 	for index, build := range builds {
 		calls = append(calls, map[string]any{
 			"id": "phase-d-build-" + strconv.Itoa(index), "name": "use_hand",
 			"args": map[string]any{"hand_id": build.credential.Label, "tool": "exec_command", "background": true,
-				"confirm": true, "task_timeout_ms": 45000, "args": map[string]any{"command": "cat build-result.txt"}},
+				"confirm": true, "task_timeout_ms": 45000, "args": map[string]any{"command": commands[index]}},
 		})
 	}
 	writeReportScript(t, fixture, scriptStep("user", buildPrompt, "", map[string]any{"tool_calls": calls}),

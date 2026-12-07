@@ -39,6 +39,7 @@ type RuleConfig struct {
 // DelegationConfig 仅允许指定会话和持久 Face 主体发起单设备委派。
 type DelegationConfig struct {
 	Enabled         bool     `toml:"enabled" json:"enabled"`
+	WorkEnabled     bool     `toml:"work_enabled" json:"work_enabled"`
 	ApproveDetails  bool     `toml:"approve_details" json:"approve_details"`
 	Model           string   `toml:"model" json:"model"`
 	ConversationIDs []string `toml:"conversation_ids" json:"conversation_ids"`
@@ -169,6 +170,9 @@ func Load(path string) (*Config, error) {
 	cfg := Config{Compact: DefaultCompactCfg(), Server: ServerConfig{ReconcileTasks: true}}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
+	}
+	if cfg.Delegation.WorkEnabled && (!cfg.Delegation.Enabled || cfg.Delegation.ApproveDetails) {
+		return nil, fmt.Errorf("delegation.work_enabled requires enabled delegation with approve_details disabled")
 	}
 
 	// 用环境变量覆盖 api_key：LLM_{NAME}_API_KEY

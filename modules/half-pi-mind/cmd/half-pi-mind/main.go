@@ -238,6 +238,7 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 		Delegations: delegation.NewService(delegationAdmission), DelegationGrant: evidence.grant,
 		DelegationAllowed:   delegationAdmission.allowed,
 		RuleAnalysisEnabled: ruleAnalysis,
+		WorkEnabled:         cfg.Delegation.WorkEnabled && worker != nil,
 	})
 	if err != nil {
 		return fmt.Errorf("initialize Face Gateway: %w", err)
@@ -313,6 +314,18 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 				runErr = errors.Join(runErr, fmt.Errorf("stop delegation scheduler: %w", err))
 			}
 		}()
+		if cfg.Delegation.WorkEnabled {
+			workCtx, stopWork := context.WithCancel(ctx)
+			workDone := make(chan struct{})
+			go func() {
+				defer close(workDone)
+				runWork(workCtx, db, evidence, logs)
+			}()
+			defer func() {
+				stopWork()
+				<-workDone
+			}()
+		}
 	}
 	if cfg.Rule.Enabled {
 		stopRules := startRuleEvaluation(db, delegationScheduler, ruleAnalysis, logs)

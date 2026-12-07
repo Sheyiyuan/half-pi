@@ -33,6 +33,8 @@ type detailQuery struct {
 	delegation   string
 	delegations  protocol.FaceDelegationList
 	ruleAnalysis protocol.FaceRuleAnalysisSet
+	workID       string
+	workTasks    [2]string
 	accept       []string
 }
 
@@ -41,6 +43,7 @@ type negotiatedDetails struct {
 	reports                 bool
 	ruleReports             bool
 	ruleAnalysis            bool
+	work                    bool
 	delegationApprovals     bool
 	delegationApprovalState bool
 }
@@ -138,6 +141,13 @@ func pendingDetailQuery(env protocol.Envelope) (string, detailQuery, bool) {
 	case protocol.TypeFaceRuleAnalysisSet:
 		query, _ := protocol.DecodePayload[protocol.FaceRuleAnalysisSet](&env)
 		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationRuleAnalysisSet, ruleAnalysis: query}, true
+	case protocol.TypeFaceWorkCreate:
+		query, _ := protocol.DecodePayload[protocol.FaceWorkCreate](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationWorkCreate,
+			workTasks: [2]string{query.FailedTaskID, query.BaselineTaskID}}, true
+	case protocol.TypeFaceWorkGet:
+		query, _ := protocol.DecodePayload[protocol.FaceWorkGet](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationWorkGet, workID: query.WorkID}, true
 	case protocol.TypeFaceToolOutputRead:
 		query, _ := protocol.DecodePayload[protocol.FaceToolOutputRead](&env)
 		return query.RequestID, detailQuery{
@@ -160,6 +170,7 @@ func validateDetailResponse(env protocol.Envelope, pending map[string]detailQuer
 		detail, expected := pending[accepted.RequestID]
 		if (expected || delegationOperation(accepted.Operation) || accepted.Operation == protocol.FaceOperationReportList ||
 			accepted.Operation == protocol.FaceOperationRuleAnalysisSet ||
+			accepted.Operation == protocol.FaceOperationWorkCreate || accepted.Operation == protocol.FaceOperationWorkGet ||
 			accepted.Operation == protocol.FaceOperationToolOutputRead || accepted.Operation == protocol.FaceOperationToolOutputList) &&
 			(!expected || accepted.Operation != detail.operation || detail.conversation != accepted.ConversationID) {
 			return fmt.Errorf("Mind sent an uncorrelated detail acceptance")
@@ -214,6 +225,9 @@ func validateDetailResponse(env protocol.Envelope, pending map[string]detailQuer
 			if data.SubjectKind == protocol.FaceReportSubjectRuleTrigger && !negotiated.ruleReports {
 				return fmt.Errorf("Mind sent an unnegotiated rule report event")
 			}
+			if data.SubjectKind == protocol.FaceReportSubjectWork && !negotiated.work {
+				return fmt.Errorf("Mind sent an unnegotiated work report event")
+			}
 		case protocol.FaceEventApprovalRequested:
 			data, _ := protocol.StrictDecode[protocol.ApprovalRequestedEventData](event.Data)
 			if data.Delegation != nil && !negotiated.delegationApprovals {
@@ -262,6 +276,16 @@ func validateDetailResult(data json.RawMessage, detail detailQuery) error {
 		if grant.RuleID != request.RuleID || grant.Revision != request.ExpectedRevision+1 || grant.Enabled != request.Enabled ||
 			grant.AllowResult != request.AllowResult || grant.Enabled && (request.ExpiresAt == nil || grant.ExpiresAt.UnixMilli() != request.ExpiresAt.UnixMilli()) {
 			return fmt.Errorf("Mind sent an uncorrelated rule analysis grant")
+		}
+	case protocol.FaceOperationWorkCreate:
+		item, _ := protocol.StrictDecode[protocol.FaceWork](data)
+		if item.Steps[0].TaskID != detail.workTasks[0] || item.Steps[1].TaskID != detail.workTasks[1] {
+			return fmt.Errorf("Mind returned a work result for different tasks")
+		}
+	case protocol.FaceOperationWorkGet:
+		item, _ := protocol.StrictDecode[protocol.FaceWork](data)
+		if item.WorkID != detail.workID {
+			return fmt.Errorf("Mind sent an uncorrelated work result")
 		}
 	}
 	if detail.operation == protocol.FaceOperationToolOutputRead {
@@ -312,6 +336,7 @@ func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQu
 		n.reports = (n.reports || slices.Contains(detail.accept, string(protocol.FaceFeatureReports))) && slices.Contains(caps.Features, protocol.FaceFeatureReports)
 		n.ruleReports = n.reports && (n.ruleReports || slices.Contains(detail.accept, string(protocol.FaceFeatureRuleReports))) && slices.Contains(caps.Features, protocol.FaceFeatureRuleReports)
 		n.ruleAnalysis = n.ruleReports && n.delegations && (n.ruleAnalysis || slices.Contains(detail.accept, string(protocol.FaceFeatureRuleAnalysis))) && slices.Contains(caps.Features, protocol.FaceFeatureRuleAnalysis)
+		n.work = n.reports && (n.work || slices.Contains(detail.accept, string(protocol.FaceFeatureWork))) && slices.Contains(caps.Features, protocol.FaceFeatureWork)
 		n.delegationApprovals = n.delegations && (n.delegationApprovals || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegationApprovals))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegationApprovals)
 		n.delegationApprovalState = n.delegationApprovals && (n.delegationApprovalState || slices.Contains(detail.accept, string(protocol.FaceFeatureDelegationApprovalState))) && slices.Contains(caps.Features, protocol.FaceFeatureDelegationApprovalState)
 	case protocol.FaceOperationReportList:
@@ -322,6 +347,9 @@ func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQu
 			}
 			if report.SubjectKind == protocol.FaceReportSubjectRuleTrigger && !n.ruleReports {
 				return fmt.Errorf("Mind sent an unnegotiated rule report")
+			}
+			if report.SubjectKind == protocol.FaceReportSubjectWork && !n.work {
+				return fmt.Errorf("Mind sent an unnegotiated work report")
 			}
 		}
 	case protocol.FaceOperationDelegationList:
@@ -343,6 +371,10 @@ func (n *negotiatedDetails) validateResult(data json.RawMessage, detail detailQu
 	case protocol.FaceOperationRuleAnalysisSet:
 		if !n.ruleAnalysis {
 			return fmt.Errorf("Mind sent an unnegotiated rule analysis result")
+		}
+	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet:
+		if !n.work {
+			return fmt.Errorf("Mind sent an unnegotiated work result")
 		}
 	}
 	return nil

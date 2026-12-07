@@ -87,9 +87,9 @@ func newReadOnlyWorker(provider llm.Provider, evidence EvidenceSource, trace Wor
 		catalog := defaultCatalog
 		if record.RuleOrigin != nil {
 			catalog = workerCatalog(evidence, record.RuleOrigin)
-			if catalog.Version() != record.CatalogVersion {
-				return Outcome{Status: StatusFailed, Reason: ReasonPermissionRevoked}, nil
-			}
+		}
+		if (record.RuleOrigin != nil || record.WorkOrigin != nil) && catalog.Version() != record.CatalogVersion {
+			return Outcome{Status: StatusFailed, Reason: ReasonPermissionRevoked}, nil
 		}
 		run := workerRun{record: record, provider: provider, evidence: evidence, trace: trace, registry: registry, meta: meta,
 			catalog: catalog, budget: request.Budget, catalogVersion: catalog.Version(), estimator: estimator}
@@ -208,7 +208,7 @@ func (r *workerRun) check(ctx context.Context) error {
 	if len(r.references) != 0 {
 		return r.evidence.CheckEvidence(ctx, r.record, r.references)
 	}
-	if r.record.RuleOrigin != nil {
+	if r.record.RuleOrigin != nil || r.record.WorkOrigin != nil {
 		return r.evidence.CheckEvidence(ctx, r.record, []EvidenceRef{{TaskID: r.record.Grant.TaskIDs[0], Kind: EvidenceStatus}})
 	}
 	return nil

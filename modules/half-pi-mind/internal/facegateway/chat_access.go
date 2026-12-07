@@ -32,7 +32,7 @@ func (g *Gateway) chatAccess(state *connection, origin protocol.FaceIdentity, co
 		access := requestctx.Access{ConversationID: conversationID, GroupID: groupID, PrincipalID: identity.ID,
 			ToolDetailMode: protocol.FaceDetailModeSummary, RuleAnalysis: ruleAnalysis}
 		if ruleAnalysis {
-			access.CheckRuleAnalysisDevice = g.ruleAnalysisDeviceMatches
+			access.CheckRuleAnalysisDevice = g.reportEvidenceDeviceMatches
 		}
 		for _, scope := range originalScopes {
 			if hasScope(*identity, scope) {
@@ -47,7 +47,7 @@ func (g *Gateway) chatAccess(state *connection, origin protocol.FaceIdentity, co
 	}
 }
 
-func (g *Gateway) ruleAnalysisDeviceMatches(ctx context.Context, handID, tool, workspace, contract string) bool {
+func (g *Gateway) reportEvidenceDeviceMatches(ctx context.Context, handID, tool, workspace, contract string) bool {
 	if ctx.Err() != nil || workspace == "" {
 		return false
 	}

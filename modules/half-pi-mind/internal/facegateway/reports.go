@@ -16,7 +16,7 @@ func visibleReportSubject(identity protocol.FaceIdentity, kind protocol.FaceRepo
 		return false
 	}
 	switch kind {
-	case protocol.FaceReportSubjectTask, protocol.FaceReportSubjectDelegation, protocol.FaceReportSubjectRuleTrigger:
+	case protocol.FaceReportSubjectTask, protocol.FaceReportSubjectDelegation, protocol.FaceReportSubjectRuleTrigger, protocol.FaceReportSubjectWork:
 		return hasScope(identity, protocol.FaceScopeTasksRead)
 	case protocol.FaceReportSubjectApproval:
 		return hasScope(identity, protocol.FaceScopeApprove)
@@ -25,7 +25,7 @@ func visibleReportSubject(identity protocol.FaceIdentity, kind protocol.FaceRepo
 	}
 }
 
-func visibleReportSubjects(identity protocol.FaceIdentity, delegations, ruleReports bool) []reports.SubjectKind {
+func visibleReportSubjects(identity protocol.FaceIdentity, delegations, ruleReports, works bool) []reports.SubjectKind {
 	var kinds []reports.SubjectKind
 	for _, kind := range []protocol.FaceReportSubjectKind{protocol.FaceReportSubjectTask, protocol.FaceReportSubjectApproval} {
 		if visibleReportSubject(identity, kind) {
@@ -38,6 +38,9 @@ func visibleReportSubjects(identity protocol.FaceIdentity, delegations, ruleRepo
 	if ruleReports && visibleReportSubject(identity, protocol.FaceReportSubjectRuleTrigger) {
 		kinds = append(kinds, reports.SubjectRuleTrigger)
 	}
+	if works && visibleReportSubject(identity, protocol.FaceReportSubjectWork) {
+		kinds = append(kinds, reports.SubjectWork)
+	}
 	return kinds
 }
 
@@ -49,7 +52,7 @@ func (g *Gateway) handleReportList(state *connection, identity protocol.FaceIden
 		return
 	}
 	kinds := visibleReportSubjects(identity, g.connectionHasFeature(state, protocol.FaceFeatureDelegations),
-		g.connectionHasFeature(state, protocol.FaceFeatureRuleReports))
+		g.connectionHasFeature(state, protocol.FaceFeatureRuleReports), g.connectionHasFeature(state, protocol.FaceFeatureWork))
 	if len(kinds) == 0 {
 		g.sendError(state, meta, protocol.FaceErrorForbidden, "report subject scope is required", false)
 		return
@@ -67,7 +70,8 @@ func (g *Gateway) handleReportList(state *connection, identity protocol.FaceIden
 	page, err := g.store.ListConversationReports(ctx, reports.Query{
 		ConversationID: request.ConversationID, VisibleKinds: kinds, DelegationGroupID: g.conversations.GroupID(),
 		RuleGroupID: g.conversations.GroupID(), IncludeRuleDelegations: includeRuleDelegations,
-		Before: request.Before, After: request.After, Limit: limit,
+		WorkGroupID: g.conversations.GroupID(),
+		Before:      request.Before, After: request.After, Limit: limit,
 	})
 	if errors.Is(err, reports.ErrInvalidCursor) {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, "invalid report cursor")
@@ -83,7 +87,7 @@ func (g *Gateway) handleReportList(state *connection, identity protocol.FaceIden
 			g.filterDelegationReportEvidence(ctx, identity, &page.Reports[i], includeRuleDelegations, transparent)
 		}
 	}
-	if includeRuleDelegations && !g.recheckRuleReportAccess(state, meta, identity, kinds, transparent) {
+	if (includeRuleDelegations || slices.Contains(kinds, reports.SubjectWork)) && !g.recheckReportAccess(state, meta, identity, kinds, transparent) {
 		return
 	}
 	result, err := fitReportPage(meta, page, request.After != "")
@@ -95,7 +99,7 @@ func (g *Gateway) handleReportList(state *connection, identity protocol.FaceIden
 	}
 }
 
-func (g *Gateway) recheckRuleReportAccess(state *connection, meta protocol.FaceCommandMeta, identity protocol.FaceIdentity, kinds []reports.SubjectKind, transparent bool) bool {
+func (g *Gateway) recheckReportAccess(state *connection, meta protocol.FaceCommandMeta, identity protocol.FaceIdentity, kinds []reports.SubjectKind, transparent bool, extraScopes ...protocol.FaceScope) bool {
 	current, err := g.store.FaceIdentityByLabel(state.peer.ID)
 	if err != nil {
 		g.sendCommandFailure(state, meta, err, protocol.FaceErrorInternal, "Face identity lookup failed")
@@ -107,7 +111,8 @@ func (g *Gateway) recheckRuleReportAccess(state *connection, meta protocol.FaceC
 	}
 	if slices.ContainsFunc(kinds, func(kind reports.SubjectKind) bool {
 		return !visibleReportSubject(*current, protocol.FaceReportSubjectKind(kind))
-	}) || transparent && (current.Profile == protocol.FaceProfileObserver || g.connectionDetailMode(state) != protocol.FaceDetailModeTransparent) ||
+	}) || slices.ContainsFunc(extraScopes, func(scope protocol.FaceScope) bool { return !hasScope(*current, scope) }) ||
+		transparent && (current.Profile == protocol.FaceProfileObserver || g.connectionDetailMode(state) != protocol.FaceDetailModeTransparent) ||
 		hasScope(identity, protocol.FaceScopeRunsRead) && !hasScope(*current, protocol.FaceScopeRunsRead) {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorForbidden, "report access changed")
 		return false
@@ -184,6 +189,13 @@ func (g *Gateway) PublishReportChanged(report reports.Report) {
 		if err != nil || trigger.ConversationID != report.ConversationID || trigger.GroupID != session.GroupID {
 			return
 		}
+	case reports.SubjectWork:
+		ctx, cancel := context.WithTimeout(context.Background(), taskQueryTimeout)
+		defer cancel()
+		item, err := g.store.GetWork(ctx, report.ConversationID, report.SubjectID)
+		if err != nil || item.GroupID != session.GroupID || item.ReportID != report.ReportID {
+			return
+		}
 	}
 	g.publish(domainEvent{
 		conversationID: report.ConversationID, typ: protocol.FaceEventReportChanged,
@@ -205,6 +217,9 @@ func (g *Gateway) matchesReportLocked(state *connection, event domainEvent) bool
 		return false
 	}
 	if _, negotiated := state.features[protocol.FaceFeatureRuleReports]; data.SubjectKind == protocol.FaceReportSubjectRuleTrigger && !negotiated {
+		return false
+	}
+	if _, negotiated := state.features[protocol.FaceFeatureWork]; data.SubjectKind == protocol.FaceReportSubjectWork && !negotiated {
 		return false
 	}
 	if _, negotiated := state.features[protocol.FaceFeatureRuleAnalysis]; event.ruleDelegation && !negotiated {

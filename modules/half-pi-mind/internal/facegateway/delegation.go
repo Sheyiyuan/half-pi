@@ -264,7 +264,7 @@ func (g *Gateway) canReadRuleAnalysisConclusion(ctx context.Context, record dele
 	report := reports.Report{ReportID: record.ReportID, SubjectID: record.ID, ConversationID: record.Parent.ConversationID}
 	conclusion, err := g.store.ReadRuleAnalysisConclusion(ctx, report, record.Parent.GroupID, transparent, time.Now())
 	if err != nil || conclusion == nil ||
-		!g.ruleAnalysisDeviceMatches(ctx, conclusion.HandID, conclusion.Tool, conclusion.WorkspaceDigest, conclusion.ContractDigest) {
+		!g.reportEvidenceDeviceMatches(ctx, conclusion.HandID, conclusion.Tool, conclusion.WorkspaceDigest, conclusion.ContractDigest) {
 		return false
 	}
 	// 等待设备回复期间规则授权可能已被撤回。
@@ -301,6 +301,9 @@ func (g *Gateway) delegationTaskEvidenceAllowed(ctx context.Context, record dele
 
 // PublishDelegationChanged 为订阅方发布已提交的版本变更提示。
 func (g *Gateway) PublishDelegationChanged(record delegation.Record) {
+	if record.WorkOrigin != nil {
+		return
+	}
 	session, err := g.store.GetSession(record.Parent.ConversationID)
 	if err != nil || session == nil || session.GroupID != record.Parent.GroupID || session.GroupID != g.conversations.GroupID() {
 		return

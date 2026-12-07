@@ -149,6 +149,9 @@ func (s *Store) ClaimDelegation(ctx context.Context, id string, version int64, n
 }
 
 func verifyDelegationClaim(ctx context.Context, tx *sql.Tx, record delegation.Record) error {
+	if record.WorkOrigin != nil {
+		return verifyWorkDelegation(ctx, tx, record)
+	}
 	if record.RuleOrigin != nil {
 		return verifyRuleDelegation(ctx, tx, record, time.Now())
 	}

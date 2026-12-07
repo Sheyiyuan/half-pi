@@ -45,6 +45,10 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleReportList(state, identity, env)
 	case protocol.TypeFaceRuleAnalysisSet:
 		g.handleRuleAnalysisSet(state, identity, env)
+	case protocol.TypeFaceWorkCreate:
+		g.handleWorkCreate(state, identity, env)
+	case protocol.TypeFaceWorkGet:
+		g.handleWorkGet(state, identity, env)
 	case protocol.TypeFaceDelegationList:
 		g.handleDelegationList(state, identity, env)
 	case protocol.TypeFaceDelegationGet:
@@ -124,6 +128,9 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		nextFeatures[protocol.FaceFeatureDelegationApprovalState] = struct{}{}
 	}
 	_, hasReports := nextFeatures[protocol.FaceFeatureReports]
+	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureWork)) {
+		nextFeatures[protocol.FaceFeatureWork] = struct{}{}
+	}
 	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureRuleReports)) {
 		nextFeatures[protocol.FaceFeatureRuleReports] = struct{}{}
 	}
@@ -151,7 +158,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
-		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis,
+		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis, protocol.FaceFeatureWork,
 	} {
 		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
@@ -657,7 +664,7 @@ func (g *Gateway) validateSubscription(state *connection, identity protocol.Face
 				return subscription{}, protocol.FaceErrorInvalidRequest, "reports feature was not negotiated"
 			}
 			if len(visibleReportSubjects(identity, g.connectionHasFeature(state, protocol.FaceFeatureDelegations),
-				g.connectionHasFeature(state, protocol.FaceFeatureRuleReports))) == 0 {
+				g.connectionHasFeature(state, protocol.FaceFeatureRuleReports), g.connectionHasFeature(state, protocol.FaceFeatureWork))) == 0 {
 				return subscription{}, protocol.FaceErrorForbidden, "report subject scope is required"
 			}
 		}
@@ -751,6 +758,10 @@ func commandScope(messageType string) protocol.FaceScope {
 		return protocol.FaceScopeSkillsUse
 	case protocol.TypeFaceRuleAnalysisSet:
 		return protocol.FaceScopeRulesManage
+	case protocol.TypeFaceWorkCreate:
+		return protocol.FaceScopeChat
+	case protocol.TypeFaceWorkGet:
+		return protocol.FaceScopeTasksRead
 	case protocol.TypeFaceTaskList, protocol.TypeFaceTaskGet, protocol.TypeFaceTaskLog:
 		return protocol.FaceScopeTasksRead
 	case protocol.TypeFaceTaskResult:

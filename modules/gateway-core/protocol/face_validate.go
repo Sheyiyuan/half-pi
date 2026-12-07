@@ -22,6 +22,7 @@ func IsFaceCommandType(typ string) bool {
 		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
 		TypeFaceReportList, TypeFaceToolOutputRead, TypeFaceToolOutputList,
 		TypeFaceDelegationList, TypeFaceDelegationGet, TypeFaceDelegationCancel, TypeFaceRuleAnalysisSet,
+		TypeFaceWorkCreate, TypeFaceWorkGet,
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
@@ -158,6 +159,18 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = validateFaceDelegationCommand(v.RequestID, v.ConversationID, v.DelegationID)
+		}
+	case TypeFaceWorkCreate:
+		var v FaceWorkCreate
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceWorkCreate(v)
+		}
+	case TypeFaceWorkGet:
+		var v FaceWorkGet
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceWorkGet(v)
 		}
 	case TypeFaceRuleAnalysisSet:
 		var v struct {
@@ -773,6 +786,12 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		if err == nil && operation == FaceOperationDelegationCancel && !v.Status.Terminal() && v.CancelRequestedAt == nil {
 			err = fmt.Errorf("delegation cancellation requires committed intent or a terminal state")
 		}
+	case FaceOperationWorkCreate, FaceOperationWorkGet:
+		var v FaceWork
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceWork(v)
+		}
 	case FaceOperationRuleAnalysisSet:
 		var v FaceRuleAnalysisSetResult
 		err = decodeFacePayload(data, &v)
@@ -980,6 +999,11 @@ func validateFaceCapabilities(v FaceCapabilitiesResult) error {
 		_, hasDelegations := seen[FaceFeatureDelegations]
 		if !hasRuleReports || !hasDelegations {
 			return fmt.Errorf("rule_analysis.v1 requires rule_reports.v1 and delegations.v1")
+		}
+	}
+	if _, hasWork := seen[FaceFeatureWork]; hasWork {
+		if _, hasReports := seen[FaceFeatureReports]; !hasReports {
+			return fmt.Errorf("work.v1 requires reports.v1")
 		}
 	}
 	limits := v.Limits
@@ -1983,7 +2007,7 @@ func validFaceFeature(feature FaceFeature) bool {
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
-		FaceFeatureRuleReports, FaceFeatureRuleAnalysis:
+		FaceFeatureRuleReports, FaceFeatureRuleAnalysis, FaceFeatureWork:
 		return true
 	default:
 		return false
@@ -2052,6 +2076,7 @@ func validFaceOperation(operation FaceOperation) bool {
 		FaceOperationHandSelect, FaceOperationPathComplete, FaceOperationSkillList,
 		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,
 		FaceOperationDelegationList, FaceOperationDelegationGet, FaceOperationDelegationCancel, FaceOperationRuleAnalysisSet,
+		FaceOperationWorkCreate, FaceOperationWorkGet,
 		FaceOperationToolOutputRead, FaceOperationToolOutputList,
 		FaceOperationConversationCompact, FaceOperationCompactStatus:
 		return true

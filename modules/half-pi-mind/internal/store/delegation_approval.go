@@ -46,6 +46,9 @@ func (s *Store) createDelegationApproval(ctx context.Context, audit approval.Aud
 	if record.Status != delegation.StatusRunning || !record.CancelRequestedAt.IsZero() {
 		return delegation.ErrStateChanged
 	}
+	if record.WorkOrigin != nil {
+		return delegation.ErrForbidden
+	}
 	if record.Parent.ConversationID != audit.Request.ConversationID || record.Parent.ChatID != audit.Request.RequestID ||
 		record.Parent.GroupID != audit.Meta.GroupID || record.Parent.PrincipalID != audit.Meta.PrincipalID ||
 		record.Grant.HandID != binding.HandID || binding.Step > record.Request.Budget.EvidenceReads {
