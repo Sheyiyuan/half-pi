@@ -35,6 +35,15 @@ func (s *memoryTaskStore) UpdateRemoteTask(task Task) error {
 	s.tasks[task.TaskID] = task
 	return nil
 }
+func (s *memoryTaskStore) CommitRemoteTask(_ context.Context, task Task, observation TaskObservation) (Task, error) {
+	if task.ConfirmedTerminal() && observation != TaskObservationLocal {
+		task.TerminalSource = observation
+	}
+	if err := s.UpdateRemoteTask(task); err != nil {
+		return Task{}, err
+	}
+	return task, nil
+}
 func (s *memoryTaskStore) GetRemoteTask(id string) (Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -43,6 +52,9 @@ func (s *memoryTaskStore) GetRemoteTask(id string) (Task, error) {
 		return Task{}, errors.New("not found")
 	}
 	return task, nil
+}
+func (s *memoryTaskStore) GetRemoteTaskContext(_ context.Context, id string) (Task, error) {
+	return s.GetRemoteTask(id)
 }
 func (s *memoryTaskStore) ListRemoteTasksBySession(sessionID string) ([]Task, error) {
 	s.mu.Lock()
@@ -69,6 +81,19 @@ func TestTaskServiceDeniesCrossSessionAndKeepsOfflineSnapshotStale(t *testing.T)
 	task, err := service.Get(context.Background(), "session-a", "task-1")
 	if err != nil || !task.Stale || task.Status != protocol.TaskRunning {
 		t.Fatalf("offline snapshot = %+v, err=%v", task, err)
+	}
+}
+
+func TestTransparentTaskLogRejectsSummaryAdmissionBeforeHandLookup(t *testing.T) {
+	storage := &memoryTaskStore{tasks: map[string]Task{"task-1": {
+		TaskID: "task-1", SessionID: "session-a", HandID: "hand-1", DetailMode: protocol.FaceDetailModeSummary,
+	}}}
+	service := NewTaskService(NewAuthority(hub.New(), NewRegistry(), nil), storage)
+	if _, err := service.ReadTransparentLog(t.Context(), "session-a", "task-1", 0, 64); !errors.Is(err, ErrTaskResultHidden) {
+		t.Fatalf("summary log read must be rejected before contacting the Hand: %v", err)
+	}
+	if _, err := service.ReadLog(t.Context(), "session-a", "task-1", 0, 64); !errors.Is(err, ErrHandOffline) {
+		t.Fatalf("ordinary log path should still reach the Hand lookup: %v", err)
 	}
 }
 
@@ -162,10 +187,10 @@ func TestTaskServiceCancelValidatesHandTerminalState(t *testing.T) {
 			}
 			task, err := store.GetRemoteTask(taskID)
 			wantStatus := test.status
-			if test.unconfirmed {
+			if test.unconfirmed && !protocol.IsTerminalTaskStatus(test.status) {
 				wantStatus = protocol.TaskRunning
 			}
-			if err != nil || task.Status != wantStatus || task.Stale != test.unconfirmed {
+			if err != nil || task.Status != wantStatus || task.Stale != (test.unconfirmed && !protocol.IsTerminalTaskStatus(test.status)) {
 				t.Fatalf("cancel snapshot = %+v, %v", task, err)
 			}
 		})

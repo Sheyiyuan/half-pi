@@ -321,5 +321,8 @@ func (g *Gateway) matchesLocked(state *connection, event domainEvent) bool {
 			return false
 		}
 	}
+	if event.typ == protocol.FaceEventReportChanged {
+		return g.matchesReportLocked(state, event)
+	}
 	return true
 }

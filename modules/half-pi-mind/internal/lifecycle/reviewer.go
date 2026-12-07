@@ -44,6 +44,7 @@ type ReviewRequest struct {
 	Background         *coreexec.BackgroundContract `json:"background,omitempty"`
 	RiskLabels         []string                     `json:"risk_labels,omitempty"`
 	Purpose            string                       `json:"purpose,omitempty"`
+	PurposeIncomplete  bool                         `json:"purpose_incomplete,omitempty"`
 	PolicyVersion      string                       `json:"policy_version"`
 	Profile            string                       `json:"profile"`
 	ProjectionComplete bool                         `json:"-"`
@@ -153,18 +154,19 @@ func (r *AIReviewer) Metadata() ReviewVerdict {
 }
 
 // NewReviewRequest 从冻结调用创建深拷贝的审核证书。
-// catalog 为 nil 时回退到进程默认目录。
+// 未绑定到目录版本的兼容调用使用指定 catalog 或默认目录。
 func NewReviewRequest(frozen coreexec.FrozenInvocation, policyVersion string, catalog *coreexec.Catalog) ReviewRequest {
-	purpose := frozen.Purpose
-	if len(purpose) > maxReviewSummary {
-		purpose = purpose[:maxReviewSummary]
-	}
-	if catalog == nil {
-		catalog = coreexec.DefaultCatalog()
-	}
+	purpose, incomplete := coreexec.ProjectPurpose(frozen.Purpose, maxReviewSummary)
 	projectedArgs := json.RawMessage(nil)
 	projectionComplete := false
-	if tool, found := catalog.Find(frozen.Tool); found {
+	tool, found := frozen.Definition()
+	if frozen.CatalogVersion.Digest == "" {
+		if catalog == nil {
+			catalog = coreexec.DefaultCatalog()
+		}
+		tool, found = catalog.Find(frozen.Tool)
+	}
+	if found {
 		if projection, complete, err := coreexec.ProjectReviewArgs(tool, frozen.Args); err == nil {
 			projectedArgs, projectionComplete = projection, complete
 		}
@@ -177,7 +179,7 @@ func NewReviewRequest(frozen coreexec.FrozenInvocation, policyVersion string, ca
 		ApprovalDigest: frozen.ApprovalDigest,
 		TimeoutMS:      frozen.Timeout.Milliseconds(), Background: cloneReviewBackground(frozen.Background),
 		RiskLabels: append([]string(nil), frozen.RiskLabels...), Purpose: purpose, PolicyVersion: policyVersion,
-		ProjectionComplete: projectionComplete,
+		PurposeIncomplete: frozen.PurposeIncomplete || incomplete, ProjectionComplete: projectionComplete,
 	}
 }
 

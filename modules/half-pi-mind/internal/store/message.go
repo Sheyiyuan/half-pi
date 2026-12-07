@@ -19,6 +19,7 @@ type Message struct {
 	ToolID            string
 	ToolCalls         string
 	CompactProjection string
+	ToolOutput        *ToolOutput // 仅在追加时携带，与消息同事务写入。
 	Seq               int
 	CreatedAt         time.Time
 }
@@ -116,10 +117,22 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		return CompactPendingResult{}, fmt.Errorf("prepare append messages: %w", err)
 	}
 	defer stmt.Close()
+	outcomesSaved := false
 	for _, message := range messages {
 		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.RequestID, message.ToolID,
 			message.ToolCalls, message.CompactProjection, message.Seq); err != nil {
 			return CompactPendingResult{}, fmt.Errorf("append message: %w", err)
+		}
+		if message.ToolOutput != nil {
+			if err := insertToolOutput(tx, sessionID, message); err != nil {
+				return CompactPendingResult{}, err
+			}
+			outcomesSaved = true
+		}
+	}
+	if outcomesSaved {
+		if err := trimToolOutputs(tx, sessionID, time.Now()); err != nil {
+			return CompactPendingResult{}, err
 		}
 	}
 	if chatReply != nil {

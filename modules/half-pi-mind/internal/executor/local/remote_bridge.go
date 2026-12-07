@@ -2,10 +2,8 @@ package local
 
 import (
 	"context"
-	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 )
@@ -20,8 +18,8 @@ type RemoteBridge struct {
 	SessionID     func() string
 	Mode          func() string
 	SetActiveHand func(string) error
-	// PendingCall 注册一次等待远程 Hand 响应的调用，并返回清理函数。
-	PendingCall func(id string, timeout time.Duration, expectedPeer string) (<-chan protocol.Envelope, func())
+	// FindLocalTool 从当前会话目录查找可用于校验和投影的工具定义。
+	FindLocalTool func(string) (executor.Tool, bool)
 	// PrepareRemote 让真实远程工具在创建 RemoteRun 前进入 Mind ToolRuntime。
 	PrepareRemote func(context.Context, executor.Invocation, executor.Tool, executor.ExternalDigestFunc) (*executor.PreparedExternal, executor.Result)
 }

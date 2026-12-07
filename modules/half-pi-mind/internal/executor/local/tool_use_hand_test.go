@@ -16,6 +16,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/testhand"
 )
 
 type remoteTestAuthorizer func(context.Context, executor.FrozenInvocation) executor.Authorization
@@ -57,6 +58,8 @@ func TestUseHandRemoteUnknownToolKeepsHandChecks(t *testing.T) {
 	authority := remoteexec.NewAuthority(h, runs, nil)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		switch msg.Type {
+		case protocol.TypeHandInfoResp:
+			authority.HandleHandMessage(peer, msg)
 		case protocol.TypeRPCAccepted:
 			accepted, err := protocol.DecodePayload[protocol.RPCAccepted](&msg)
 			if err == nil {
@@ -102,7 +105,7 @@ func TestUseHandRemoteUnknownToolKeepsHandChecks(t *testing.T) {
 		resultCh <- tool.Execute(ctx, args)
 	}()
 
-	env, err := session.Read()
+	env, err := testhand.ReadOperation(session)
 	if err != nil {
 		t.Fatalf("read rpc: %v", err)
 	}

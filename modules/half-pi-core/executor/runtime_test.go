@@ -582,7 +582,7 @@ func TestToolRuntimeRejectsUnboundedInvocationMetadata(t *testing.T) {
 		name string
 		inv  Invocation
 	}{
-		{name: "purpose", inv: Invocation{Purpose: string(make([]byte, maxInvocationPurpose+1))}},
+		{name: "purpose", inv: Invocation{Purpose: string(make([]byte, MaxInvocationPurposeBytes+1))}},
 		{name: "target", inv: Invocation{TargetNode: string(make([]byte, maxInvocationTargetNode+1))}},
 		{name: "risk label", inv: Invocation{RiskLabels: []string{""}}},
 		{name: "risk label count", inv: Invocation{RiskLabels: make([]string, maxInvocationRiskLabels+1)}},

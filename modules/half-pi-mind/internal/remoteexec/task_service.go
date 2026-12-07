@@ -14,28 +14,43 @@ import (
 
 // Task 是 Mind 持久化的后台任务快照，不含原始参数和 Hand 文件路径。
 type Task struct {
-	TaskID     string                  `json:"task_id"`
-	SessionID  string                  `json:"session_id"`
-	HandID     string                  `json:"hand_id"`
-	Tool       string                  `json:"tool"`
-	ArgsDigest string                  `json:"-"`
-	DetailMode protocol.FaceDetailMode `json:"detail_mode"`
-	Status     protocol.TaskStatus     `json:"status"`
-	CreatedAt  time.Time               `json:"created_at"`
-	StartedAt  time.Time               `json:"started_at,omitempty"`
-	FinishedAt time.Time               `json:"finished_at,omitempty"`
-	UpdatedAt  time.Time               `json:"updated_at"`
-	LogBytes   int64                   `json:"log_bytes"`
-	Truncated  bool                    `json:"truncated"`
-	Stale      bool                    `json:"stale"`
-	Error      string                  `json:"error,omitempty"`
+	TaskID         string                  `json:"task_id"`
+	SessionID      string                  `json:"session_id"`
+	HandID         string                  `json:"hand_id"`
+	Tool           string                  `json:"tool"`
+	ArgsDigest     string                  `json:"-"`
+	DetailMode     protocol.FaceDetailMode `json:"detail_mode"`
+	Status         protocol.TaskStatus     `json:"status"`
+	CreatedAt      time.Time               `json:"created_at"`
+	StartedAt      time.Time               `json:"started_at,omitempty"`
+	FinishedAt     time.Time               `json:"finished_at,omitempty"`
+	UpdatedAt      time.Time               `json:"updated_at"`
+	LogBytes       int64                   `json:"log_bytes"`
+	Truncated      bool                    `json:"truncated"`
+	Stale          bool                    `json:"stale"`
+	Error          string                  `json:"error,omitempty"`
+	TerminalSource TaskObservation         `json:"-"`
+}
+
+// TaskObservation 区分待确认快照、Hand 权威状态和 Mind 明确未接纳。
+type TaskObservation string
+
+const (
+	TaskObservationLocal       TaskObservation = ""
+	TaskObservationHand        TaskObservation = "hand"
+	TaskObservationNotAdmitted TaskObservation = "start_not_admitted"
+)
+
+// ConfirmedTerminal 报告任务是否已有权威终态，包括旧库中已结算的任务。
+func (task Task) ConfirmedTerminal() bool {
+	return protocol.IsTerminalTaskStatus(task.Status) && !task.FinishedAt.IsZero()
 }
 
 // TaskStore 持久化后台任务元数据。
 type TaskStore interface {
 	CreateRemoteTask(Task) error
-	UpdateRemoteTask(Task) error
-	GetRemoteTask(string) (Task, error)
+	CommitRemoteTask(context.Context, Task, TaskObservation) (Task, error)
+	GetRemoteTaskContext(context.Context, string) (Task, error)
 	ListRemoteTasksBySession(string) ([]Task, error)
 }
 
@@ -74,7 +89,7 @@ func (s *TaskService) Subscribe(subscriber func(Task)) func() {
 }
 
 type taskLock struct {
-	mu   sync.Mutex
+	gate chan struct{}
 	refs int
 }
 
@@ -145,6 +160,9 @@ func (s *TaskService) ApplyStartResult(taskID, sessionID string, result protocol
 	if result.TaskID != taskID || result.TaskStatus == "" {
 		return Task{}, fmt.Errorf("background start result does not identify task %q", taskID)
 	}
+	if task.ConfirmedTerminal() {
+		return task, nil
+	}
 	task.Status, task.Stale, task.UpdatedAt = result.TaskStatus, false, time.Now()
 	if protocol.IsTerminalTaskStatus(result.TaskStatus) {
 		// RPCResult only carries status; terminal timestamps and log metadata require a status query.
@@ -153,11 +171,7 @@ func (s *TaskService) ApplyStartResult(taskID, sessionID string, result protocol
 	if result.Error != "" {
 		task.Error = result.Error
 	}
-	if err := s.store.UpdateRemoteTask(task); err != nil {
-		return Task{}, err
-	}
-	s.notify(task)
-	return task, nil
+	return s.saveSnapshot(context.Background(), task, TaskObservationLocal)
 }
 
 // MarkStartStale 保留可查询的合法任务状态并记录启动阶段的不确定结果。
@@ -167,15 +181,14 @@ func (s *TaskService) MarkStartStale(taskID, sessionID, message string) (Task, e
 	if err != nil {
 		return Task{}, err
 	}
+	if task.ConfirmedTerminal() {
+		return task, nil
+	}
 	task.Stale, task.UpdatedAt = true, time.Now()
 	if task.Error == "" {
 		task.Error = message
 	}
-	if err := s.store.UpdateRemoteTask(task); err != nil {
-		return Task{}, err
-	}
-	s.notify(task)
-	return task, nil
+	return s.saveSnapshot(context.Background(), task, TaskObservationLocal)
 }
 
 // FailStart 将确定未被 Hand 接纳的后台启动收敛为本地 lost 终态。
@@ -188,11 +201,7 @@ func (s *TaskService) FailStart(taskID, sessionID, message string) (Task, error)
 	now := time.Now()
 	task.Status, task.FinishedAt, task.UpdatedAt = protocol.TaskLost, now, now
 	task.Stale, task.Error = false, message
-	if err := s.store.UpdateRemoteTask(task); err != nil {
-		return Task{}, err
-	}
-	s.notify(task)
-	return task, nil
+	return s.saveSnapshot(context.Background(), task, TaskObservationNotAdmitted)
 }
 
 // Get 返回任务快照；在线时先向当前同 ID Hand 对账。
@@ -201,6 +210,9 @@ func (s *TaskService) Get(ctx context.Context, sessionID, taskID string) (Task, 
 	task, err := s.authorized(taskID, sessionID)
 	if err != nil {
 		return Task{}, err
+	}
+	if task.TerminalSource == TaskObservationNotAdmitted {
+		return task, nil
 	}
 	if err := ctx.Err(); err != nil {
 		_, _ = s.markStale(task)
@@ -219,10 +231,7 @@ func (s *TaskService) refresh(ctx context.Context, peer *hub.Peer, task Task) (T
 		_, staleErr := s.markStale(task)
 		return Task{}, errors.Join(err, staleErr)
 	}
-	if err := s.saveSnapshot(updated); err != nil {
-		return Task{}, err
-	}
-	return updated, nil
+	return s.saveSnapshot(ctx, updated, TaskObservationHand)
 }
 
 func (s *TaskService) queryStatus(ctx context.Context, peer *hub.Peer, task Task) (Task, error) {
@@ -238,6 +247,9 @@ func (s *TaskService) queryStatus(ctx context.Context, peer *hub.Peer, task Task
 	if err != nil || protocol.ValidateTaskStatusResp(resp) != nil || resp.ID != reqID || resp.TaskID != task.TaskID || resp.Tool != task.Tool {
 		return Task{}, fmt.Errorf("invalid task status response")
 	}
+	if s.hub.PeerByType(hub.PeerHand, task.HandID) != peer {
+		return Task{}, fmt.Errorf("task Hand connection changed during status query")
+	}
 	task.Status, task.CreatedAt = resp.Status, time.UnixMilli(resp.CreatedAt)
 	task.StartedAt, task.FinishedAt = unixMilli(resp.StartedAt), unixMilli(resp.FinishedAt)
 	task.LogBytes, task.Truncated, task.Error = resp.LogBytes, resp.Truncated, resp.Error
@@ -245,20 +257,18 @@ func (s *TaskService) queryStatus(ctx context.Context, peer *hub.Peer, task Task
 	return task, nil
 }
 
-func (s *TaskService) saveSnapshot(task Task) error {
-	if err := s.store.UpdateRemoteTask(task); err != nil {
-		return err
+func (s *TaskService) saveSnapshot(ctx context.Context, task Task, observation TaskObservation) (Task, error) {
+	committed, err := s.store.CommitRemoteTask(ctx, task, observation)
+	if err != nil {
+		return Task{}, err
 	}
-	s.notify(task)
-	return nil
+	s.notify(committed)
+	return committed, nil
 }
 
 func (s *TaskService) markStale(task Task) (Task, error) {
 	task.Stale, task.UpdatedAt = true, time.Now()
-	if err := s.saveSnapshot(task); err != nil {
-		return Task{}, err
-	}
-	return task, nil
+	return s.saveSnapshot(context.Background(), task, TaskObservationLocal)
 }
 
 func (s *TaskService) notify(task Task) {
@@ -268,14 +278,32 @@ func (s *TaskService) notify(task Task) {
 
 // List 返回当前会话拥有的任务。
 func (s *TaskService) List(sessionID string) ([]Task, error) {
-	return s.store.ListRemoteTasksBySession(sessionID)
+	tasks, err := s.store.ListRemoteTasksBySession(sessionID)
+	for index, task := range tasks {
+		if !task.ConfirmedTerminal() && s.hub.PeerByType(hub.PeerHand, task.HandID) == nil {
+			tasks[index].Stale = true
+		}
+	}
+	return tasks, err
 }
 
 // ReadLog 从 Hand 按有界字节范围读取日志。
 func (s *TaskService) ReadLog(ctx context.Context, sessionID, taskID string, offset int64, limit int) (protocol.TaskLogResp, error) {
-	task, err := s.authorized(taskID, sessionID)
+	return s.readLog(ctx, sessionID, taskID, offset, limit, false)
+}
+
+// ReadTransparentLog 仅读取接纳时允许查看正文的任务日志。
+func (s *TaskService) ReadTransparentLog(ctx context.Context, sessionID, taskID string, offset int64, limit int) (protocol.TaskLogResp, error) {
+	return s.readLog(ctx, sessionID, taskID, offset, limit, true)
+}
+
+func (s *TaskService) readLog(ctx context.Context, sessionID, taskID string, offset int64, limit int, requireTransparent bool) (protocol.TaskLogResp, error) {
+	task, err := s.authorizedContext(ctx, taskID, sessionID)
 	if err != nil {
 		return protocol.TaskLogResp{}, err
+	}
+	if requireTransparent && task.DetailMode != protocol.FaceDetailModeTransparent {
+		return protocol.TaskLogResp{}, ErrTaskResultHidden
 	}
 	reqID := protocol.MustNewMsgID()
 	req := protocol.TaskLogReq{ID: reqID, TaskID: taskID, Offset: offset, Limit: limit}
@@ -309,12 +337,32 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 	if task.DetailMode != protocol.FaceDetailModeTransparent {
 		return protocol.TaskResultResp{}, ErrTaskResultHidden
 	}
-	if !protocol.IsTerminalTaskStatus(task.Status) {
+	if task.TerminalSource == TaskObservationNotAdmitted {
 		return protocol.TaskResultResp{}, ErrTaskResultUnavailable
 	}
 	peer, err := s.currentPeer(task.HandID)
 	if err != nil {
 		return protocol.TaskResultResp{}, err
+	}
+	if task.Stale || !task.ConfirmedTerminal() {
+		unlock, err := s.lockTaskContext(ctx, taskID)
+		if err != nil {
+			return protocol.TaskResultResp{}, err
+		}
+		task, err = s.authorized(taskID, sessionID)
+		if err == nil && (task.Stale || !task.ConfirmedTerminal()) {
+			peer, err = s.currentPeer(task.HandID)
+			if err == nil {
+				task, err = s.refresh(ctx, peer, task)
+			}
+		}
+		unlock()
+		if err != nil {
+			return protocol.TaskResultResp{}, err
+		}
+	}
+	if !task.ConfirmedTerminal() || task.TerminalSource == TaskObservationNotAdmitted {
+		return protocol.TaskResultResp{}, ErrTaskResultUnavailable
 	}
 	reqID := protocol.MustNewMsgID()
 	req := protocol.TaskResultReq{ID: reqID, TaskID: taskID}
@@ -366,15 +414,18 @@ func (s *TaskService) Cancel(ctx context.Context, sessionID, taskID, reason stri
 	terminal := protocol.IsTerminalTaskStatus(refreshed.Status)
 	confirmed := resp.Status == protocol.TaskCancelCancelled && refreshed.Status == protocol.TaskCancelled ||
 		resp.Status == protocol.TaskCancelAlreadyDone && terminal && refreshed.Status != protocol.TaskCancelled
-	if !confirmed && (resp.Status != protocol.TaskCancelFailed || !terminal) {
+	if !confirmed && !terminal {
 		err := fmt.Errorf("task cancel response %s has no confirmation in task status %s", resp.Status, refreshed.Status)
 		return resp, s.cancelUnconfirmed(task, err)
 	}
-	if err := s.saveSnapshot(refreshed); err != nil {
+	if _, err := s.saveSnapshot(ctx, refreshed, TaskObservationHand); err != nil {
 		return resp, s.cancelUnconfirmed(task, fmt.Errorf("save reconciled task cancellation: %w", err))
 	}
 	if resp.Status == protocol.TaskCancelFailed {
 		return resp, fmt.Errorf("Hand failed to cancel task: %s", resp.Error)
+	}
+	if !confirmed {
+		return resp, fmt.Errorf("%w: response %s disagrees with task status %s", ErrTaskCancelUnconfirmed, resp.Status, refreshed.Status)
 	}
 	return resp, nil
 }
@@ -385,17 +436,20 @@ func (s *TaskService) cancelUnconfirmed(task Task, cause error) error {
 }
 
 func (s *TaskService) lockTask(taskID string) func() {
+	unlock, _ := s.lockTaskContext(context.Background(), taskID)
+	return unlock
+}
+
+func (s *TaskService) lockTaskContext(ctx context.Context, taskID string) (func(), error) {
 	s.locksMu.Lock()
 	lock := s.locks[taskID]
 	if lock == nil {
-		lock = &taskLock{}
+		lock = &taskLock{gate: make(chan struct{}, 1)}
 		s.locks[taskID] = lock
 	}
 	lock.refs++
 	s.locksMu.Unlock()
-	lock.mu.Lock()
-	return func() {
-		lock.mu.Unlock()
+	release := func() {
 		s.locksMu.Lock()
 		lock.refs--
 		if lock.refs == 0 {
@@ -403,10 +457,21 @@ func (s *TaskService) lockTask(taskID string) func() {
 		}
 		s.locksMu.Unlock()
 	}
+	select {
+	case <-ctx.Done():
+		release()
+		return nil, ctx.Err()
+	case lock.gate <- struct{}{}:
+		return func() { <-lock.gate; release() }, nil
+	}
 }
 
 func (s *TaskService) authorized(taskID, sessionID string) (Task, error) {
-	task, err := s.store.GetRemoteTask(taskID)
+	return s.authorizedContext(context.Background(), taskID, sessionID)
+}
+
+func (s *TaskService) authorizedContext(ctx context.Context, taskID, sessionID string) (Task, error) {
+	task, err := s.store.GetRemoteTaskContext(ctx, taskID)
 	if err != nil {
 		return Task{}, fmt.Errorf("get remote task: %w", err)
 	}

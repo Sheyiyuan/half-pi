@@ -6,6 +6,20 @@ import (
 	"testing"
 )
 
+func TestLoadContextEvidenceControls(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	if err := os.WriteFile(path, []byte("[server]\ndisable_tool_output_capture = true\ndisable_report_context = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Server.DisableToolOutputCapture || !cfg.Server.DisableReportContext || !cfg.Server.ReconcileTasks {
+		t.Fatalf("server configuration = %+v", cfg.Server)
+	}
+}
+
 func TestResolveProvider(t *testing.T) {
 	cfg := &Config{
 		LLM: LLMConfig{

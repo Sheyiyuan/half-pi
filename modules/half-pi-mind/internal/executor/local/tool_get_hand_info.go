@@ -23,7 +23,7 @@ func init() {
 		},
 		Execute: func(ctx context.Context, args json.RawMessage) *executor.ToolResult {
 			bridge := remoteBridgeFromContext(ctx)
-			if bridge == nil {
+			if bridge == nil || bridge.Authority == nil {
 				return &executor.ToolResult{Error: "远程执行系统未初始化"}
 			}
 
@@ -111,34 +111,13 @@ func handInfoCompactFacts(results []handInfoResult) []executor.CompactFact {
 }
 
 func doHandInfoQuery(ctx context.Context, bridge *RemoteBridge, handID string, timeout time.Duration) (handInfoResult, bool) {
-	reqID := protocol.MustNewMsgID()
-	ch, cancel := bridge.PendingCall(reqID, 0, handID)
+	query, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-
-	req, err := protocol.NewEnvelope("", protocol.TypeHandInfoReq, protocol.HandInfoReq{ID: reqID})
+	resp, err := bridge.Authority.GetHandInfo(query, handID)
 	if err != nil {
 		return handInfoResult{}, false
 	}
-	if err := bridge.Hub.SendToType(hub.PeerHand, handID, *req); err != nil {
-		return handInfoResult{}, false
-	}
-
-	select {
-	case env := <-ch:
-		resp, err := protocol.DecodePayload[protocol.HandInfoResp](&env)
-		if err != nil {
-			return handInfoResult{}, false
-		}
-		return handInfoResult{
-			ID:      handID,
-			OS:      resp.OS,
-			Host:    resp.Host,
-			WorkDir: resp.WorkDir,
-			Tools:   resp.Tools,
-		}, true
-	case <-time.After(timeout):
-		return handInfoResult{}, false
-	case <-ctx.Done():
-		return handInfoResult{}, false
-	}
+	return handInfoResult{
+		ID: handID, OS: resp.OS, Host: resp.Host, WorkDir: resp.WorkDir, Tools: resp.Tools,
+	}, true
 }

@@ -51,6 +51,7 @@ const (
 	tabApprovals activityTab = iota
 	tabRuns
 	tabTasks
+	tabReports
 )
 
 type responseState struct {
@@ -106,12 +107,15 @@ type taskLog struct {
 	EOF       bool
 	Truncated bool
 	Loading   bool
+	Hidden    bool
+	Error     string
 }
 
 type taskResult struct {
 	Blocks  []protocol.ToolResultBlock
 	Loading bool
 	Loaded  bool
+	Error   string
 }
 
 type toolViewportState struct {
@@ -131,6 +135,7 @@ type conversationState struct {
 	Tasks             map[string]protocol.TaskSummary
 	TaskLogs          map[string]*taskLog
 	TaskResults       map[string]*taskResult
+	Reports           reportTimeline
 	RenderedMessages  map[int]renderedMessage
 	ExpandedTool      string
 	ToolViewports     map[string]toolViewportState
@@ -296,19 +301,20 @@ type Model struct {
 	localDraft        *conversationState
 	hands             map[string]protocol.HandSummary
 
-	pending            map[string]pendingRequest
-	outgoingChats      map[string]*sendFlow
-	flow               *sendFlow
-	features           map[protocol.FaceFeature]struct{}
-	scopes             map[protocol.FaceScope]struct{}
-	capabilitiesKnown  bool
-	legacyCapabilities bool
-	capabilityFallback bool
-	limits             protocol.FaceProtocolLimits
-	detailMode         protocol.FaceDetailMode
-	syncCapabilities   bool
-	syncConversations  bool
-	compactRequests    map[string]protocol.FaceConversationCompact
+	pending              map[string]pendingRequest
+	outgoingChats        map[string]*sendFlow
+	flow                 *sendFlow
+	features             map[protocol.FaceFeature]struct{}
+	scopes               map[protocol.FaceScope]struct{}
+	capabilitiesKnown    bool
+	legacyCapabilities   bool
+	capabilityFallback   bool
+	limits               protocol.FaceProtocolLimits
+	detailMode           protocol.FaceDetailMode
+	syncCapabilities     bool
+	syncConversations    bool
+	reportPollGeneration uint64
+	compactRequests      map[string]protocol.FaceConversationCompact
 
 	completion       []Completion
 	completionIndex  int

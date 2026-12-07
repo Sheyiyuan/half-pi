@@ -73,20 +73,23 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	admission.record.resultBlocks = g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks)
 	admission.record.skills = append([]agentcore.ActivatedSkill(nil), activated...)
 	admission.record.paths = append([]agentcore.BoundPath(nil), paths...)
+	access := g.chatAccess(state, identity, request.ConversationID, admission.record.detailMode)
 	g.publishChatEvent(request.ConversationID, request.RequestID, protocol.FaceEventChatStarted,
 		"Chat started", protocol.FaceEventLevelInfo, protocol.ChatStartedEventData{RequestID: request.RequestID})
-	go g.runChat(admission.record, actor, request.Content)
+	go g.runChat(admission.record, actor, request.Content, access)
 }
 
-func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, content string) {
+func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, content string, access requestctx.AccessLookup) {
 	requestID := record.key.requestID
 	stream := newChatStreamWriter(g, record)
 	ctx := requestctx.WithRequestID(record.ctx, requestID)
 	ctx = requestctx.WithPrincipalID(ctx, record.key.identityID)
 	ctx = requestctx.WithSource(ctx, "face")
+	ctx = requestctx.WithAccess(ctx, access)
 	ctx = requestctx.WithFaceChatCheckpoint(ctx)
 	ctx = requestctx.WithToolDetailMode(ctx, string(record.detailMode))
 	ctx = agentcore.WithExplicitReferences(ctx, record.skills, record.paths)
+	ctx = agentcore.WithChatReportWatermark(ctx, record.reportWatermark)
 	transport := agentcore.ChatTransport{
 		TextDelta:         stream.Write,
 		ResponseCompleted: stream.Complete,
@@ -97,29 +100,31 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 			record.toolProgressLen.Store(0)
 			argsView := (*protocol.ToolArgsView)(nil)
 			projectionVersion := ""
-			warnings := []string(nil)
-			argsBytes := len(call.Args)
-			argsTruncated := argsBytes > protocol.MaxFaceToolArgsBytes
-			tool, _ := actor.Core().Catalog().Find(call.Tool)
-			if view, projectionErr := coreexec.ProjectDisplayArgs(tool, call.Args); projectionErr == nil {
-				argsBytes, argsTruncated = view.Bytes, view.Truncated
-				warnings = append([]string(nil), view.Warnings...)
-				if record.detailMode == protocol.FaceDetailModeTransparent {
-					argsView = protocolToolArgsView(view)
-					projectionVersion = view.ProjectionVersion
+			view := coreexec.DisplayArgs{
+				ProjectionVersion: coreexec.DisplayProjectionVersion, Fields: make(map[string]coreexec.DisplayField),
+				Bytes: len(call.Args), Truncated: len(call.Args) > protocol.MaxFaceToolArgsBytes,
+				Warnings: []string{"tool_arguments_unavailable"},
+			}
+			if tool, found := actor.Core().Catalog().Find(call.Tool); found {
+				if projected, projectionErr := coreexec.ProjectDisplayArgs(tool, call.Args); projectionErr == nil {
+					view = projected
 				}
+			}
+			if record.detailMode == protocol.FaceDetailModeTransparent {
+				argsView = protocolToolArgsView(view)
+				projectionVersion = view.ProjectionVersion
 			}
 			_ = g.store.CreateToolDisplayProjection(store.ToolDisplayProjection{
 				ConversationID: record.conversationID, RequestID: requestID, Ordinal: ordinal,
 				Tool: call.Tool, DetailMode: record.detailMode, ArgsDigest: call.ArgsDigest, Args: argsView,
-				ArgsBytes: argsBytes, ArgsTruncated: argsTruncated,
-				ProjectionVersion: projectionVersion, ScanWarnings: append([]string(nil), warnings...), CreatedAt: time.Now().UTC(),
+				ArgsBytes: view.Bytes, ArgsTruncated: view.Truncated,
+				ProjectionVersion: projectionVersion, ScanWarnings: view.Warnings, CreatedAt: time.Now().UTC(),
 			})
 			g.publishChatEvent(record.conversationID, requestID, protocol.FaceEventChatToolCalled,
 				"Chat called a tool", protocol.FaceEventLevelInfo, protocol.ChatToolCalledEventData{
 					RequestID: requestID, Tool: call.Tool, ArgsDigest: call.ArgsDigest,
-					Args: argsView, ProjectionVersion: projectionVersion, ScanWarnings: warnings,
-					ArgsBytes: argsBytes, ArgsTruncated: argsTruncated,
+					Args: argsView, ProjectionVersion: projectionVersion, ScanWarnings: view.Warnings,
+					ArgsBytes: view.Bytes, ArgsTruncated: view.Truncated,
 				})
 		},
 		ToolProgress: func(progress agentcore.ChatToolProgress) {

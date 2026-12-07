@@ -47,5 +47,9 @@ func (c *Core) PrepareRemoteTool(ctx context.Context, invocation coreexec.Invoca
 	c.stateMu.RLock()
 	runtime := c.toolRuntime
 	c.stateMu.RUnlock()
+	if purpose, incomplete := coreexec.InvocationPurposeFromContext(ctx); purpose != "" || incomplete {
+		invocation.Purpose = purpose
+		invocation.PurposeIncomplete = invocation.PurposeIncomplete || incomplete
+	}
 	return runtime.PrepareExternal(ctx, invocation, definition, digest)
 }

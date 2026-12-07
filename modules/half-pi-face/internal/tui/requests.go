@@ -62,6 +62,7 @@ func (m *Model) requestCapabilities() (tea.Cmd, error) {
 			string(protocol.FaceFeatureHandSelection), string(protocol.FaceFeaturePathCompletion),
 			string(protocol.FaceFeatureSkillReferences), string(protocol.FaceFeatureToolResultBlocks),
 			string(protocol.FaceFeatureTaskResults),
+			string(protocol.FaceFeatureReports),
 		}},
 		pendingRequest{Operation: protocol.FaceOperationCapabilitiesGet})
 }
@@ -174,6 +175,9 @@ func (m *Model) requestSubscribe(conversationID, purpose string) (tea.Cmd, error
 	}
 	if m.hasScope(protocol.FaceScopeTasksRead) {
 		events = append(events, protocol.FaceEventTaskChanged)
+	}
+	if m.reportsAvailable() {
+		events = append(events, protocol.FaceEventReportChanged)
 	}
 	var transients []protocol.FaceTransientType
 	if m.hasFeature(protocol.FaceFeatureChatStream) && m.hasScope(protocol.FaceScopeSessionsRead) {
@@ -624,7 +628,7 @@ func (m *Model) requestTaskLog(id string, offset int64, limit int) (tea.Cmd, err
 		log = &taskLog{}
 		conversation.TaskLogs[id] = log
 	}
-	log.Loading = true
+	log.Loading, log.Error = true, ""
 	return m.sendRequest(requestID, protocol.TypeFaceTaskLog,
 		protocol.FaceTaskLog{RequestID: requestID, ConversationID: m.activeID, TaskID: id, Offset: offset, Limit: limit},
 		pendingRequest{Operation: protocol.FaceOperationTaskLog, ConversationID: m.activeID, TargetID: id})
@@ -648,7 +652,7 @@ func (m *Model) requestTaskResult(id string) (tea.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	result.Loading = true
+	result.Loading, result.Error = true, ""
 	return m.sendRequest(requestID, protocol.TypeFaceTaskResult, protocol.FaceTaskResult{
 		RequestID: requestID, ConversationID: m.activeID, TaskID: id,
 	}, pendingRequest{Operation: protocol.FaceOperationTaskResult, ConversationID: m.activeID, TargetID: id})

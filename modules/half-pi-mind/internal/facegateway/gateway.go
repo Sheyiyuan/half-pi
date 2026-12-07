@@ -120,6 +120,7 @@ func New(config Config) (*Gateway, error) {
 	config.Authority.Registry.Subscribe(gateway.PublishRemoteRunChanged)
 	config.Authority.SubscribeProgress(gateway.PublishRunProgress)
 	config.Tasks.Subscribe(gateway.PublishTaskChanged)
+	config.Store.SubscribeConversationReports(gateway.PublishReportChanged)
 	return gateway, nil
 }
 

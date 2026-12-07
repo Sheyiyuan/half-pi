@@ -197,7 +197,9 @@ func (m *Model) renderActivity() string {
 	lines := []string{strings.Join(tabLabels, " "), ""}
 	ids := m.activityIDs()
 	conversation := m.activeConversation()
-	for index, id := range ids {
+	start, end := m.activityListWindow(len(ids))
+	for index := start; index < end; index++ {
+		id := ids[index]
 		line := id
 		switch m.activityTab {
 		case tabApprovals:
@@ -218,6 +220,8 @@ func (m *Model) renderActivity() string {
 			if task.Truncated {
 				line += "  [truncated]"
 			}
+		case tabReports:
+			line = reportLabel(conversation.Reports.byID[id])
 		}
 		lines = append(lines, selectableLine(line, index == m.selectedActivity))
 	}
@@ -238,6 +242,8 @@ func (m *Model) renderActivity() string {
 func (m *Model) renderActivityDetail(id string) string {
 	conversation := m.activeConversation()
 	switch m.activityTab {
+	case tabReports:
+		return m.renderReportDetail(conversation, conversation.Reports.byID[id])
 	case tabApprovals:
 		approval := conversation.Approvals[id]
 		return fmt.Sprintf("Tool: %s\nReason: %s\nExpires: %s", approval.Tool, approval.Reason, approval.ExpiresAt.Local().Format(time.DateTime))
@@ -480,6 +486,14 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 	}
 	if conversation.Notice != "" {
 		appendSection(lipgloss.NewStyle().Foreground(colorWarning).Render(conversation.Notice), "")
+	}
+	if ids := m.reportIDs(conversation); len(ids) > 0 {
+		lines := []string{roleLabel("REPORTS") + "  /reports"}
+		for _, id := range ids[:min(3, len(ids))] {
+			report := conversation.Reports.byID[id]
+			lines = append(lines, ansi.Wrap(reportLabel(report)+"  "+report.FinishedAt.Local().Format(time.DateTime), width, " \t-"))
+		}
+		appendSection(strings.Join(lines, "\n"), "")
 	}
 	if len(sections) == 0 {
 		return lipgloss.NewStyle().Foreground(colorMuted).Render("New conversation")

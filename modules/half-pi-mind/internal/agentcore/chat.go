@@ -13,6 +13,8 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/tooloutput"
 )
 
 func loadSoul(mode string) string {
@@ -69,6 +71,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	}
 	c.chatMu.Lock()
 	defer c.chatMu.Unlock()
+	ctx = c.withToolOutputState(ctx)
 	requestID := requestctx.RequestID(ctx)
 	traceMeta := c.newChatMeta(ctx)
 	c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseChatReceived, corelifecycle.RedactedEvent{})
@@ -81,6 +84,10 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	input, err = c.admitMessage(ctx, traceMeta, input)
 	if err != nil {
 		return "", err
+	}
+	ctx, err = c.freezeChatReports(ctx, input)
+	if err != nil {
+		return "", fmt.Errorf("prepare Chat reports: %w", err)
 	}
 	c.history = append(c.history, llm.Message{Role: llm.RoleUser, Content: input, RequestID: requestID})
 	if err = c.saveSessionLocked(); err != nil {
@@ -108,8 +115,19 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				return "", err
 			}
 		}
+		if !c.modelReportContextUnchanged(ctx, preflight) {
+			preflight, prepareErr = c.preflightModelRequest(ctx, modelMeta)
+			if prepareErr != nil {
+				err = prepareErr
+				return "", err
+			}
+		}
 		if budgetErr := c.enforceModelBudget(preflight); budgetErr != nil {
 			err = budgetErr
+			return "", err
+		}
+		if toolOutputState(ctx).expanded && !tooloutput.CanRead(ctx) {
+			err = fmt.Errorf("tool output authorization changed before provider dispatch")
 			return "", err
 		}
 		if prepareErr = c.admitModelRequest(ctx, modelMeta, preflight); prepareErr != nil {
@@ -122,6 +140,14 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelRequested, corelifecycle.RedactedEvent{
 			InputLength: len(req.Messages), ProviderID: c.modelProviderID(), ModelID: c.modelName(),
 		})
+		if !c.modelReportContextUnchanged(ctx, preflight) {
+			err = fmt.Errorf("model report authorization changed before provider dispatch")
+			return "", err
+		}
+		if toolOutputState(ctx).expanded && !tooloutput.CanRead(ctx) {
+			err = fmt.Errorf("tool output authorization changed before provider dispatch")
+			return "", err
+		}
 
 		var streamed strings.Builder
 		resp, callErr := llm.ChatWithStreaming(ctx, c.llm, req, func(delta string) error {
@@ -165,6 +191,13 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		for _, call := range resp.ToolCalls {
 			assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, llm.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args})
 		}
+		var outputBudget *toolOutputBudget
+		if len(resp.ToolCalls) > 0 {
+			outputBudget, err = c.newToolOutputBudget(preflight, resp.Usage, assistantMsg)
+			if err != nil {
+				return "", err
+			}
+		}
 		c.history = append(c.history, assistantMsg)
 		if len(resp.ToolCalls) == 0 {
 			if err = c.saveFinalReplyLocked(ctx); err != nil {
@@ -194,6 +227,8 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		if len(resp.ToolCalls) == 0 {
 			return content, nil
 		}
+		clear(toolOutputState(ctx).pages)
+		evidence := make(map[int]*pendingToolOutput)
 		for _, call := range resp.ToolCalls {
 			cleanArgs, forceApproval := c.prepareToolArgs(call.Name, call.Args)
 			if c.Debug {
@@ -203,37 +238,62 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				transport.ToolCalled(ChatToolCall{Tool: call.Name, ArgsDigest: corelifecycle.HashDigest(cleanArgs), Args: append(json.RawMessage(nil), cleanArgs...)})
 			}
 			toolMeta := modelMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind")
-			toolCtx := ctx
+			toolCtx := executor.WithCatalogVersion(ctx, executor.CatalogVersion{
+				Revision: preflight.environment.ToolRevision, Digest: preflight.environment.ToolDigest,
+			})
+			const captureLimit = store.MaxToolOutputCaptureBytes / 2
+			if limit := executor.FinalOutputLimit(toolCtx); limit == 0 || limit > captureLimit {
+				toolCtx = executor.WithFinalOutputLimit(toolCtx, captureLimit)
+			}
 			if transport.ToolProgress != nil {
-				toolCtx = executor.WithProgress(ctx, func(progress executor.Progress) {
+				toolCtx = executor.WithProgress(toolCtx, func(progress executor.Progress) {
 					transport.ToolProgress(ChatToolProgress{Tool: call.Name, Kind: progress.Kind, Data: progress.Data})
 				})
 			}
 			result := c.executeToolWithMeta(toolCtx, call.Name, cleanArgs, forceApproval, input, toolMeta)
+			output, artifact := outputBudget.project(toolCtx, call, result)
+			ref := ""
+			if artifact != nil {
+				evidence[len(c.history)] = artifact
+				ref = artifact.output.ID
+			}
 			if transport.ToolCompleted != nil {
 				stdout, stderr := result.Output, result.Error
+				blocks := result.Blocks
+				rawOutput := result.Output
+				if !result.Success {
+					rawOutput = result.Error
+				}
+				if output != rawOutput {
+					stdout, stderr, blocks = "", "", nil
+					visible := output
+					if artifact != nil {
+						// 证据目录只在整个工具批次落库后公开引用。
+						visible = "Tool output summarized. See the conversation tool output list for evidence."
+					}
+					if result.Success {
+						stdout = visible
+					} else {
+						stderr = visible
+					}
+				}
 				if stdout == stderr {
 					stdout = ""
 				}
 				transport.ToolCompleted(ChatToolResult{
 					Tool: call.Name, Success: result.Success, Stdout: stdout, Stderr: stderr,
-					Blocks: append([]executor.ResultBlock(nil), result.Blocks...),
+					Blocks: append([]executor.ResultBlock(nil), blocks...),
 				})
-			}
-			output := result.Output
-			if !result.Success {
-				output = result.Error
 			}
 			if c.Debug {
 				c.publish(events.LevelDebug, events.TypeToolResult, fmt.Sprintf("%s success=%t", call.Name, result.Success))
 			}
 			c.history = append(c.history, llm.Message{
 				Role: llm.RoleTool, ToolID: call.ID, Content: output, RequestID: requestID,
-				CompactProjection: compact.ProjectToolResult(call.Name, result, output),
+				CompactProjection: compact.ProjectToolResultInCatalog(c.Catalog(), call.Name, result, output, ref),
 			})
 		}
-		pending := c.prepareToolBatchPending(ctx)
-		if err = c.saveSessionLockedWithPending(pending); err != nil {
+		if err = c.saveToolBatch(ctx, evidence); err != nil {
 			return "", err
 		}
 	}
@@ -279,10 +339,15 @@ func (c *Core) admitMessage(ctx context.Context, meta corelifecycle.Meta, input 
 }
 
 func (c *Core) transformModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message) (*llm.LLMRequest, error) {
+	request, _, err := c.buildModelRequest(ctx, meta, messages)
+	return request, err
+}
+
+func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message) (*llm.LLMRequest, modelReportContext, error) {
 	c.stateMu.RLock()
 	runtime := c.compactRuntime
 	c.stateMu.RUnlock()
-	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: toolsToDefs(c.exec.Tools())}
+	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: toolsToDefs(c.Catalog().Tools())}
 	if runtime.MainMaxTokens > 0 {
 		req.MaxTokens = runtime.MainMaxTokens
 		if reserved := int(runtime.ReservedOutputTokens); reserved > 0 && reserved < req.MaxTokens {
@@ -291,7 +356,7 @@ func (c *Core) transformModelRequest(ctx context.Context, meta corelifecycle.Met
 	}
 	registry := c.lifecycleRegistry()
 	if registry == nil {
-		return nil, fmt.Errorf("model request lifecycle is unavailable")
+		return nil, modelReportContext{}, fmt.Errorf("model request lifecycle is unavailable")
 	}
 	action, err := registry.Transform(ctx, corelifecycle.PhaseModelBeforeRequest, corelifecycle.MutableAction{
 		Meta: meta, Kind: "model_request", Fields: map[string]any{
@@ -299,32 +364,33 @@ func (c *Core) transformModelRequest(ctx context.Context, meta corelifecycle.Met
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("model request transform failed: %w", err)
+		return nil, modelReportContext{}, fmt.Errorf("model request transform failed: %w", err)
 	}
 	var ok bool
 	if req.System, ok = action.Fields["system"].(string); !ok || !utf8.ValidString(req.System) {
-		return nil, fmt.Errorf("model request transformer returned invalid system prompt")
+		return nil, modelReportContext{}, fmt.Errorf("model request transformer returned invalid system prompt")
 	}
 	if req.Messages, ok = action.Fields["messages"].([]llm.Message); !ok {
-		return nil, fmt.Errorf("model request transformer returned invalid messages")
+		return nil, modelReportContext{}, fmt.Errorf("model request transformer returned invalid messages")
 	}
 	req.Messages = cloneMessages(req.Messages)
 	if req.Tools, ok = action.Fields["tools"].([]llm.ToolDef); !ok {
-		return nil, fmt.Errorf("model request transformer returned invalid tools")
+		return nil, modelReportContext{}, fmt.Errorf("model request transformer returned invalid tools")
 	}
 	if req.Tools, err = cloneToolDefs(req.Tools); err != nil {
-		return nil, err
+		return nil, modelReportContext{}, err
 	}
+	reportContext := c.projectModelReports(ctx, req, runtime.InputBudget())
 	if err := validateModelRequest(req); err != nil {
-		return nil, err
+		return nil, modelReportContext{}, err
 	}
 	verdict, err := registry.Guard(ctx, corelifecycle.PhaseModelBeforeRequest, corelifecycle.FrozenAction{
 		Meta: meta, Kind: "model_request", Resource: "llm", ArgsDigest: corelifecycle.HashString(req.System),
 	})
 	if err != nil || verdict == corelifecycle.VerdictDeny || verdict == corelifecycle.VerdictRequireApproval {
-		return nil, fmt.Errorf("model request denied")
+		return nil, modelReportContext{}, fmt.Errorf("model request denied")
 	}
-	return req, nil
+	return req, reportContext, nil
 }
 
 func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Meta) (modelPreflight, error) {
@@ -332,7 +398,9 @@ func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Met
 	if err != nil {
 		return modelPreflight{}, err
 	}
-	req, err := c.transformModelRequest(ctx, meta, messages)
+	messages = c.recallOutputPages(ctx, messages)
+	environment := c.captureModelEnvironment(contextVersion)
+	req, reportContext, err := c.buildModelRequest(ctx, meta, messages)
 	if err != nil {
 		return modelPreflight{}, err
 	}
@@ -344,19 +412,26 @@ func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Met
 	estimated, _ := estimator.EstimateWithAnchor(*req, providerID, modelID, anchor)
 	return modelPreflight{
 		request: req, fingerprint: estimator.Fingerprint(*req),
-		environment: c.captureModelEnvironment(contextVersion), estimated: estimated, degraded: degraded,
+		environment: environment, estimated: estimated, degraded: degraded, reports: reportContext,
 	}, nil
 }
 
 func (c *Core) admitModelRequest(ctx context.Context, meta corelifecycle.Meta, preflight modelPreflight) error {
-	if preflight.request == nil || !c.modelEnvironmentUnchanged(preflight.environment) ||
+	if preflight.request == nil || !c.modelEnvironmentUnchanged(preflight.environment) || !c.modelReportContextUnchanged(ctx, preflight) ||
 		(compact.TokenEstimator{}).Fingerprint(*preflight.request) != preflight.fingerprint {
 		return fmt.Errorf("model request context changed before admission")
+	}
+	details := map[string]any{
+		"provider_id": c.modelProviderID(), "model_id": c.modelName(),
+		"tool_catalog_revision": preflight.environment.ToolRevision, "tool_catalog_digest": preflight.environment.ToolDigest,
+	}
+	if preflight.reports.audit.Version != 0 {
+		details["model_report_context"] = preflight.reports.audit
 	}
 	if err := c.commitLifecycleAudit(ctx, meta, corelifecycle.PhaseModelRequested, corelifecycle.AuditMutation{
 		ActionKind: "model_request", ResourceName: "llm",
 		InputDigest: corelifecycle.HashString(preflight.request.System), Decision: "allow", ReasonCode: "model_request_admitted",
-		Details: map[string]any{"provider_id": c.modelProviderID(), "model_id": c.modelName()},
+		Details: details,
 	}); err != nil {
 		return fmt.Errorf("model request admission audit failed: %w", err)
 	}
@@ -533,11 +608,15 @@ func (c *Core) prepareAssistantDelivery(ctx context.Context, meta corelifecycle.
 }
 
 func (c *Core) prepareToolArgs(toolName, encoded string) (json.RawMessage, bool) {
-	var rawArgs map[string]any
+	var rawArgs map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(encoded), &rawArgs); err != nil || rawArgs == nil {
 		return json.RawMessage(encoded), false
 	}
-	forceApproval, _ := rawArgs["confirm"].(bool)
+	confirm := string(rawArgs["confirm"])
+	if confirm != "" && confirm != "true" && confirm != "false" {
+		return json.RawMessage(encoded), false
+	}
+	forceApproval := confirm == "true"
 	c.stateMu.RLock()
 	catalog := c.catalog
 	c.stateMu.RUnlock()

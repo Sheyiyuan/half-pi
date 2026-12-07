@@ -167,6 +167,12 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			m.markScrollState()
 		}
 		return nil
+	case protocol.FaceOperationReportList:
+		data, err := decodeResult[protocol.FaceReportListResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		return m.installReportPage(pending, data)
 	case protocol.FaceOperationChat:
 		return m.finishChat(pending.ConversationID, value)
 	case protocol.FaceOperationChatReceiptGet:
@@ -308,6 +314,9 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 		message = string(value.Status)
 	}
 	m.status = message
+	if pending.Operation == protocol.FaceOperationReportList {
+		return m.failReportPage(pending, value.ErrorCode)
+	}
 	if pending.Operation == protocol.FaceOperationChat {
 		return m.finishChat(pending.ConversationID, value)
 	}
@@ -321,12 +330,12 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 	m.stopHistoryPaging(pending)
 	if pending.Operation == protocol.FaceOperationTaskLog {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskLogs[pending.TargetID] != nil {
-			conversation.TaskLogs[pending.TargetID].Loading = false
+			conversation.TaskLogs[pending.TargetID].Loading, conversation.TaskLogs[pending.TargetID].Error = false, taskEvidenceError(value.ErrorCode, message)
 		}
 	}
 	if pending.Operation == protocol.FaceOperationTaskResult {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskResults[pending.TargetID] != nil {
-			conversation.TaskResults[pending.TargetID].Loading = false
+			conversation.TaskResults[pending.TargetID].Loading, conversation.TaskResults[pending.TargetID].Error = false, taskEvidenceError(value.ErrorCode, message)
 		}
 	}
 	if pending.Operation == protocol.FaceOperationConversationCreate && pending.TargetID == "draft" {
@@ -356,6 +365,10 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 		return nil
 	}
 	delete(m.pending, value.RequestID)
+	if pending.Operation == protocol.FaceOperationReportList {
+		m.status = sanitizeRemoteText(value.Message)
+		return m.failReportPage(pending, value.Code)
+	}
 	if pending.Operation == protocol.FaceOperationCapabilitiesGet && value.Code == protocol.FaceErrorInvalidRequest {
 		return m.fallbackCapabilities(pending)
 	}
@@ -394,12 +407,12 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 	m.stopHistoryPaging(pending)
 	if pending.Operation == protocol.FaceOperationTaskLog {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskLogs[pending.TargetID] != nil {
-			conversation.TaskLogs[pending.TargetID].Loading = false
+			conversation.TaskLogs[pending.TargetID].Loading, conversation.TaskLogs[pending.TargetID].Error = false, taskEvidenceError(value.Code, sanitizeRemoteText(value.Message))
 		}
 	}
 	if pending.Operation == protocol.FaceOperationTaskResult {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskResults[pending.TargetID] != nil {
-			conversation.TaskResults[pending.TargetID].Loading = false
+			conversation.TaskResults[pending.TargetID].Loading, conversation.TaskResults[pending.TargetID].Error = false, taskEvidenceError(value.Code, sanitizeRemoteText(value.Message))
 		}
 	}
 	if pending.Operation == protocol.FaceOperationConversationCreate && pending.TargetID == "draft" {
@@ -456,6 +469,9 @@ func (m *Model) applySnapshotResponse(value protocol.FaceSnapshot) tea.Cmd {
 		m.retryAttempt = 0
 		m.status = "Ready"
 	}
+	if pending.TargetID == "flow" || pending.TargetID == "sync" || pending.TargetID == "open" {
+		commands = append(commands, m.syncReports(value.Snapshot.ConversationID))
+	}
 	m.refreshViewport(false)
 	return tea.Batch(commands...)
 }
@@ -480,6 +496,15 @@ func (m *Model) installCapabilities(data protocol.FaceCapabilitiesResult) {
 	}
 	if !m.hasScope(protocol.FaceScopeApprove) {
 		m.modal = nil
+	}
+	for _, conversation := range m.conversations {
+		for _, report := range conversation.Reports.byID {
+			if !m.mayReadReport(report.SubjectKind) {
+				m.resetReports()
+				m.refreshViewport(false)
+				return
+			}
+		}
 	}
 }
 
@@ -815,6 +840,9 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 		if err == nil && conversation != nil && m.hasScope(protocol.FaceScopeTasksRead) {
 			conversation.Tasks[data.TaskID] = sanitizeTask(data)
 		}
+	case protocol.FaceEventReportChanged:
+		data, _ := protocol.StrictDecode[protocol.FaceReportChangedEventData](event.Data)
+		return m.applyReportChanged(event.ConversationID, data)
 	case protocol.FaceEventHandConnected:
 		data, err := protocol.StrictDecode[protocol.HandConnectedEventData](event.Data)
 		if err == nil && m.hasScope(protocol.FaceScopeHandsRead) {
@@ -966,6 +994,8 @@ func (m *Model) installTaskLog(conversationID string, data protocol.TaskLogResul
 	}
 	log.Data += sanitizeRemoteText(string(data.Data))
 	log.Offset, log.EOF, log.Truncated, log.Loading = data.NextOffset, data.EOF, data.Truncated, false
+	log.Hidden = len(data.Data) == 0 && data.DataBytes > 0
+	log.Error = ""
 	m.refreshActivityViewport()
 }
 

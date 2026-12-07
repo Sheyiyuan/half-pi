@@ -245,15 +245,20 @@ func (c *Catalog) CheckToolWithPolicy(name string, args json.RawMessage, policy 
 	if !ok {
 		return Tool{}, DecisionDeny, "unknown tool: " + name, false
 	}
-	if tool.PolicyCheck == nil {
-		decision, reason := toolDecision(tool, args)
-		return tool, decision, reason, true
-	}
-	decision, reason := tool.PolicyCheck(args, policy)
-	if decision == DecisionAllow && tool.DefaultConfirm {
-		return tool, DecisionConfirm, "该操作默认需用户确认", true
-	}
+	decision, reason := tool.CheckWithPolicy(args, policy)
 	return tool, decision, reason, true
+}
+
+// CheckWithPolicy 用已解析的工具定义执行确定性检查。
+func (t Tool) CheckWithPolicy(args json.RawMessage, policy *security.Policy) (Decision, string) {
+	if t.PolicyCheck == nil {
+		return toolDecision(t, args)
+	}
+	decision, reason := t.PolicyCheck(args, policy)
+	if decision == DecisionAllow && t.DefaultConfirm {
+		return DecisionConfirm, "该操作默认需用户确认"
+	}
+	return decision, reason
 }
 
 func toolDecision(tool Tool, args json.RawMessage) (Decision, string) {

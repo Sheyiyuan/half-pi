@@ -381,6 +381,9 @@ func defaultCommandSpecs() []CommandSpec {
 			m.normalizeActivityTab()
 			return nil, nil
 		}, Visible: func(m *Model) bool { return len(m.availableActivityTabs()) > 0 }},
+		{Name: "reports", Description: "Open conversation reports", Visible: func(m *Model) bool {
+			return m.activeID != "" && m.reportsAvailable()
+		}, Execute: (*Model).openReports},
 		{Name: "hand", Description: "Inspect a Hand", Args: []ArgumentSpec{handArg}, Scopes: []protocol.FaceScope{protocol.FaceScopeHandsRead}, Execute: commandHand},
 		{Name: "run", Description: "Inspect a foreground run", Args: []ArgumentSpec{{Name: "run", Required: true, Complete: completeRuns}}, Scopes: []protocol.FaceScope{protocol.FaceScopeRunsRead}, Execute: commandRun},
 		{Name: "run-cancel", Description: "Cancel a foreground run", Args: []ArgumentSpec{{Name: "run", Required: true, Complete: completeRuns}}, Scopes: []protocol.FaceScope{protocol.FaceScopeRunsCancel}, Execute: commandRunCancel},

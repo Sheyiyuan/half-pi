@@ -1,12 +1,14 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 const (
@@ -56,21 +58,51 @@ func (s *Store) FinishApproval(approvalID string, status approval.Status, resolu
 	if status != approval.StatusResolved && (resolution.Decision != "" || resolution.Actor.ID != "" || resolution.Actor.Label != "" || resolution.Actor.Source != "") {
 		return fmt.Errorf("non-resolved approval must not include a decision or actor")
 	}
-	result, err := s.db.Exec(`UPDATE approval_audits SET
+	reason := resolution.Reason
+	var outcome reports.Outcome
+	if status == approval.StatusExpired {
+		outcome = reports.OutcomeExpired
+	}
+	if resolution.CancellationCause != "" {
+		if status != approval.StatusCancelled || resolution.CancellationCause != approval.CancellationProcessInterrupted || reason != "" {
+			return fmt.Errorf("invalid approval cancellation cause")
+		}
+		reason = string(resolution.CancellationCause)
+		outcome = reports.OutcomeInterrupted
+	}
+	ctx := context.Background()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin approval finish: %w", err)
+	}
+	defer tx.Rollback()
+	var source approvalReportSource
+	err = source.scan(tx.QueryRowContext(ctx, `UPDATE approval_audits SET
 		status = ?, decision = ?, actor_id = ?, actor_label = ?, source = ?, resolution_reason = ?, resolved_at = ?
-		WHERE approval_id = ? AND status = ?`,
+		WHERE approval_id = ? AND status = ?
+		RETURNING approval_id, conversation_id, group_id, request_id, run_id`,
 		status, resolution.Decision, resolution.Actor.ID, resolution.Actor.Label,
-		resolution.Actor.Source, resolution.Reason, resolution.ResolvedAt.UnixMilli(),
-		approvalID, approval.StatusPending)
+		resolution.Actor.Source, reason, resolution.ResolvedAt.UnixMilli(),
+		approvalID, approval.StatusPending))
+	if err == sql.ErrNoRows {
+		return fmt.Errorf("approval audit %q is not pending", approvalID)
+	}
 	if err != nil {
 		return fmt.Errorf("finish approval audit: %w", err)
 	}
-	changed, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("finish approval audit rows: %w", err)
+	var report reports.Report
+	var created bool
+	if outcome != "" {
+		report, created, err = insertApprovalReport(ctx, tx, source, outcome, resolution.ResolvedAt)
+		if err != nil {
+			return err
+		}
 	}
-	if changed != 1 {
-		return fmt.Errorf("approval audit %q is not pending", approvalID)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit approval finish: %w", err)
+	}
+	if created {
+		s.publishConversationReport(report)
 	}
 	return nil
 }
@@ -90,20 +122,6 @@ func (s *Store) LookupApproval(approvalID string) (approval.AuditRecord, bool, e
 		return approval.AuditRecord{}, false, err
 	}
 	return record, true, nil
-}
-
-// RecoverApprovals 将进程重启时不可能继续等待的审批标记为 cancelled。
-func (s *Store) RecoverApprovals(now time.Time) (int, error) {
-	result, err := s.db.Exec(`UPDATE approval_audits SET status = ?, resolved_at = ? WHERE status = ?`,
-		approval.StatusCancelled, now.UnixMilli(), approval.StatusPending)
-	if err != nil {
-		return 0, fmt.Errorf("recover approval audits: %w", err)
-	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return 0, fmt.Errorf("recover approval audit rows: %w", err)
-	}
-	return int(count), nil
 }
 
 type approvalScanner interface{ Scan(...any) error }

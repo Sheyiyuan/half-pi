@@ -18,6 +18,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/testhand"
 )
 
 type toggledAuditor struct {
@@ -209,6 +210,8 @@ func TestUseHandTimeoutSendsCancel(t *testing.T) {
 	authority := remoteexec.NewAuthority(h, runs, nil)
 	h.OnMessage(func(peer *hub.Peer, msg protocol.Envelope) {
 		switch msg.Type {
+		case protocol.TypeHandInfoResp:
+			authority.HandleHandMessage(peer, msg)
 		case protocol.TypeRPCAccepted:
 			accepted, decodeErr := protocol.DecodePayload[protocol.RPCAccepted](&msg)
 			if decodeErr == nil {
@@ -238,7 +241,7 @@ func TestUseHandTimeoutSendsCancel(t *testing.T) {
 	}()
 
 	_ = session.Conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	rpcEnv, err := session.Read()
+	rpcEnv, err := testhand.ReadOperation(session, "exec_command")
 	if err != nil {
 		t.Fatal(err)
 	}

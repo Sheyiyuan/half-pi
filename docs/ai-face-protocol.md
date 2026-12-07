@@ -61,6 +61,9 @@ face.conversation.snapshot
 face.conversation.rename
 face.conversation.messages
 face.conversation.tool_history
+face.report.list
+face.tool_output.list
+face.tool_output.read
 face.subscribe
 face.approval.resolve
 face.run.get
@@ -173,6 +176,14 @@ delta 必须同时满足 Chat 内 `seq` 连续和当前 response 的 UTF-8 字�
 - `active_runs`
 
 AI Face 只能依赖结构化 `data` 和稳定枚举，不得解析 `message` 展示文本。
+
+## 跨设备报告恢复
+
+协商 `reports.v1` 后，先订阅当前会话的 `report.changed`，再发送 `face.report.list` 获取最近的可见报告。用 `before` 向前查历史，用 `after` 补查更新。收到重复提示时可合并补查，通过 `report_id` 去重。按 `report.list` 校验响应中的 `face.result.data`，并在重连及权限变化时重新按会话查询。证据按 `evidence` 引用走各自的既有查询。连接较旧 Mind 时继续使用任务与审批接口。 [会话报告协议](face-protocol.md#会话报告)
+
+## 工具输出证据分页
+
+协商 `tool_output.v1` 后，具备 `face:sessions:read` 和 `face:runs:output` 的 operator 可在透明模式用 `face.tool_output.list` 找到证据 ID，再用 `face.tool_output.read` 从 `offset=0` 开始读取。按挂起的列表或读取操作校验嵌套结果。读取时沿用返回的 `next_offset`，到达 `eof` 时停止。以 `digest` 验证已完整读回的脱敏 UTF-8 正文。 [工具输出证据协议](face-protocol.md#工具输出证据)
 
 ## 审批与远程执行
 

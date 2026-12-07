@@ -20,6 +20,7 @@ func IsFaceCommandType(typ string) bool {
 		TypeFaceChatStreamGet, TypeFaceChatReceiptGet, TypeFaceCapabilitiesGet,
 		TypeFaceConversationList, TypeFaceConversationCreate,
 		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
+		TypeFaceReportList, TypeFaceToolOutputRead, TypeFaceToolOutputList,
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
@@ -126,6 +127,12 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = validateFaceConversationToolHistory(v)
 		}
+	case TypeFaceReportList:
+		var v FaceReportList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceReportList(v)
+		}
 	case TypeFaceConversationCompact:
 		var v FaceConversationCompact
 		err = decodeFacePayload(payload, &v)
@@ -218,6 +225,18 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = validateFaceTaskLog(v)
+		}
+	case TypeFaceToolOutputRead:
+		var v FaceToolOutputRead
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceToolOutputRead(v)
+		}
+	case TypeFaceToolOutputList:
+		var v FaceToolOutputList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceToolOutputList(v)
 		}
 	case TypeFaceTaskCancel:
 		var v FaceTaskCancel
@@ -685,6 +704,12 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		if err == nil {
 			err = validateConversationToolHistoryResult(v)
 		}
+	case FaceOperationReportList:
+		var v FaceReportListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceReportListResult(v)
+		}
 	case FaceOperationHandList:
 		var v HandListResult
 		err = decodeFacePayload(data, &v)
@@ -760,6 +785,18 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		err = decodeFacePayload(data, &v)
 		if err == nil {
 			err = validateTaskLogResult(v)
+		}
+	case FaceOperationToolOutputRead:
+		var v ToolOutputPage
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateToolOutputPage(v)
+		}
+	case FaceOperationToolOutputList:
+		var v FaceToolOutputListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceToolOutputListResult(v)
 		}
 	case FaceOperationTaskCancel:
 		var v FaceTaskCancelResult
@@ -1527,6 +1564,12 @@ func validateFaceEvent(v FaceEvent) error {
 		if data.SnapshotVersion < 1 {
 			return fmt.Errorf("data.snapshot_version must be positive")
 		}
+	case FaceEventReportChanged:
+		var data FaceReportChangedEventData
+		if err := decodeFacePayload(v.Data, &data); err != nil {
+			return fmt.Errorf("data: %w", err)
+		}
+		return validateFaceReportChanged(data)
 	case FaceEventTaskChanged:
 		var data TaskChangedEventData
 		if err := decodeFacePayload(v.Data, &data); err != nil {
@@ -1749,7 +1792,7 @@ func validateFaceEventCorrelation(v FaceEvent) error {
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
 	case FaceEventApprovalRequested, FaceEventApprovalResolved:
 		return requireFields(v.ConversationID, "conversation_id")
-	case FaceEventRemoteRunChanged, FaceEventTaskChanged, FaceEventConversationChanged:
+	case FaceEventRemoteRunChanged, FaceEventTaskChanged, FaceEventConversationChanged, FaceEventReportChanged:
 		return requireFields(v.ConversationID, "conversation_id")
 	case FaceEventCompactRequested, FaceEventCompactStarted, FaceEventCompactCompleted, FaceEventCompactFailed:
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
@@ -1787,6 +1830,8 @@ func validateApprovalRequest(v ApprovalRequest) error {
 
 func validFaceErrorCode(code FaceErrorCode) bool {
 	switch code {
+	case FaceErrorToolOutputNotFound:
+		return true
 	case FaceErrorInvalidRequest, FaceErrorUnauthorized, FaceErrorForbidden,
 		FaceErrorConversationNotFound, FaceErrorRequestConflict, FaceErrorRequestInProgress,
 		FaceErrorApprovalNotFound, FaceErrorApprovalExpired, FaceErrorRunNotFound,
@@ -1820,7 +1865,7 @@ func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
 	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
-		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults:
+		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports, FaceFeatureToolOutput:
 		return true
 	default:
 		return false
@@ -1862,7 +1907,7 @@ func validFaceEventType(typ FaceEventType) bool {
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled,
 		FaceEventApprovalRequested, FaceEventApprovalResolved, FaceEventRemoteRunChanged,
 		FaceEventHandConnected, FaceEventHandDisconnected, FaceEventConversationChanged,
-		FaceEventTaskChanged, FaceEventCompactRequested, FaceEventCompactStarted,
+		FaceEventTaskChanged, FaceEventReportChanged, FaceEventCompactRequested, FaceEventCompactStarted,
 		FaceEventCompactCompleted, FaceEventCompactFailed:
 		return true
 	default:
@@ -1884,10 +1929,11 @@ func validFaceOperation(operation FaceOperation) bool {
 	case FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
 		FaceOperationChatStreamGet, FaceOperationChatReceiptGet, FaceOperationCapabilitiesGet,
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
-		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationSubscribe, FaceOperationApprovalResolve,
+		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationReportList, FaceOperationSubscribe, FaceOperationApprovalResolve,
 		FaceOperationRunGet, FaceOperationRunCancel, FaceOperationHandList, FaceOperationHandGet,
 		FaceOperationHandSelect, FaceOperationPathComplete, FaceOperationSkillList,
 		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,
+		FaceOperationToolOutputRead, FaceOperationToolOutputList,
 		FaceOperationConversationCompact, FaceOperationCompactStatus:
 		return true
 	default:

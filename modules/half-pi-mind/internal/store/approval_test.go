@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 func testApprovalRecord(id string, now time.Time) approval.AuditRecord {
@@ -70,7 +72,14 @@ func TestRecoverApprovalsCancelsPendingAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := first.CreateApproval(testApprovalRecord("approval-recover", now)); err != nil {
+	active := testApprovalRecord("approval-recover", now)
+	createApprovalTestSession(t, first, active.Request.ConversationID)
+	if err := first.CreateApproval(active); err != nil {
+		t.Fatal(err)
+	}
+	orphaned := testApprovalRecord("approval-orphaned", now)
+	orphaned.Request.ConversationID = "deleted-conversation"
+	if err := first.CreateApproval(orphaned); err != nil {
 		t.Fatal(err)
 	}
 	if err := first.Close(); err != nil {
@@ -83,15 +92,41 @@ func TestRecoverApprovalsCancelsPendingAcrossReopen(t *testing.T) {
 	}
 	defer second.Close()
 	recoveredAt := now.Add(2 * time.Minute)
-	if count, err := second.RecoverApprovals(recoveredAt); err != nil || count != 1 {
+	injectApprovalReportFailure(t, second)
+	if count, err := second.RecoverApprovals(recoveredAt); err == nil || count != 0 {
+		t.Fatalf("failed RecoverApprovals = %d, %v", count, err)
+	}
+	for _, id := range []string{active.Request.ApprovalID, orphaned.Request.ApprovalID} {
+		record, found, err := second.LookupApproval(id)
+		if err != nil || !found || record.Status != approval.StatusPending {
+			t.Fatalf("recovery rolled back %q = %+v, %t, %v", id, record, found, err)
+		}
+	}
+	clearApprovalReportFailure(t, second)
+	if count, err := second.RecoverApprovals(recoveredAt); err != nil || count != 2 {
 		t.Fatalf("RecoverApprovals = %d, %v", count, err)
 	}
 	if count, err := second.RecoverApprovals(recoveredAt.Add(time.Second)); err != nil || count != 0 {
 		t.Fatalf("second RecoverApprovals = %d, %v", count, err)
 	}
 	record, found, err := second.LookupApproval("approval-recover")
-	if err != nil || !found || record.Status != approval.StatusCancelled || !record.ResolvedAt.Equal(recoveredAt) {
+	if err != nil || !found || record.Status != approval.StatusCancelled || !record.ResolvedAt.Equal(recoveredAt) ||
+		record.ResolutionReason != string(approval.CancellationProcessInterrupted) {
 		t.Fatalf("recovered approval = %+v, %t, %v", record, found, err)
+	}
+	page, err := second.ListConversationReports(context.Background(), reports.Query{
+		ConversationID: active.Request.ConversationID, VisibleKinds: []reports.SubjectKind{reports.SubjectApproval}, Limit: 2,
+	})
+	if err != nil || len(page.Reports) != 1 || page.Reports[0].SubjectID != active.Request.ApprovalID ||
+		page.Reports[0].Outcome != reports.OutcomeInterrupted || !page.Reports[0].NeedsAction ||
+		!page.Reports[0].FinishedAt.Equal(recoveredAt) {
+		t.Fatalf("recovered report = %+v, %v", page, err)
+	}
+	page, err = second.ListConversationReports(context.Background(), reports.Query{
+		ConversationID: orphaned.Request.ConversationID, VisibleKinds: []reports.SubjectKind{reports.SubjectApproval}, Limit: 2,
+	})
+	if err != nil || len(page.Reports) != 0 {
+		t.Fatalf("orphaned report = %+v, %v", page, err)
 	}
 }
 

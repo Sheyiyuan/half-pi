@@ -39,6 +39,12 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleConversationMessages(state, identity, env)
 	case protocol.TypeFaceConversationToolHistory:
 		g.handleConversationToolHistory(state, identity, env)
+	case protocol.TypeFaceReportList:
+		g.handleReportList(state, identity, env)
+	case protocol.TypeFaceToolOutputRead:
+		g.handleToolOutputRead(state, identity, env)
+	case protocol.TypeFaceToolOutputList:
+		g.handleToolOutputList(state, identity, env)
 	case protocol.TypeFaceConversationCompact:
 		g.handleConversationCompact(state, identity, env)
 	case protocol.TypeFaceCompactStatus:
@@ -97,7 +103,8 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		switch protocol.FaceFeature(feature) {
 		case protocol.FaceFeatureChatReceipts, protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
-			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults:
+			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
+			protocol.FaceFeatureToolOutput:
 			state.features[protocol.FaceFeature(feature)] = struct{}{}
 		}
 	}
@@ -118,7 +125,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	}
 	for _, feature := range []protocol.FaceFeature{
 		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
-		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults,
+		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports, protocol.FaceFeatureToolOutput,
 	} {
 		if _, ok := state.features[feature]; ok {
 			features = append(features, feature)
@@ -607,6 +614,14 @@ func (g *Gateway) validateSubscription(state *connection, identity protocol.Face
 		if isCompactEvent(eventType) && !g.connectionHasFeature(state, protocol.FaceFeatureContextCompaction) {
 			return subscription{}, protocol.FaceErrorInvalidRequest, "Compact feature was not negotiated"
 		}
+		if eventType == protocol.FaceEventReportChanged {
+			if !g.connectionHasFeature(state, protocol.FaceFeatureReports) {
+				return subscription{}, protocol.FaceErrorInvalidRequest, "reports feature was not negotiated"
+			}
+			if len(visibleReportSubjects(identity)) == 0 {
+				return subscription{}, protocol.FaceErrorForbidden, "report subject scope is required"
+			}
+		}
 		scope := eventScope(eventType)
 		if scope != "" && !hasScope(identity, scope) {
 			return subscription{}, protocol.FaceErrorForbidden, "event scope is required"
@@ -647,7 +662,7 @@ func eventScope(eventType protocol.FaceEventType) protocol.FaceScope {
 		return protocol.FaceScopeRunsRead
 	case protocol.FaceEventHandConnected, protocol.FaceEventHandDisconnected:
 		return protocol.FaceScopeHandsRead
-	case protocol.FaceEventConversationChanged:
+	case protocol.FaceEventConversationChanged, protocol.FaceEventReportChanged:
 		return protocol.FaceScopeSessionsRead
 	case protocol.FaceEventTaskChanged:
 		return protocol.FaceScopeTasksRead
@@ -664,7 +679,7 @@ func commandScope(messageType string) protocol.FaceScope {
 	case protocol.TypeFaceChat, protocol.TypeFaceChatCancel:
 		return protocol.FaceScopeChat
 	case protocol.TypeFaceChatStreamGet, protocol.TypeFaceConversationList, protocol.TypeFaceConversationSnapshot,
-		protocol.TypeFaceConversationMessages, protocol.TypeFaceConversationToolHistory:
+		protocol.TypeFaceConversationMessages, protocol.TypeFaceConversationToolHistory, protocol.TypeFaceReportList:
 		return protocol.FaceScopeSessionsRead
 	case protocol.TypeFaceConversationCreate, protocol.TypeFaceConversationRename:
 		return protocol.FaceScopeSessionsWrite

@@ -23,7 +23,11 @@ func (c *Core) saveSessionLocked() error {
 }
 
 func (c *Core) saveSessionLockedWithPending(pending *ToolBatchPending) error {
-	return c.saveSessionLockedWithCheckpoint(pending, "", "")
+	return c.saveSessionLockedWithOutputs(pending, nil)
+}
+
+func (c *Core) saveSessionLockedWithOutputs(pending *ToolBatchPending, evidence map[int]*pendingToolOutput) error {
+	return c.saveSessionLockedWithCheckpoint(pending, "", "", evidence)
 }
 
 func (c *Core) saveFinalReplyLocked(ctx context.Context) error {
@@ -32,12 +36,12 @@ func (c *Core) saveFinalReplyLocked(ctx context.Context) error {
 		if principalID == "" || requestID == "" {
 			return fmt.Errorf("Face Chat checkpoint requires a principal and request ID")
 		}
-		return c.saveSessionLockedWithCheckpoint(nil, principalID, requestID)
+		return c.saveSessionLockedWithCheckpoint(nil, principalID, requestID, nil)
 	}
 	return c.saveSessionLocked()
 }
 
-func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, principalID, requestID string) error {
+func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, principalID, requestID string, evidence map[int]*pendingToolOutput) error {
 	c.stateMu.RLock()
 	storage, sessionID := c.store, c.sessionID
 	c.stateMu.RUnlock()
@@ -65,6 +69,9 @@ func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, princi
 	newMessages := llmMsgToStore(c.history[c.persistedMessages:])
 	for i := range newMessages {
 		newMessages[i].Seq = c.persistedSeq + i + 1
+		if output := evidence[c.persistedMessages+i]; output != nil {
+			newMessages[i].ToolOutput = output.output
+		}
 	}
 	var appendErr error
 	var appendResult store.CompactPendingResult

@@ -51,6 +51,7 @@ type requestRecord struct {
 	resultBlocks    bool
 	skills          []agentcore.ActivatedSkill
 	paths           []agentcore.BoundPath
+	reportWatermark int64
 	toolProgressSeq atomic.Int64
 	toolProgressLen atomic.Int64
 	toolOrdinal     atomic.Int64
@@ -131,8 +132,9 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 			return requestAdmission{code: protocol.FaceErrorBusy, message: "conversation is busy", retryable: true}
 		}
 	}
+	var reportWatermark int64
 	if r.store != nil {
-		inserted, err := r.store.CreateFaceChatReceipt(store.FaceChatReceipt{
+		inserted, watermark, err := r.store.CreateFaceChatReceiptWithReportWatermark(store.FaceChatReceipt{
 			PrincipalID: key.identityID, RequestID: key.requestID, ConversationID: request.ConversationID,
 			Digest: digest, AcceptedAt: now,
 		})
@@ -147,6 +149,7 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 			}
 			return chatReceiptStorageError()
 		}
+		reportWatermark = watermark
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	record := &requestRecord{
@@ -157,6 +160,7 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 			Operation: protocol.FaceOperationChat,
 		},
 		startedAt: now, ctx: ctx, cancel: cancel, lease: lease, compactErrors: compactErrors,
+		reportWatermark: reportWatermark,
 	}
 	r.requests[key] = record
 	r.active[request.ConversationID] = record

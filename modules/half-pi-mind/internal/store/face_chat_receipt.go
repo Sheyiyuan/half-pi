@@ -26,7 +26,34 @@ type FaceChatReceipt struct {
 
 // CreateFaceChatReceipt 仅在身份与请求标识首次组合时提交接纳。
 func (s *Store) CreateFaceChatReceipt(receipt FaceChatReceipt) (bool, error) {
-	result, err := s.db.Exec(`INSERT INTO face_chat_receipts
+	return insertFaceChatReceipt(s.db, receipt)
+}
+
+// CreateFaceChatReceiptWithReportWatermark 在接纳事务内固定该轮可纳入的报告序号上界。
+func (s *Store) CreateFaceChatReceiptWithReportWatermark(receipt FaceChatReceipt) (bool, int64, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return false, 0, fmt.Errorf("begin Face Chat receipt: %w", err)
+	}
+	defer tx.Rollback()
+	inserted, err := insertFaceChatReceipt(tx, receipt)
+	if err != nil || !inserted {
+		return inserted, 0, err
+	}
+	var watermark int64
+	if err := tx.QueryRow(conversationReportWatermarkQuery, receipt.ConversationID).Scan(&watermark); err != nil {
+		return false, 0, fmt.Errorf("read Face Chat report watermark: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, 0, fmt.Errorf("commit Face Chat receipt: %w", err)
+	}
+	return true, watermark, nil
+}
+
+func insertFaceChatReceipt(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, receipt FaceChatReceipt) (bool, error) {
+	result, err := db.Exec(`INSERT INTO face_chat_receipts
 		(principal_id, request_id, conversation_id, request_digest, accepted_at)
 		VALUES (?, ?, ?, ?, ?) ON CONFLICT(principal_id, request_id) DO NOTHING`,
 		receipt.PrincipalID, receipt.RequestID, receipt.ConversationID, receipt.Digest[:], receipt.AcceptedAt.UnixMilli())

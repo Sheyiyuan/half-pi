@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -174,5 +175,97 @@ func TestDecodeCommandRejectsConnectionFields(t *testing.T) {
 	}`))
 	if err == nil {
 		t.Fatal("decodeCommand accepted forged connection fields")
+	}
+}
+
+func TestRunValidatesNestedReportResultBeforeOutput(t *testing.T) {
+	conn := newFakeConnection(t)
+	inputReader, inputWriter := io.Pipe()
+	defer inputReader.Close()
+	defer inputWriter.Close()
+	output := newLineWriter()
+	done := make(chan error, 1)
+	go func() { done <- Run(t.Context(), conn, inputReader, output) }()
+	if got := nextOutput(t, output); got.Type != protocol.TypeRegistered {
+		t.Fatalf("registered = %s", got.Type)
+	}
+	query := protocol.FaceReportList{RequestID: "query", ConversationID: "conversation"}
+	command, err := protocol.NewEnvelope("list-reports", protocol.TypeFaceReportList, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(inputWriter).Encode(command); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case sent := <-conn.sent:
+		if sent.Type != protocol.TypeFaceReportList {
+			t.Fatalf("forwarded %s", sent.Type)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("report command was not forwarded")
+	}
+	accepted, err := protocol.NewEnvelope("accepted", protocol.TypeFaceAccepted, protocol.FaceAccepted{
+		RequestID: query.RequestID, ConversationID: query.ConversationID, Operation: protocol.FaceOperationReportList,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.reads <- incoming{env: *accepted}
+	if got := nextOutput(t, output); got.Type != protocol.TypeFaceAccepted {
+		t.Fatalf("accepted = %s", got.Type)
+	}
+	badResult, err := protocol.NewEnvelope("bad-result", protocol.TypeFaceResult, protocol.FaceResult{
+		RequestID: query.RequestID, ConversationID: query.ConversationID, Status: protocol.FaceResultSucceeded,
+		Data: json.RawMessage(`{"reports":[],"unexpected":true}`),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.reads <- incoming{env: *badResult}
+	select {
+	case runErr := <-done:
+		if runErr == nil || !strings.Contains(runErr.Error(), "invalid report result data") {
+			t.Fatalf("Run error = %v", runErr)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("Headless did not reject nested result")
+	}
+	select {
+	case line := <-output.lines:
+		t.Fatalf("invalid report result was written: %s", line)
+	default:
+	}
+}
+
+func TestToolOutputDetailResultRejectsUncorrelatedEvidenceAndMalformedPage(t *testing.T) {
+	const outputID = "11111111111111111111111111111111"
+	detail := detailQuery{
+		operation: protocol.FaceOperationToolOutputRead,
+		output:    protocol.FaceToolOutputRead{OutputID: outputID, Offset: 2, Limit: 2},
+	}
+	page := protocol.ToolOutputPage{
+		OutputID: outputID, Status: protocol.ToolOutputAvailable, Offset: 2, NextOffset: 4, TotalBytes: 4,
+		Details: "ab", Digest: "sha256:" + strings.Repeat("f", 64), EOF: true,
+	}
+	for _, target := range []struct {
+		name  string
+		page  protocol.ToolOutputPage
+		valid bool
+	}{
+		{"valid", page, true},
+		{"other ID", protocol.ToolOutputPage{OutputID: strings.Repeat("2", 32), Status: protocol.ToolOutputUnsupported, EOF: true}, false},
+		{"malformed cursor", protocol.ToolOutputPage{OutputID: outputID, Status: protocol.ToolOutputAvailable,
+			Offset: 2, NextOffset: 1, Details: "ab", TotalBytes: 4, Digest: page.Digest}, false},
+	} {
+		t.Run(target.name, func(t *testing.T) {
+			raw, err := json.Marshal(target.page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := validateDetailResult(raw, detail); (err == nil) != target.valid {
+				t.Fatalf("validateDetailResult = %v", err)
+			}
+		})
 	}
 }

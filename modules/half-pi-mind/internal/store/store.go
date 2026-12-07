@@ -8,12 +8,16 @@ import (
 	"time"
 
 	_ "modernc.org/sqlite"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/observer"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 // Store wraps an SQLite database connection.
 type Store struct {
-	db   *sql.DB
-	path string
+	db            *sql.DB
+	path          string
+	reportChanges observer.Hub[reports.Report]
 }
 
 // New opens the SQLite database at the given path and creates tables.
@@ -119,6 +123,8 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id, seq)`,
+		toolOutputsSchema,
+		`CREATE INDEX IF NOT EXISTS idx_tool_outputs_retention ON tool_outputs(created_at, output_id) WHERE content IS NOT NULL`,
 		`CREATE TABLE IF NOT EXISTS context_summaries (
 			id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
@@ -241,6 +247,9 @@ func (s *Store) migrate() error {
 			log_bytes INTEGER NOT NULL DEFAULT 0,
 			truncated INTEGER NOT NULL DEFAULT 0,
 			stale INTEGER NOT NULL DEFAULT 1,
+			terminal_source TEXT NOT NULL DEFAULT '',
+			reconcile_at INTEGER NOT NULL DEFAULT 0,
+			reconcile_failures INTEGER NOT NULL DEFAULT 0,
 			error TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_remote_tasks_session ON remote_tasks(session_id, created_at)`,
@@ -273,6 +282,21 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_approval_audits_conversation ON approval_audits(conversation_id, created_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_approval_audits_status ON approval_audits(status, expires_at)`,
+		`CREATE TABLE IF NOT EXISTS conversation_reports (
+			sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+			report_id TEXT NOT NULL UNIQUE,
+			conversation_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			subject_kind TEXT NOT NULL,
+			subject_id TEXT NOT NULL,
+			report_kind TEXT NOT NULL,
+			outcome TEXT NOT NULL,
+			needs_action INTEGER NOT NULL,
+			evidence TEXT NOT NULL,
+			created_at INTEGER NOT NULL,
+			finished_at INTEGER NOT NULL,
+			UNIQUE(subject_kind, subject_id, report_kind)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_conversation_reports_sequence ON conversation_reports(conversation_id, sequence)`,
 		`CREATE TABLE IF NOT EXISTS tool_display_projections (
 			conversation_id TEXT NOT NULL,
 			request_id TEXT NOT NULL,
@@ -413,6 +437,18 @@ func (s *Store) migrate() error {
 	}
 	if err := s.addColumnIfNotExists("remote_tasks", "detail_mode", "TEXT NOT NULL DEFAULT 'summary'"); err != nil {
 		return fmt.Errorf("migrate remote task detail mode: %w", err)
+	}
+	if err := s.addColumnIfNotExists("remote_tasks", "terminal_source", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate remote task terminal source: %w", err)
+	}
+	for _, column := range []string{"reconcile_at", "reconcile_failures"} {
+		if err := s.addColumnIfNotExists("remote_tasks", column, "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return fmt.Errorf("migrate remote task reconciliation %s: %w", column, err)
+		}
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_remote_tasks_reconcile ON remote_tasks(hand_id, reconcile_at, task_id)
+		WHERE terminal_source = '' AND finished_at = 0`); err != nil {
+		return fmt.Errorf("index remote tasks awaiting reconciliation: %w", err)
 	}
 	for _, column := range []string{"trace_id", "span_id", "parent_span_id", "group_id", "principal_id", "lifecycle_source", "node_id"} {
 		if err := s.addColumnIfNotExists("remote_runs", column, "TEXT NOT NULL DEFAULT ''"); err != nil {

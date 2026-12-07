@@ -420,7 +420,7 @@ func ValidateConfig(cfg *config.Config) error {
 			return errorf("invalid_config", "duplicate provider %q", provider.Name)
 		}
 		switch provider.Adapter {
-		case "openai", "gemini", "anthropic":
+		case "openai", "deepseek", "gemini", "anthropic":
 			if provider.BaseURL == "" {
 				return errorf("invalid_config", "provider %q requires base_url", provider.Name)
 			}

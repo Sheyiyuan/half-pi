@@ -24,6 +24,13 @@ type incoming struct {
 	err error
 }
 
+type detailQuery struct {
+	conversation string
+	operation    protocol.FaceOperation
+	output       protocol.FaceToolOutputRead
+	outputList   protocol.FaceToolOutputList
+}
+
 // Run 将 JSONL command 转发到 Mind，并把正式入站 envelope 输出为 JSONL。
 func Run(ctx context.Context, conn client.Connection, input io.Reader, output io.Writer) error {
 	if ctx == nil {
@@ -43,6 +50,7 @@ func Run(ctx context.Context, conn client.Connection, input io.Reader, output io
 	defer cancel()
 	lines := scanLines(runCtx, input)
 	messages := readMessages(runCtx, conn)
+	detailRequests := make(map[string]detailQuery)
 	lineNumber := 0
 	for {
 		select {
@@ -63,6 +71,12 @@ func Run(ctx context.Context, conn client.Connection, input io.Reader, output io
 			if err != nil {
 				return fmt.Errorf("command line %d: %w", lineNumber, err)
 			}
+			if requestID, detail, tracked := pendingDetailQuery(env); tracked {
+				if _, pending := detailRequests[requestID]; pending || len(detailRequests) >= 256 {
+					return fmt.Errorf("command line %d: detail request is duplicate or exceeds the in-flight limit", lineNumber)
+				}
+				detailRequests[requestID] = detail
+			}
 			if err := conn.Send(env); err != nil {
 				return fmt.Errorf("send command line %d: %w", lineNumber, err)
 			}
@@ -79,11 +93,109 @@ func Run(ctx context.Context, conn client.Connection, input io.Reader, output io
 			if err := protocol.ValidateFacePayload(message.env.Type, message.env.Payload); err != nil {
 				return fmt.Errorf("Mind sent invalid Face payload: %w", err)
 			}
+			if err := validateDetailResponse(message.env, detailRequests); err != nil {
+				return err
+			}
 			if err := encoder.Encode(message.env); err != nil {
 				return fmt.Errorf("write Mind message: %w", err)
 			}
 		}
 	}
+}
+
+func pendingDetailQuery(env protocol.Envelope) (string, detailQuery, bool) {
+	switch env.Type {
+	case protocol.TypeFaceReportList:
+		query, _ := protocol.DecodePayload[protocol.FaceReportList](&env)
+		return query.RequestID, detailQuery{conversation: query.ConversationID, operation: protocol.FaceOperationReportList}, true
+	case protocol.TypeFaceToolOutputRead:
+		query, _ := protocol.DecodePayload[protocol.FaceToolOutputRead](&env)
+		return query.RequestID, detailQuery{
+			conversation: query.ConversationID, operation: protocol.FaceOperationToolOutputRead, output: query,
+		}, true
+	case protocol.TypeFaceToolOutputList:
+		query, _ := protocol.DecodePayload[protocol.FaceToolOutputList](&env)
+		return query.RequestID, detailQuery{
+			conversation: query.ConversationID, operation: protocol.FaceOperationToolOutputList, outputList: query,
+		}, true
+	default:
+		return "", detailQuery{}, false
+	}
+}
+
+func validateDetailResponse(env protocol.Envelope, pending map[string]detailQuery) error {
+	switch env.Type {
+	case protocol.TypeFaceAccepted:
+		accepted, _ := protocol.DecodePayload[protocol.FaceAccepted](&env)
+		detail, expected := pending[accepted.RequestID]
+		if (expected || accepted.Operation == protocol.FaceOperationReportList ||
+			accepted.Operation == protocol.FaceOperationToolOutputRead || accepted.Operation == protocol.FaceOperationToolOutputList) &&
+			(!expected || accepted.Operation != detail.operation || detail.conversation != accepted.ConversationID) {
+			return fmt.Errorf("Mind sent an uncorrelated detail acceptance")
+		}
+	case protocol.TypeFaceResult:
+		result, _ := protocol.DecodePayload[protocol.FaceResult](&env)
+		detail, expected := pending[result.RequestID]
+		if !expected {
+			return nil
+		}
+		if result.ConversationID != detail.conversation {
+			return fmt.Errorf("Mind sent an uncorrelated detail result")
+		}
+		if result.Status == protocol.FaceResultSucceeded {
+			if err := validateDetailResult(result.Data, detail); err != nil {
+				return err
+			}
+		}
+		delete(pending, result.RequestID)
+	case protocol.TypeFaceError:
+		failure, _ := protocol.DecodePayload[protocol.FaceError](&env)
+		if detail, expected := pending[failure.RequestID]; expected {
+			if detail.conversation != failure.ConversationID {
+				return fmt.Errorf("Mind sent an uncorrelated detail error")
+			}
+			delete(pending, failure.RequestID)
+		}
+	}
+	return nil
+}
+
+func validateDetailResult(data json.RawMessage, detail detailQuery) error {
+	if err := protocol.ValidateFaceResultData(detail.operation, data); err != nil {
+		if detail.operation == protocol.FaceOperationReportList {
+			return fmt.Errorf("Mind sent invalid report result data: %w", err)
+		}
+		return fmt.Errorf("Mind sent invalid tool output result data: %w", err)
+	}
+	if detail.operation == protocol.FaceOperationToolOutputRead {
+		var page protocol.ToolOutputPage
+		if err := json.Unmarshal(data, &page); err != nil {
+			return fmt.Errorf("decode tool output page: %w", err)
+		}
+		limit := detail.output.Limit
+		if limit == 0 {
+			limit = 4096
+		}
+		if page.OutputID != detail.output.OutputID ||
+			page.Status == protocol.ToolOutputAvailable && (page.Offset != detail.output.Offset || len(page.Details) > limit) {
+			return fmt.Errorf("Mind sent an uncorrelated tool output page")
+		}
+	}
+	if detail.operation == protocol.FaceOperationToolOutputList {
+		var page protocol.FaceToolOutputListResult
+		if err := json.Unmarshal(data, &page); err != nil {
+			return fmt.Errorf("decode tool output list: %w", err)
+		}
+		limit := detail.outputList.Limit
+		if limit == 0 {
+			limit = 32
+		}
+		if len(page.Outputs) > limit || (len(page.Outputs) > 0 && detail.outputList.BeforeSeq != 0 &&
+			page.Outputs[0].MessageSeq >= detail.outputList.BeforeSeq) {
+			return fmt.Errorf("Mind sent an uncorrelated tool output list")
+		}
+	}
+	return nil
 }
 
 func decodeCommand(line []byte) (protocol.Envelope, error) {

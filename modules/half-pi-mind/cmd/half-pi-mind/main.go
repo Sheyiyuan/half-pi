@@ -202,6 +202,22 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	if err != nil {
 		return fmt.Errorf("initialize Face Gateway: %w", err)
 	}
+	if cfg.Server.Enabled && cfg.Server.ReconcileTasks {
+		reconciler := remoteexec.NewTaskReconciler(taskService, db, func(err error) {
+			fmt.Fprintf(logs, "task reconciliation: %v\n", err)
+		})
+		authority.SetHandConnectWake(reconciler.WakeHand)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			reconciler.Run(ctx)
+		}()
+		defer func() {
+			cancel()
+			<-done
+		}()
+	}
 	dispatcher.Install(wsHub, db, authority, faceGateway)
 	managementRuntime := management.Runtime{
 		PID: os.Getpid(), StartedAt: startedAt, Mode: mode, HubEnabled: cfg.Server.Enabled,

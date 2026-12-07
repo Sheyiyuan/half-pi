@@ -70,9 +70,12 @@ type SecurityReviewConfig struct {
 }
 
 type ServerConfig struct {
-	Host    string `toml:"host" json:"host"`
-	Port    int    `toml:"port" json:"port"`
-	Enabled bool   `toml:"enabled" json:"enabled"`
+	Host                     string `toml:"host" json:"host"`
+	Port                     int    `toml:"port" json:"port"`
+	Enabled                  bool   `toml:"enabled" json:"enabled"`
+	ReconcileTasks           bool   `toml:"reconcile_tasks" json:"reconcile_tasks"`
+	DisableToolOutputCapture bool   `toml:"disable_tool_output_capture" json:"disable_tool_output_capture"`
+	DisableReportContext     bool   `toml:"disable_report_context" json:"disable_report_context"`
 }
 
 type LLMConfig struct {
@@ -138,7 +141,7 @@ type ResolvedModel struct {
 // ── 配置加载 ──
 
 func Load(path string) (*Config, error) {
-	cfg := Config{Compact: DefaultCompactCfg()}
+	cfg := Config{Compact: DefaultCompactCfg(), Server: ServerConfig{ReconcileTasks: true}}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}

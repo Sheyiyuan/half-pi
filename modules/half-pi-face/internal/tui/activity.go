@@ -20,6 +20,9 @@ func (m *Model) availableActivityTabs() []activityTab {
 	if m.hasScope(protocol.FaceScopeTasksRead) {
 		result = append(result, tabTasks)
 	}
+	if m.activeID != "" && m.reportsAvailable() {
+		result = append(result, tabReports)
+	}
 	return result
 }
 
@@ -98,6 +101,8 @@ func (m *Model) activityIDs() []string {
 				result = append(result, id)
 			}
 		}
+	case tabReports:
+		return m.reportIDs(conversation)
 	}
 	sort.Strings(result)
 	return result
@@ -123,6 +128,8 @@ func (m *Model) activateActivitySelection() (tea.Cmd, error) {
 		return nil, nil
 	case tabRuns:
 		return m.requestRun(id)
+	case tabReports:
+		return m.activateReport(conversation, conversation.Reports.byID[id])
 	case tabTasks:
 		log := conversation.TaskLogs[id]
 		var commands []tea.Cmd
@@ -174,7 +181,17 @@ func activityTabName(tab activityTab) string {
 		return "Runs"
 	case tabTasks:
 		return "Tasks"
+	case tabReports:
+		return "Reports"
 	default:
 		return "Activity"
 	}
+}
+
+func (m *Model) activityListWindow(total int) (int, int) {
+	if m.activityTab != tabReports || total <= 4 {
+		return 0, total
+	}
+	start := min(max(0, m.selectedActivity-2), total-4)
+	return start, start + 4
 }

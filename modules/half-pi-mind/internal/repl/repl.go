@@ -129,6 +129,7 @@ func (r *Repl) loop() bool {
 		return true
 	}
 	ctx := withREPLToolVisibility(requestctx.WithRequestID(context.Background(), requestID.String()))
+	ctx = r.withChatAccess(ctx)
 	response, err := r.actor.Chat(ctx, input)
 	if err != nil {
 		r.emit(events.LevelError, events.TypeSystem, fmt.Sprintf("error: %v", err))
@@ -137,6 +138,21 @@ func (r *Repl) loop() bool {
 	fmt.Println(response)
 	fmt.Println()
 	return true
+}
+
+func (r *Repl) withChatAccess(ctx context.Context) context.Context {
+	sessionID, groupID := r.core.SessionID(), r.groupID
+	return requestctx.WithAccess(ctx, func(ctx context.Context) (requestctx.Access, error) {
+		if err := ctx.Err(); err != nil {
+			return requestctx.Access{}, err
+		}
+		session, err := r.store.GetSession(sessionID)
+		if err != nil || session == nil || session.GroupID != groupID {
+			return requestctx.Access{}, err
+		}
+		return requestctx.Access{ConversationID: sessionID, GroupID: groupID, Local: true,
+			ToolDetailMode: "transparent"}, nil
+	})
 }
 
 func withREPLToolVisibility(ctx context.Context) context.Context {

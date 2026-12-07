@@ -64,14 +64,21 @@ type Actor struct {
 	Source string
 }
 
+// CancellationCause 区分等待过程被中断和普通请求取消。
+type CancellationCause string
+
+// CancellationProcessInterrupted 表示 Mind 关停或重启使原审批无法继续等待。
+const CancellationProcessInterrupted CancellationCause = "process_interrupted"
+
 // Resolution 是首个合法审批裁决的稳定结果。
 type Resolution struct {
-	ApprovalID     string
-	ConversationID string
-	Decision       protocol.FaceApprovalDecision
-	Actor          Actor
-	Reason         string
-	ResolvedAt     time.Time
+	ApprovalID        string
+	ConversationID    string
+	Decision          protocol.FaceApprovalDecision
+	Actor             Actor
+	Reason            string
+	ResolvedAt        time.Time
+	CancellationCause CancellationCause
 }
 
 // ResolveHooks 在 Broker 锁内校验归属，并在持久化成功后排入 accepted 响应。

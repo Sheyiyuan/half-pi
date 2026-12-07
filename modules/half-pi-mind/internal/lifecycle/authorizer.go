@@ -45,6 +45,8 @@ type authorizationKey struct {
 	Tool       string
 	TargetNode string
 	Policy     string
+	Catalog    coreexec.CatalogVersion
+	Definition string
 }
 
 // NewMindAuthorizer 创建 Mind 侧授权器。
@@ -91,9 +93,13 @@ func (a *MindAuthorizer) SetReviewObserver(observer ReviewObserver) {
 	a.mu.Unlock()
 }
 
-// SetCatalog 设置用于 Reviewer 参数投影的工具目录；nil 表示回退到进程默认目录。
+// SetCatalog 设置会话工具目录，目录替换时废弃原有会话裁决。
 func (a *MindAuthorizer) SetCatalog(catalog *coreexec.Catalog) {
 	a.mu.Lock()
+	if a.catalog != catalog {
+		clear(a.autoAllow)
+		clear(a.autoDeny)
+	}
 	a.catalog = catalog
 	a.mu.Unlock()
 }
@@ -107,9 +113,15 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	reviewer := a.reviewer
 	reviewObserver := a.reviewObserver
 	policyVersion := a.policyVersion
-	key := authorizationKey{GroupID: frozen.Meta.GroupID, Tool: frozen.Tool, TargetNode: frozen.TargetNode, Policy: policyVersion}
+	authorizerCatalog := a.catalog
+	catalog := authorizerCatalog
+	if catalog == nil {
+		catalog = coreexec.DefaultCatalog()
+	}
+	version := catalog.Version()
+	key := authorizationKey{GroupID: frozen.Meta.GroupID, Tool: frozen.Tool, TargetNode: frozen.TargetNode,
+		Policy: policyVersion, Catalog: version, Definition: frozen.DefinitionDigest}
 	autoAllow, autoDeny := a.autoAllow[key], a.autoDeny[key]
-	catalog := a.catalog
 	a.mu.Unlock()
 	defer func() {
 		if authorization.PolicyVersion == "" {
@@ -117,7 +129,17 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 	}()
 
-	tool, decision, reason, found := coreexec.CheckToolWithPolicy(frozen.Tool, frozen.Args, policy)
+	if frozen.CatalogVersion.Digest != "" && (!frozen.FromCatalog(catalog) || frozen.CatalogVersion != version) {
+		return denyAuthorization("tool catalog changed; start a new tool call", "tool_catalog_changed")
+	}
+	tool, found := frozen.PolicyDefinition()
+	if frozen.CatalogVersion.Digest == "" {
+		tool, found = catalog.Find(frozen.Tool)
+	}
+	decision, reason := coreexec.DecisionDeny, "unknown tool: "+frozen.Tool
+	if found {
+		decision, reason = tool.CheckWithPolicy(frozen.Args, policy)
+	}
 	remoteUnknown := !found && frozen.TargetNode != ""
 	if !found && !remoteUnknown {
 		return denyAuthorization(reason, "unknown_tool")
@@ -204,9 +226,9 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		ArgsDigest:     frozenAuthorizationDigest(frozen),
 	}
 	if requestctx.ToolDetailMode(ctx) == string(protocol.FaceDetailModeTransparent) {
-		displayTool := tool
-		if !found && catalog != nil {
-			displayTool, _ = catalog.Find(frozen.Tool)
+		displayTool, hasDefinition := frozen.Definition()
+		if !hasDefinition {
+			displayTool = tool
 		}
 		if view, err := coreexec.ProjectDisplayArgs(displayTool, frozen.Args); err == nil {
 			approvalRequest.Args = approvalToolArgsView(view)
@@ -215,6 +237,11 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 	}
 	resolution := approver.Confirm(ctx, approvalRequest)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.catalog != authorizerCatalog || catalog.Version() != version || canonicalMode(a.mode) != mode {
+		return denyAuthorization("tool contract or security mode changed; start a new tool call", "tool_catalog_changed")
+	}
 	result := coreexec.Authorization{
 		Allowed: false, Reason: reason, ReasonCode: "user_denied",
 		Decision: "require_approval", ApprovalID: resolution.ApprovalID,
@@ -227,16 +254,12 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		result.ReasonCode = "user_allow_once"
 	case protocol.FaceApprovalAllowSession:
 		if !forceUser {
-			a.mu.Lock()
 			a.autoAllow[key] = true
-			a.mu.Unlock()
 		}
 		result.Allowed = true
 		result.ReasonCode = "user_allow_session"
 	case protocol.FaceApprovalDenySession:
-		a.mu.Lock()
 		a.autoDeny[key] = true
-		a.mu.Unlock()
 	}
 	return result
 }
@@ -304,6 +327,12 @@ func reviewSafely(ctx context.Context, reviewer Reviewer, frozen coreexec.Frozen
 		}
 	}()
 	request := NewReviewRequest(frozen, policyVersion, catalog)
+	if request.PurposeIncomplete {
+		return ReviewVerdict{
+			SchemaVersion: 1, Decision: ReviewRequireUser, ReasonCode: "ambiguous_intent",
+			Summary: "this action has incomplete purpose information and requires direct user approval", PolicyVersion: policyVersion,
+		}, nil
+	}
 	if !request.ProjectionComplete {
 		return ReviewVerdict{
 			SchemaVersion: 1, Decision: ReviewRequireUser, ReasonCode: "sensitive_argument",

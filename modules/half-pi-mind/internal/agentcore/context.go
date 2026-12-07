@@ -32,6 +32,7 @@ type modelPreflight struct {
 	environment modelEnvironmentToken
 	estimated   int64
 	degraded    compact.ErrorCode
+	reports     modelReportContext
 }
 
 func (c *Core) rawContextView(ctx context.Context) ([]llm.Message, int64, compact.ErrorCode, error) {
@@ -69,7 +70,7 @@ func (c *Core) captureModelEnvironment(contextVersion int64) modelEnvironmentTok
 	if catalog == nil {
 		catalog = executor.DefaultCatalog()
 	}
-	tools := catalog.Snapshot()
+	tools := catalog.Version()
 	token.ToolRevision, token.ToolDigest = tools.Revision, tools.Digest
 	return token
 }

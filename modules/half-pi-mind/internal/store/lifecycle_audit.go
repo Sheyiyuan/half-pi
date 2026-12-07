@@ -3,13 +3,16 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 	"unicode/utf8"
 
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 )
 
 // OutboxRecord 是待可靠投递的脱敏生命周期事实。
@@ -87,6 +90,13 @@ func (s *Store) AppendSecurityDecision(ctx context.Context, mutation corelifecyc
 		return fmt.Errorf("invalid security decision identity")
 	}
 	details := sanitizeAuditDetails(mutation.Details)
+	if projection, present := mutation.Details["model_report_context"]; present && mutation.ActionKind == "model_request" {
+		reportContext, ok := projection.(reports.ContextAudit)
+		if !ok || !reportContext.Valid() {
+			return fmt.Errorf("invalid model report context audit")
+		}
+		details["model_report_context"] = reportContext
+	}
 	detailsJSON, err := json.Marshal(details)
 	if err != nil {
 		return fmt.Errorf("encode security decision details: %w", err)
@@ -147,6 +157,7 @@ func sanitizeAuditDetails(source map[string]any) map[string]any {
 	allowed := map[string]struct{}{
 		"provider_id": {}, "model_id": {}, "profile": {}, "duration_ms": {}, "failure_code": {},
 		"execution_outcome": {}, "delivery_outcome": {},
+		"tool_catalog_revision": {}, "tool_catalog_digest": {}, "tool_definition_digest": {},
 	}
 	result := make(map[string]any)
 	for key, value := range source {
@@ -156,7 +167,17 @@ func sanitizeAuditDetails(source map[string]any) map[string]any {
 		reflected := reflect.ValueOf(value)
 		switch reflected.Kind() {
 		case reflect.String:
-			result[key] = reflected.String()
+			value := reflected.String()
+			if key == "tool_catalog_digest" || key == "tool_definition_digest" {
+				digest, prefixed := strings.CutPrefix(value, "sha256:")
+				if !prefixed || len(digest) != 64 {
+					continue
+				}
+				if _, err := hex.DecodeString(digest); err != nil {
+					continue
+				}
+			}
+			result[key] = value
 		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
 			result[key] = reflected.Int()
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:

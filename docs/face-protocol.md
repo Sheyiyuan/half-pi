@@ -8,7 +8,7 @@ Face Alpha P0-P4 runtime 和应用协议 revision 3 已落地。`gateway-core` �
 
 2026-07-19 的 v2 安全升级已通过 Unix 五模块 race/E2E、Windows `386/amd64/arm64` 交叉编译，以及 WinBoat Windows 11 Pro AMD64 原生 protocol/wss/hub/dispatcher race 测试和 Mind/Hand/Face 进程链路。原生链路验证 version 2 encrypted `registered`、Face/Hand 同时在线、凭据撤销立即断连和日志秘密扫描；更新后的官方 `scripts/test-windows.ps1 -PrebuiltDir` 使用当前源码运行，11 组测试全部 PASS 且 stderr 为空。
 
-当前正式 command runtime 还支持 capability 查询、Chat 流恢复和 conversation 消息分页。
+当前正式 command runtime 还支持 capability 查询、Chat 流恢复和回执、conversation 消息分页和会话报告。
 
 ## 目标
 
@@ -235,6 +235,9 @@ face.conversation.snapshot
 face.conversation.rename
 face.conversation.messages
 face.conversation.tool_history
+face.report.list
+face.tool_output.list
+face.tool_output.read
 face.subscribe
 face.approval.resolve
 face.run.get
@@ -448,6 +451,24 @@ connect and authenticate
 
 声明 `chat_stream_resume.v1` 的客户端在订阅安装后，对快照中的 pending Chat 调用 `face.chat.stream.get`，以 `last_seq` 为边界合并查询期间缓存的 delta。Chat 结束后改用 `face.conversation.messages` 读取 append-only 权威历史。完整算法和限额见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)。
 
+## 会话报告
+
+在 `face.capabilities.get.accept_features` 声明 `reports.v1`，且响应确认该能力后，Face 可订阅 `report.changed` 并调用 `face.report.list`。基础快照格式沿用 revision 4。报告列表和提示都要求 `face:sessions:read` 和当前会话归属，任务主体还要求 `face:tasks:read`，审批主体还要求 `face:approve`。
+
+查询提交 `request_id`、`conversation_id`、可选 `limit`，以及互斥的 `before` 或 `after`。两者均省略时获取最近报告。`face.result.data` 包含按持久顺序排列的 `reports`、`has_more`、可选 `older_cursor` 和 `newer_cursor`。默认 32 条，单页最多 128 条，并受 4 MiB 序列化预算约束。`has_more` 指向当前查询方向。游标由当前可读的报告 ID 充当锚点，锚点不可用时重新取最近页。
+
+报告包含 `report_id`、`subject_id`、`subject_kind`、`report_kind`、`outcome`、`needs_action`、`evidence`、`created_at` 和 `finished_at`。任务结论来自已确认的 Hand 终态或 Mind 明确判定的 `start_not_admitted`。审批报告用于呈现 `expired` 或 `interrupted`。证据通过既有任务或会话接口查询，各入口分别检查归属和详情权限。
+
+客户端先完成订阅，再查询报告。`report.changed` 只携报告 ID 和主体类型，用于提示补查。客户端以报告 ID 合并记录，重连从仍可访问的报告锚点继续追赶。报告和证据各有保留语义，证据回收后仍可查询已保存的报告。
+
+## 工具输出证据
+
+在 `face.capabilities.get.accept_features` 声明 `tool_output.v1`，并取得该能力后，透明模式的 operator 可按会话读取已留存的脱敏文本。Mind 每次检查当前 `face:sessions:read`、`face:runs:output`、会话归属及证据的接纳详情模式。
+
+`face.tool_output.list` 通过 `conversation_id`、可选的 `before_seq` 和 `limit` 查找已提交的证据，默认 32 条，最多 64 条。`outputs` 按消息序号从新到旧返回 ID、序号、状态、保留字节数和摘要。`next_before_seq` 是继续向前读的位置，省略时到达末页。目录只返回元数据。
+
+`face.tool_output.read` 接收 `request_id`、`conversation_id`、`output_id` 和可选的 `offset`、`limit`。偏移和上限均为 UTF-8 字节数，单页默认 4 KiB，最多 16 KiB。读取 `face.result.data` 的 `status`、`data`、`next_offset`、`total_bytes`、`digest` 和 `eof`，按返回的 `next_offset` 继续。摘要对应留存的脱敏正文。`expired` 表示正文已回收，`unsupported` 表示输出为二进制或无效 UTF-8，`unavailable` 表示超出留存预算或正文未通过脱敏检查。未知与不可见的引用均返回 `tool_output_not_found`。Hand 后台任务的日志和结构化结果沿用原有查询。
+
 ## Face Event
 
 ```go
@@ -477,6 +498,7 @@ Alpha 必须结构化的事件：
 | `chat.failed` | `request_id`, `code` |
 | `approval.requested` | 审批 ID、工具、原因、参数摘要和过期时间 |
 | `approval.resolved` | 审批 ID、decision 和 actor |
+| `report.changed` | `report_id`、`subject_kind`，要求协商 `reports.v1` |
 | `remote_run.changed` | `run_id`, `hand_id`, `tool`, `status`, `duration_ms` |
 | `hand.connected` | `hand_id`, `hostname`, `os`, `arch` |
 | `hand.disconnected` | `hand_id` |

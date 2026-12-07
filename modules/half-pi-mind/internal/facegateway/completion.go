@@ -11,6 +11,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 )
@@ -133,7 +134,16 @@ func (g *Gateway) handlePathComplete(state *connection, identity protocol.FaceId
 		toolResult, err = g.conversations.ExecuteDraftAuxiliary(ctx, "use_hand", args, "Face draft path completion")
 	}
 	if err != nil || toolResult == nil || !toolResult.Success {
-		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorHandOffline, "path completion is unavailable")
+		code, message := protocol.FaceErrorHandOffline, "path completion is unavailable"
+		if toolResult != nil {
+			if failed, ok := toolResult.Data.(local.DeviceCallFailure); ok {
+				message = failed.Code
+				if failed.Code == "device_workspace_changed" || failed.Code == "device_contract_changed" {
+					code = protocol.FaceErrorInvalidRequest
+				}
+			}
+		}
+		g.sendFailedResult(state, meta, protocol.FaceResultFailed, code, message)
 		return
 	}
 	candidates, ok := completionCandidates(toolResult.Blocks)
