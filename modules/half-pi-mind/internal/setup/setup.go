@@ -84,6 +84,7 @@ disable_report_context = false
 
 [delegation]
 enabled = false
+work_enabled = false
 approve_details = false
 model = ""
 conversation_ids = []

@@ -37,6 +37,7 @@ const (
 	FaceReportSubjectApproval    FaceReportSubjectKind = "approval"
 	FaceReportSubjectDelegation  FaceReportSubjectKind = "delegation"
 	FaceReportSubjectRuleTrigger FaceReportSubjectKind = "rule_trigger"
+	FaceReportSubjectWork        FaceReportSubjectKind = "work"
 )
 
 // FaceReportKind 标识产生报告的业务事实。
@@ -47,6 +48,7 @@ const (
 	FaceReportKindApprovalActionRequired FaceReportKind = "approval_action_required"
 	FaceReportKindDelegationTerminal     FaceReportKind = "delegation_terminal"
 	FaceReportKindRuleMatch              FaceReportKind = "rule_match"
+	FaceReportKindWorkTerminal           FaceReportKind = "work_terminal"
 )
 
 // FaceReportOutcome 是报告的稳定结论码。
@@ -184,6 +186,11 @@ func validateFaceReport(report FaceReport) error {
 		if report.ReportKind != FaceReportKindRuleMatch || report.Outcome != FaceReportOutcomeFailed || len(report.Evidence) != 1 {
 			return fmt.Errorf("invalid rule match report")
 		}
+	case FaceReportSubjectWork:
+		if report.ReportKind != FaceReportKindWorkTerminal || len(report.Evidence) > 2 ||
+			(report.Outcome != FaceReportOutcomeSucceeded && report.Outcome != FaceReportOutcomeFailed && report.Outcome != FaceReportOutcomeInterrupted) {
+			return fmt.Errorf("invalid work report")
+		}
 	default:
 		return fmt.Errorf("invalid report subject kind")
 	}
@@ -204,9 +211,9 @@ func validateFaceReport(report FaceReport) error {
 			if !validFaceDelegationEvidence(ref) {
 				return fmt.Errorf("invalid evidence for delegation report")
 			}
-		case FaceReportSubjectRuleTrigger:
+		case FaceReportSubjectRuleTrigger, FaceReportSubjectWork:
 			if ref.Kind != FaceReportEvidenceTaskStatus {
-				return fmt.Errorf("invalid evidence for rule match report")
+				return fmt.Errorf("the report requires task status references")
 			}
 		}
 	}
@@ -230,7 +237,8 @@ func validFaceReportID(id string, limit int) bool {
 func validateFaceReportChanged(data FaceReportChangedEventData) error {
 	if !validFaceReportID(data.ReportID, MaxFaceReportIDBytes) ||
 		data.SubjectKind != FaceReportSubjectTask && data.SubjectKind != FaceReportSubjectApproval &&
-			data.SubjectKind != FaceReportSubjectDelegation && data.SubjectKind != FaceReportSubjectRuleTrigger {
+			data.SubjectKind != FaceReportSubjectDelegation && data.SubjectKind != FaceReportSubjectRuleTrigger &&
+			data.SubjectKind != FaceReportSubjectWork {
 		return fmt.Errorf("invalid report change data")
 	}
 	return nil

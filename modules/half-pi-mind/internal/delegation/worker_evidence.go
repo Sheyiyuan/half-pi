@@ -149,7 +149,7 @@ func (a workerAuthorizer) Authorize(ctx context.Context, frozen executor.FrozenI
 		return executor.Authorization{Decision: "deny", ReasonCode: "delegation_evidence_policy"}
 	}
 	if frozen.ForceUserApproval || (a.approval != nil && ref.Kind != EvidenceStatus) {
-		if read.record.RuleOrigin != nil {
+		if read.record.RuleOrigin != nil || read.record.WorkOrigin != nil {
 			read.err = ErrApprovalRequired
 			return executor.Authorization{Decision: "deny", ReasonCode: "delegation_approval_required"}
 		}
@@ -223,6 +223,11 @@ func workerCatalog(source EvidenceSource, origin *RuleOrigin) *executor.Catalog 
 // RuleWorkerCatalogVersion 返回规则证据范围对应的只读工具目录版本。
 func RuleWorkerCatalogVersion(allowResult bool) executor.CatalogVersion {
 	return workerCatalog(nil, &RuleOrigin{AllowResult: allowResult}).Version()
+}
+
+// WorkWorkerCatalogVersion 返回工作步骤使用的单设备只读工具目录版本。
+func WorkWorkerCatalogVersion() executor.CatalogVersion {
+	return workerCatalog(nil, nil).Version()
 }
 
 func workerModelTools(snapshot executor.ToolRegistrySnapshot) []llm.ToolDef {

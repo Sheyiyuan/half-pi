@@ -30,13 +30,21 @@ func (s *Store) CheckDelegationEvidence(ctx context.Context, record delegation.R
 		return context.Canceled
 	}
 	if current.Parent != record.Parent || current.DetailMode != record.DetailMode || current.Grant.HandID != record.Grant.HandID ||
-		current.Grant.WorkspaceDigest != record.Grant.WorkspaceDigest || !slices.Equal(current.Grant.TaskIDs, record.Grant.TaskIDs) {
+		current.Grant.WorkspaceDigest != record.Grant.WorkspaceDigest || !slices.Equal(current.Grant.TaskIDs, record.Grant.TaskIDs) ||
+		(current.WorkOrigin == nil) != (record.WorkOrigin == nil) ||
+		current.WorkOrigin != nil && *current.WorkOrigin != *record.WorkOrigin {
 		return delegation.ErrForbidden
 	}
 	return verifyDelegationClaim(ctx, tx, current)
 }
 
 func prepareDelegationResult(ctx context.Context, tx *sql.Tx, record delegation.Record, outcome delegation.Outcome) (string, delegation.Outcome, error) {
+	if record.WorkOrigin != nil && outcome.Status == delegation.StatusSucceeded &&
+		(outcome.Result == nil || !slices.ContainsFunc(outcome.Result.Evidence, func(ref delegation.EvidenceRef) bool {
+			return ref.Kind == delegation.EvidenceLog
+		})) {
+		return "", discardDelegationResult(outcome, delegation.ReasonEvidenceUnavailable), nil
+	}
 	if outcome.Result == nil {
 		return "", outcome, nil
 	}

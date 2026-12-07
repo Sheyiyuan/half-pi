@@ -98,7 +98,14 @@ func (d delegationEvidence) permits(ctx context.Context, record delegation.Recor
 	if record.RuleOrigin != nil {
 		return d.rulesEnabled
 	}
+	if record.WorkOrigin != nil {
+		return d.allowsWork(ctx, record.Parent.ConversationID, record.Parent.PrincipalID)
+	}
 	return d.allowed(ctx, record.Parent.ConversationID, record.Parent.PrincipalID)
+}
+
+func (d delegationEvidence) allowsWork(ctx context.Context, conversationID, principalID string) bool {
+	return d.pilot.WorkEnabled && !d.pilot.ApproveDetails && d.allowed(ctx, conversationID, principalID)
 }
 
 // CheckEvidence 复核将随下一个模型请求或结论使用的全部证据。

@@ -48,7 +48,7 @@ const faceDelegationOwnership = ` WHERE conversation_id = ? AND group_id = ?
 
 // GetFaceDelegation 在指定会话和当前组内读取委派。
 func (s *Store) GetFaceDelegation(ctx context.Context, conversationID, groupID, id string, includeRule ...bool) (delegation.Record, error) {
-	return scanDelegation(s.db.QueryRowContext(ctx, selectDelegation+faceDelegationOwnership+` AND delegation_id = ? AND (? OR rule_origin = '')`,
+	return scanDelegation(s.db.QueryRowContext(ctx, selectDelegation+faceDelegationOwnership+` AND delegation_id = ? AND work_origin = '' AND (? OR rule_origin = '')`,
 		conversationID, groupID, id, includesRule(includeRule)))
 }
 
@@ -58,7 +58,7 @@ func (s *Store) ListFaceDelegations(ctx context.Context, conversationID, groupID
 	if conversationID == "" || groupID == "" || before < 0 || limit < 1 || limit > protocol.MaxFaceDelegationListLimit {
 		return nil, false, delegation.ErrInvalid
 	}
-	query := selectDelegation + faceDelegationOwnership + ` AND (? OR rule_origin = '')`
+	query := selectDelegation + faceDelegationOwnership + ` AND work_origin = '' AND (? OR rule_origin = '')`
 	args := []any{conversationID, groupID, includesRule(includeRule) && parentChatID == ""}
 	if parentChatID != "" {
 		query += ` AND parent_chat_id = ?`
@@ -101,7 +101,7 @@ func (s *Store) CancelFaceDelegation(ctx context.Context, principalID, requestID
 	if err := verifyFaceDelegationCanceller(ctx, tx, principalID); err != nil {
 		return delegation.Record{}, err
 	}
-	record, err := scanDelegation(tx.QueryRowContext(ctx, selectDelegation+faceDelegationOwnership+` AND delegation_id = ? AND (? OR rule_origin = '')`,
+	record, err := scanDelegation(tx.QueryRowContext(ctx, selectDelegation+faceDelegationOwnership+` AND delegation_id = ? AND work_origin = '' AND (? OR rule_origin = '')`,
 		conversationID, groupID, id, includesRule(includeRule)))
 	if err != nil {
 		return delegation.Record{}, err

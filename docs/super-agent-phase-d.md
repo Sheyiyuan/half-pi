@@ -117,3 +117,18 @@ HALF_PI_PILOT_DEEPSEEK=1 make test-super-agent-pilot-docker
 ```
 
 真实对照使用 DeepSeek 官方 `deepseek-flash`，按 API 回执汇总输入和输出 token。发送的数据来自临时构建夹具。密钥只从标准输入读取一次，保留在试点进程内存，随 HTTPS 请求发给官方接口。连续订阅是否优先推进，待试点用相同模型和日志范围取得足够样本后再决定。 [试点入口](../scripts/test-super-agent-pilot-docker.sh) [DeepSeek 模型定价与名称](https://api-docs.deepseek.com/quick_start/pricing/)
+
+## 双 Hand 只读工作单
+
+工作单记录一次失败任务和另一台 Hand 上的成功对照任务。两项任务均须属于原会话并由 Hand 确认终态，来源任务在透明模式接纳且保留工作区和工具契约。Mind 按顺序交给两个独立的单设备 Worker。两个步骤各自读取并引用本设备的有界日志。工作终态和汇总报告同事务提交；汇总报告链接源任务状态，原发起主体可在工作详情查看已授权的结论和证据。
+
+试点沿用 `[delegation]` 的模型、会话和主体名单，另设 `work_enabled = true`。提交时明确授权这两个来源任务的只读分析。配置须启用委派并设 `approve_details = false`。需要单次证据审批时仍可按 D5 发起单设备委派。
+
+Headless Face 协商 `reports.v1` 与 `work.v1`。创建工作后，断线可用原请求 ID 重放，也可凭收到的 `work_id` 查询。汇总报告可通过 `face.report.list` 的会话游标补查。 [Work 协议](../modules/gateway-core/protocol/face_work.go)
+
+```json
+{"type":"face.work.create","payload":{"request_id":"diagnose-1","conversation_id":"CONVERSATION_ID","failed_task_id":"FAILED_TASK_ID","baseline_task_id":"BASELINE_TASK_ID"}}
+{"type":"face.work.get","payload":{"request_id":"diagnose-query","conversation_id":"CONVERSATION_ID","work_id":"WORK_ID"}}
+```
+
+恢复验收让 A 完成诊断、B 离线排队后强制重启 Mind。B 上线后续跑原尝试。原凭据通过新连接读回两个结论，同会话其他授权主体可查看状态和汇总报告。 [双 Hand 恢复用例](../modules/half-pi-mind/e2e/work_recovery_test.go)
