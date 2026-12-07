@@ -11,6 +11,8 @@
 | [`face-protocol.md`](face-protocol.md) | Face 正式协议、身份、鉴权、快照、审批和事件投影 |
 | [`tool-visibility.md`](tool-visibility.md) | Face revision 3 工具透明/摘要模式、展示策略、风险、恢复和客户端契约 |
 | [`face-tui-redesign.md`](face-tui-redesign.md) | Face TUI 已确认的信息架构、ASCII 线框、快捷键和交互契约 |
+| [`web-face-product.md`](web-face-product.md) | WebUI Face 产品设计稿，包含桌面与移动端交互、协议边界和首发验收 |
+| [`role-design.md`](role-design.md) | Role 设计提案，包含职能、助理组合、Hand 权限、长期记忆和多助理群聊 |
 | [`ai-face-protocol.md`](ai-face-protocol.md) | AI、Headless Agent 和自动化客户端接入指南 |
 | [`plugin-architecture.md`](plugin-architecture.md) | 尚未实现的插件契约、Goja 宿主、process/WASM 运行时和实施顺序提案 |
 | [`gateway-transport.md`](gateway-transport.md) | 当前 Hand gRPC 和 Face HTTPS/SSE 端点、TLS 配置、部署与回退 |
