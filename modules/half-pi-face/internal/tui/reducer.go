@@ -69,6 +69,11 @@ func (m *Model) applyAccepted(value protocol.FaceAccepted) tea.Cmd {
 	if !ok {
 		return m.disconnect(fmt.Errorf("Mind sent an uncorrelated accepted response"))
 	}
+	switch pending.Operation {
+	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+		pending.Sent = true
+		m.pending[value.RequestID] = pending
+	}
 	if value.Operation == protocol.FaceOperationChat {
 		if conversation := m.conversations[value.ConversationID]; conversation != nil {
 			chat := m.bindOutgoingChat(conversation, value.RequestID, value.ChatID)
@@ -187,6 +192,18 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			return m.disconnect(err)
 		}
 		return m.installDelegationView(pending, data)
+	case protocol.FaceOperationWorkList:
+		data, err := decodeResult[protocol.FaceWorkListResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		return m.installWorkPage(pending, data)
+	case protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet, protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+		data, err := decodeResult[protocol.FaceWork](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		return m.installWorkView(pending, data)
 	case protocol.FaceOperationChat:
 		return m.finishChat(pending.ConversationID, value)
 	case protocol.FaceOperationChatReceiptGet:
@@ -334,6 +351,9 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 	switch pending.Operation {
 	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
 		m.failDelegationRequest(pending, value.ErrorCode)
+	case protocol.FaceOperationWorkList, protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet,
+		protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+		return m.failWorkRequest(pending, value.ErrorCode)
 	}
 	if pending.Operation == protocol.FaceOperationChat {
 		return m.finishChat(pending.ConversationID, value)
@@ -394,6 +414,10 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 	switch pending.Operation {
 	case protocol.FaceOperationDelegationList, protocol.FaceOperationDelegationGet, protocol.FaceOperationDelegationCancel:
 		m.failDelegationRequest(pending, value.Code)
+	case protocol.FaceOperationWorkList, protocol.FaceOperationWorkCreate, protocol.FaceOperationWorkGet,
+		protocol.FaceOperationWorkTakeover, protocol.FaceOperationWorkResume:
+		m.status = sanitizeRemoteText(value.Message)
+		return m.failWorkRequest(pending, value.Code)
 	}
 	if pending.Operation == protocol.FaceOperationCapabilitiesGet && value.Code == protocol.FaceErrorInvalidRequest {
 		return m.fallbackCapabilities(pending)
@@ -515,7 +539,8 @@ func (m *Model) applySnapshotResponse(value protocol.FaceSnapshot) tea.Cmd {
 		m.status = "Ready"
 	}
 	if pending.TargetID == "flow" || pending.TargetID == "sync" || pending.TargetID == "open" {
-		commands = append(commands, m.syncReports(value.Snapshot.ConversationID), m.syncDelegations(value.Snapshot.ConversationID))
+		commands = append(commands, m.syncReports(value.Snapshot.ConversationID), m.syncDelegations(value.Snapshot.ConversationID),
+			m.syncWorks(value.Snapshot.ConversationID))
 	}
 	m.refreshViewport(false)
 	return tea.Batch(commands...)
@@ -543,6 +568,7 @@ func (m *Model) installCapabilities(data protocol.FaceCapabilitiesResult) {
 		m.modal = nil
 	}
 	m.resetDelegations()
+	m.resetWorks()
 	for _, conversation := range m.conversations {
 		for _, report := range conversation.Reports.byID {
 			if !m.mayReadReport(report.SubjectKind) {
@@ -896,6 +922,10 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 		}
 	case protocol.FaceEventReportChanged:
 		data, _ := protocol.StrictDecode[protocol.FaceReportChangedEventData](event.Data)
+		if data.SubjectKind == protocol.FaceReportSubjectWork && event.ConversationID == m.activeID &&
+			m.overlay == overlayActivity && m.activityTab == tabWorks {
+			return tea.Batch(m.applyReportChanged(event.ConversationID, data), m.refreshWorkView())
+		}
 		return m.applyReportChanged(event.ConversationID, data)
 	case protocol.FaceEventDelegationChanged:
 		data, _ := protocol.StrictDecode[protocol.FaceDelegationChangedEventData](event.Data)

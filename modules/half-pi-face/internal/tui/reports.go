@@ -50,6 +50,8 @@ func (m *Model) mayReadReport(kind protocol.FaceReportSubjectKind) bool {
 		return m.delegationsAvailable()
 	case protocol.FaceReportSubjectRuleTrigger:
 		return m.hasFeature(protocol.FaceFeatureRuleReports) && m.hasScope(protocol.FaceScopeTasksRead)
+	case protocol.FaceReportSubjectWork:
+		return m.hasFeature(protocol.FaceFeatureWork) && m.hasScope(protocol.FaceScopeTasksRead)
 	default:
 		return false
 	}
@@ -272,6 +274,8 @@ func reportLabel(report protocol.FaceReport) string {
 		title = "Delegation " + strings.ReplaceAll(string(report.Outcome), "_", " ")
 	case protocol.FaceReportSubjectRuleTrigger:
 		title = "Rule matched task failure"
+	case protocol.FaceReportSubjectWork:
+		title = "Work " + strings.ReplaceAll(string(report.Outcome), "_", " ")
 	default:
 		switch report.Outcome {
 		case protocol.FaceReportOutcomeStartNotAdmitted:
@@ -316,7 +320,13 @@ func (m *Model) activateReport(conversation *conversationState, report protocol.
 		}
 		commands = append(commands, cmd)
 	}
-	for _, ref := range report.Evidence {
+	evidence, err := m.requestReportEvidence(conversation, report.Evidence)
+	return tea.Batch(append(commands, evidence)...), err
+}
+
+func (m *Model) requestReportEvidence(conversation *conversationState, refs []protocol.FaceReportEvidenceRef) (tea.Cmd, error) {
+	var commands []tea.Cmd
+	for _, ref := range refs {
 		if task, ok := conversation.Tasks[ref.ID]; ok && task.DetailMode == protocol.FaceDetailModeSummary &&
 			(ref.Kind == protocol.FaceReportEvidenceTaskLog || ref.Kind == protocol.FaceReportEvidenceTaskResult) {
 			continue
@@ -429,6 +439,9 @@ func (m *Model) renderReportDetail(conversation *conversationState, report proto
 	if report.SubjectKind == protocol.FaceReportSubjectDelegation {
 		lines = append(lines, "/delegation "+sanitizeRemoteText(report.SubjectID))
 	}
+	if report.SubjectKind == protocol.FaceReportSubjectWork && m.worksAvailable() {
+		lines = append(lines, "/work "+sanitizeRemoteText(report.SubjectID))
+	}
 	for _, ref := range report.Evidence {
 		switch ref.Kind {
 		case protocol.FaceReportEvidenceTaskStatus:
@@ -465,7 +478,7 @@ func (m *Model) renderReportTaskEvidence(conversation *conversationState, ref pr
 		log := conversation.TaskLogs[ref.ID]
 		switch {
 		case log == nil:
-			return "Enter to read the task log"
+			return "Task log not loaded"
 		case log.Error != "":
 			return "Log · " + log.Error
 		case log.Hidden:
@@ -486,7 +499,7 @@ func (m *Model) renderReportTaskEvidence(conversation *conversationState, ref pr
 	result := conversation.TaskResults[ref.ID]
 	switch {
 	case result == nil:
-		return "Enter to read the task result"
+		return "Task result not loaded"
 	case result.Error != "":
 		return "Result · " + result.Error
 	case result.Loading:

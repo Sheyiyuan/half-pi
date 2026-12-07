@@ -1,0 +1,7 @@
+#AOCI-ROOT-MANIFEST: 1
+#Format-Version: cognition-volumes/v1
+#Locale: zh-CN
+#Project: Half-Pi 是用 Go 实现的自托管跨设备 AI 助理。Mind 运行模型并持有会话与远程工作状态，Face 提供终端或机器交互，Hand 在各自设备上运行获准的工具与后台任务。
+#Global-Invariants: 生产工具统一经 ToolRuntime 完成参数冻结、授权和必需审计，Hand 保留设备侧最终否决权。Mind 按会话隔离状态和变更；正式 Face 共享鉴权、协议及快照，Gateway 业务载荷必须加密并绑定已认证连接。会话消息追加保存，压缩只改变模型视图。生命周期观察与界面投影不能代替权威状态或必需审计。
+#Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
+#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled

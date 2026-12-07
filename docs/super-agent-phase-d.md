@@ -147,6 +147,8 @@ Headless Face 在 `reports.v1` 和 `work.v1` 的基础上协商 `work_control.v1
 {"type":"face.work.resume","payload":{"request_id":"resume-1","conversation_id":"CONVERSATION_ID","work_id":"WORK_ID","expected_version":6}}
 ```
 
+TUI 使用 `/works` 打开 Works 页，`/work <work_id>` 查看详情，`/work-create <failed_task_id> <baseline_task_id>` 创建工作。Works 页用 `Enter` 查看选中项，`t` 接管，`r` 交还，`e` 读取详情中的授权证据。Face 重连后会刷新列表和在看的工作单，控制操作结果可从持久状态确认。
+
 验收在 A 已完成、B 离线排队时执行接管，关闭原 Face，再强制重启 Mind 并连接两台 Hand。确认 B 在暂停期间领取次数为零；交还后只运行 B 的新尝试，A 的旧证据及唯一汇总报告可读。 [接管恢复用例](../modules/half-pi-mind/e2e/work_control_test.go)
 
 回退到只支持 `work.v1` 的旧 Mind 时，保持 `work_enabled = false`，直到升级回支持接管的版本或由新版完成在途工作。旧版 Work 调度器只识别原状态，无法识别持久暂停标记。

@@ -53,6 +53,7 @@ const (
 	tabTasks
 	tabReports
 	tabDelegations
+	tabWorks
 )
 
 type responseState struct {
@@ -138,6 +139,7 @@ type conversationState struct {
 	TaskResults       map[string]*taskResult
 	Reports           reportTimeline
 	Delegations       delegationTimeline
+	Works             workTimeline
 	RenderedMessages  map[int]renderedMessage
 	ExpandedTool      string
 	ToolViewports     map[string]toolViewportState
@@ -196,6 +198,9 @@ type pendingRequest struct {
 	Mutation       bool
 	Sent           bool
 	Serial         uint64
+	WorkTasks      [2]string
+	WorkVersion    int64
+	WorkFreshView  bool
 }
 
 type sendFlow struct {

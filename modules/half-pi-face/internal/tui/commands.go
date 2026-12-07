@@ -398,6 +398,13 @@ func defaultCommandSpecs() []CommandSpec {
 			Execute: func(m *Model, command ParsedCommand) (tea.Cmd, error) {
 				return m.requestDelegation(command.Args[0], true)
 			}},
+		{Name: "works", Description: "List diagnostic work in this conversation", Visible: (*Model).worksAvailable, Execute: (*Model).openWorks},
+		{Name: "work", Description: "Inspect diagnostic work by ID", Args: []ArgumentSpec{{Name: "work_id", Required: true}},
+			Visible: (*Model).worksAvailable, Execute: (*Model).openWork},
+		{Name: "work-create", Description: "Diagnose a failed task against a successful task on another Hand",
+			Args: []ArgumentSpec{{Name: "failed_task_id", Required: true, Complete: completeTasks},
+				{Name: "baseline_task_id", Required: true, Complete: completeTasks}},
+			Scopes: []protocol.FaceScope{protocol.FaceScopeChat}, Visible: (*Model).worksAvailable, Execute: (*Model).createWork},
 		{Name: "hand", Description: "Inspect a Hand", Args: []ArgumentSpec{handArg}, Scopes: []protocol.FaceScope{protocol.FaceScopeHandsRead}, Execute: commandHand},
 		{Name: "run", Description: "Inspect a foreground run", Args: []ArgumentSpec{{Name: "run", Required: true, Complete: completeRuns}}, Scopes: []protocol.FaceScope{protocol.FaceScopeRunsRead}, Execute: commandRun},
 		{Name: "run-cancel", Description: "Cancel a foreground run", Args: []ArgumentSpec{{Name: "run", Required: true, Complete: completeRuns}}, Scopes: []protocol.FaceScope{protocol.FaceScopeRunsCancel}, Execute: commandRunCancel},

@@ -39,6 +39,9 @@ func (m *Model) availableActivityTabs() []activityTab {
 	if m.activeID != "" && m.delegationsAvailable() {
 		result = append(result, tabDelegations)
 	}
+	if m.worksAvailable() {
+		result = append(result, tabWorks)
+	}
 	return result
 }
 
@@ -123,6 +126,8 @@ func (m *Model) activityIDs() []string {
 		if conversation != nil {
 			return conversation.Delegations.order
 		}
+	case tabWorks:
+		return m.workIDs(conversation)
 	}
 	sort.Strings(result)
 	return result
@@ -152,6 +157,8 @@ func (m *Model) activateActivitySelection() (tea.Cmd, error) {
 		return m.activateReport(conversation, conversation.Reports.byID[id])
 	case tabDelegations:
 		return m.requestDelegation(id, false)
+	case tabWorks:
+		return m.inspectWork(id)
 	case tabTasks:
 		log := conversation.TaskLogs[id]
 		var commands []tea.Cmd
@@ -209,13 +216,15 @@ func activityTabName(tab activityTab) string {
 		return "Reports"
 	case tabDelegations:
 		return "Delegations"
+	case tabWorks:
+		return "Works"
 	default:
 		return "Activity"
 	}
 }
 
 func (m *Model) activityListWindow(total int) (int, int) {
-	if (m.activityTab != tabReports && m.activityTab != tabDelegations) || total <= 4 {
+	if (m.activityTab != tabReports && m.activityTab != tabDelegations && m.activityTab != tabWorks) || total <= 4 {
 		return 0, total
 	}
 	start := min(max(0, m.selectedActivity-2), total-4)
