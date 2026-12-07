@@ -76,6 +76,10 @@ func (g *Gateway) runTaskCancel(state *connection, meta protocol.FaceCommandMeta
 	response, err := g.tasks.Cancel(ctx, request.ConversationID, request.TaskID, request.Reason)
 	if err != nil {
 		code := protocol.FaceErrorTaskStale
+		message := "task cancellation failed"
+		if errors.Is(err, remoteexec.ErrTaskCancelUnconfirmed) {
+			message = "task cancellation is unconfirmed. Query the task status."
+		}
 		switch {
 		case errors.Is(err, remoteexec.ErrTaskNotOwned):
 			code = protocol.FaceErrorTaskNotFound
@@ -86,7 +90,7 @@ func (g *Gateway) runTaskCancel(state *connection, meta protocol.FaceCommandMeta
 		case response.Status == protocol.TaskCancelFailed:
 			code = protocol.FaceErrorTaskFailed
 		}
-		g.sendFailedResult(state, meta, protocol.FaceResultFailed, code, "task cancellation failed")
+		g.sendFailedResult(state, meta, protocol.FaceResultFailed, code, message)
 		return
 	}
 	task, taskErr := g.store.GetRemoteTask(request.TaskID)

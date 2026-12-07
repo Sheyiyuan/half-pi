@@ -298,6 +298,20 @@ func (s *Store) migrate() error {
 			FOREIGN KEY (conversation_id) REFERENCES sessions(id) ON DELETE CASCADE
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_tool_display_conversation ON tool_display_projections(conversation_id, created_at, ordinal)`,
+		`CREATE INDEX IF NOT EXISTS idx_tool_display_history ON tool_display_projections(conversation_id, created_at, ordinal, request_id)`,
+		`CREATE TABLE IF NOT EXISTS face_chat_receipts (
+				principal_id TEXT NOT NULL,
+				request_id TEXT NOT NULL,
+				conversation_id TEXT NOT NULL,
+				request_digest BLOB NOT NULL,
+				accepted_at INTEGER NOT NULL,
+				history_seq INTEGER NOT NULL DEFAULT 0,
+				result_status TEXT NOT NULL DEFAULT '',
+				result_code TEXT NOT NULL DEFAULT '',
+				result_error TEXT NOT NULL DEFAULT '',
+				completed_at INTEGER NOT NULL DEFAULT 0,
+				PRIMARY KEY(principal_id, request_id)
+			)`,
 		`CREATE TABLE IF NOT EXISTS management_audits (
 			id INTEGER PRIMARY KEY AUTOINCREMENT,
 			request_id TEXT NOT NULL,

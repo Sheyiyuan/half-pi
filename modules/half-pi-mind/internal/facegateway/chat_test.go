@@ -83,11 +83,24 @@ func chatIdentity() protocol.FaceIdentity {
 	}
 }
 
+func registerTestChatIdentity(t *testing.T, fixture *gatewayFixture, label string, extraScopes ...protocol.FaceScope) protocol.FaceIdentity {
+	t.Helper()
+	scopes := append([]protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead}, extraScopes...)
+	if _, err := fixture.store.AddFaceToken(label, scopes); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fixture.store.FaceIdentityByLabel(label)
+	if err != nil || identity == nil {
+		t.Fatalf("read test Chat identity: %v", err)
+	}
+	return *identity
+}
+
 func TestChatLifecycleIsIdempotentAndRejectsConflicts(t *testing.T) {
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{Content: "done"}})
 	fixture := newGatewayFixtureWithProvider(t, 16, provider)
 	createConversation(t, fixture, "conv-chat")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(16, identity)
 	request := protocol.FaceChat{RequestID: "chat-1", ConversationID: "conv-chat", Content: "hello"}
 
@@ -124,8 +137,7 @@ func TestChatLifecycleIsIdempotentAndRejectsConflicts(t *testing.T) {
 func TestChatReplayUsesFirstSkillAdmissionSnapshot(t *testing.T) {
 	fixture := newGatewayFixture(t, 16)
 	createConversation(t, fixture, "conv-skill-replay")
-	identity := chatIdentity()
-	identity.Scopes = append(identity.Scopes, protocol.FaceScopeSkillsUse)
+	identity := registerTestChatIdentity(t, fixture, "chat-face", protocol.FaceScopeSkillsUse)
 	state := newGatewayTestConnection(16, identity)
 	state.features = map[protocol.FaceFeature]struct{}{protocol.FaceFeatureSkillReferences: {}}
 	request := protocol.FaceChat{
@@ -142,7 +154,7 @@ func TestChatReplayUsesFirstSkillAdmissionSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	admission := fixture.gateway.chats.beginChat(identity, request, digest, state, actor, false)
+	admission := fixture.gateway.chats.beginChat(identity, request, digest, chatWaiter{}, actor, false)
 	if admission.record == nil {
 		t.Fatalf("seed admission = %+v", admission)
 	}
@@ -167,7 +179,7 @@ func TestChatBusyPendingSnapshotAndCrossConversationConcurrency(t *testing.T) {
 	fixture := newGatewayFixtureWithProvider(t, 32, provider)
 	createConversation(t, fixture, "conv-a")
 	createConversation(t, fixture, "conv-b")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(32, identity)
 
 	fixture.gateway.handleChat(state, identity, commandEnvelope(t, protocol.TypeFaceChat, protocol.FaceChat{
@@ -224,7 +236,7 @@ func TestFaceDisconnectDoesNotCancelAcceptedChat(t *testing.T) {
 	provider := &controlledChatLLM{started: make(chan string, 1), release: make(chan struct{})}
 	fixture := newGatewayFixtureWithProvider(t, 16, provider)
 	createConversation(t, fixture, "conv-disconnect")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(16, identity)
 	fixture.gateway.mu.Lock()
 	fixture.gateway.connections[state.peer] = state
@@ -255,7 +267,7 @@ func TestChatCancelIsIdempotentAndSingleFlight(t *testing.T) {
 	}
 	fixture := newGatewayFixtureWithProvider(t, 32, provider)
 	createConversation(t, fixture, "conv-cancel")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(32, identity)
 
 	fixture.gateway.handleChat(state, identity, commandEnvelope(t, protocol.TypeFaceChat, protocol.FaceChat{
@@ -326,7 +338,7 @@ func TestChatCancelPropagatesToLocalTool(t *testing.T) {
 	)
 	fixture := newGatewayFixtureWithProvider(t, 16, provider)
 	createConversation(t, fixture, "conv-local-cancel")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(16, identity)
 	chat := protocol.FaceChat{
 		RequestID: "chat-local-cancel", ConversationID: "conv-local-cancel", Content: "use local tool",
@@ -381,7 +393,7 @@ func TestScriptedChatPublishesRedactedToolLifecycle(t *testing.T) {
 	)
 	fixture := newGatewayFixtureWithProvider(t, 32, provider)
 	createConversation(t, fixture, "conv-tools")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(32, identity)
 	fixture.gateway.mu.Lock()
 	fixture.gateway.connections[state.peer] = state
@@ -422,7 +434,7 @@ func TestChatFailureProjectionRedactsProviderError(t *testing.T) {
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{Err: errors.New("provider leaked top-secret")})
 	fixture := newGatewayFixtureWithProvider(t, 16, provider)
 	createConversation(t, fixture, "conv-failure")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(16, identity)
 	fixture.gateway.mu.Lock()
 	fixture.gateway.connections[state.peer] = state
@@ -452,7 +464,7 @@ func TestChatDeadlineProjectionIsStable(t *testing.T) {
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{Err: context.DeadlineExceeded})
 	fixture := newGatewayFixtureWithProvider(t, 8, provider)
 	createConversation(t, fixture, "conv-timeout")
-	identity := chatIdentity()
+	identity := registerTestChatIdentity(t, fixture, "chat-face")
 	state := newGatewayTestConnection(8, identity)
 	fixture.gateway.handleChat(state, identity, commandEnvelope(t, protocol.TypeFaceChat, protocol.FaceChat{
 		RequestID: "chat-timeout", ConversationID: "conv-timeout", Content: "time out",

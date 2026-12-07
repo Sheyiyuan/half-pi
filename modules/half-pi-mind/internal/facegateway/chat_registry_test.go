@@ -16,7 +16,7 @@ func TestChatRegistryAcceptedCancellationWinsCompletionRace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chatAdmission := registry.beginChat(identity, chat, chatDigest, nil, nil, false)
+	chatAdmission := registry.beginChat(identity, chat, chatDigest, chatWaiter{}, nil, false)
 	cancel := protocol.FaceChatCancel{
 		RequestID: "cancel-race", TargetRequestID: chat.RequestID, ConversationID: chat.ConversationID,
 	}
@@ -35,11 +35,11 @@ func TestChatRegistryAcceptedCancellationWinsCompletionRace(t *testing.T) {
 	}
 	published := false
 	publishedTerminal := false
-	result, _, completed := registry.completeChat(chatAdmission.record, candidate, func(finalResult protocol.FaceResult) {
+	result, _, completed, err := registry.completeChat(chatAdmission.record, candidate, func(finalResult protocol.FaceResult) {
 		published = true
 		publishedTerminal = chatAdmission.record.terminal && finalResult.Status == protocol.FaceResultCancelled
 	})
-	if !completed || result.Status != protocol.FaceResultCancelled || result.ErrorCode != protocol.FaceErrorCancelled || result.Content != "" {
+	if err != nil || !completed || result.Status != protocol.FaceResultCancelled || result.ErrorCode != protocol.FaceErrorCancelled || result.Content != "" {
 		t.Fatalf("completion race result = %+v, completed = %t", result, completed)
 	}
 	if !published || !publishedTerminal {

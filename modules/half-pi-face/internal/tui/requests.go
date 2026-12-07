@@ -55,7 +55,9 @@ func (m *Model) requestCapabilities() (tea.Cmd, error) {
 	return m.sendRequest(requestID, protocol.TypeFaceCapabilitiesGet,
 		protocol.FaceCapabilitiesGet{RequestID: requestID, AcceptFeatures: []string{
 			string(protocol.FaceFeatureChatStream), string(protocol.FaceFeatureChatStreamResume),
+			string(protocol.FaceFeatureChatReceipts),
 			string(protocol.FaceFeatureRunProgress), string(protocol.FaceFeatureMessagePaging),
+			string(protocol.FaceFeatureHistoryPaging),
 			string(protocol.FaceFeatureContextCompaction), string(protocol.FaceFeatureToolVisibility),
 			string(protocol.FaceFeatureHandSelection), string(protocol.FaceFeaturePathCompletion),
 			string(protocol.FaceFeatureSkillReferences), string(protocol.FaceFeatureToolResultBlocks),
@@ -264,10 +266,24 @@ func (m *Model) requestMessages(before, limit int) (tea.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	conversation.Paging = true
-	return m.sendRequest(requestID, protocol.TypeFaceConversationMessages,
+	command, err := m.sendRequest(requestID, protocol.TypeFaceConversationMessages,
 		protocol.FaceConversationMessages{RequestID: requestID, ConversationID: m.activeID, BeforeSeq: before, Limit: limit},
 		pendingRequest{Operation: protocol.FaceOperationConversationMessages, ConversationID: m.activeID})
+	conversation.Paging = err == nil
+	return command, err
+}
+
+func (m *Model) requestToolHistory(conversation *conversationState) (tea.Cmd, error) {
+	requestID, err := m.nextRequestID()
+	if err != nil {
+		return nil, err
+	}
+	conversationID := conversation.Summary.ConversationID
+	command, err := m.sendRequest(requestID, protocol.TypeFaceConversationToolHistory,
+		protocol.FaceConversationToolHistory{RequestID: requestID, ConversationID: conversationID, Cursor: conversation.ToolNextCursor},
+		pendingRequest{Operation: protocol.FaceOperationConversationToolHistory, ConversationID: conversationID})
+	conversation.ToolPaging = err == nil
+	return command, err
 }
 
 func (m *Model) renameConversation(name string) (tea.Cmd, error) {
@@ -384,7 +400,7 @@ func (m *Model) cancelChat(target string) (tea.Cmd, error) {
 	if target == "" {
 		var ids []string
 		for id, chat := range conversation.Chats {
-			if !chat.Terminal {
+			if chat.active() {
 				ids = append(ids, id)
 			}
 		}
@@ -424,9 +440,11 @@ func (m *Model) recoverChat(conversationID, target string) (tea.Cmd, error) {
 		chat.Recovering = false
 		return nil, err
 	}
-	return m.sendRequest(requestID, protocol.TypeFaceChatStreamGet, protocol.FaceChatStreamGet{
+	cmd, err := m.sendRequest(requestID, protocol.TypeFaceChatStreamGet, protocol.FaceChatStreamGet{
 		RequestID: requestID, ConversationID: conversationID, TargetRequestID: target,
 	}, pendingRequest{Operation: protocol.FaceOperationChatStreamGet, ConversationID: conversationID, TargetID: target})
+	chat.Recovering = err == nil
+	return cmd, err
 }
 
 func (m *Model) resolveApproval(id string, decision protocol.FaceApprovalDecision, reason string) (tea.Cmd, error) {

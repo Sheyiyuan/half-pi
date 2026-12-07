@@ -34,23 +34,26 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 			return
 		}
 	}
-	actor, err := g.conversations.Get(request.ConversationID)
-	if err != nil {
-		g.sendError(state, meta, protocol.FaceErrorInternal, "conversation runtime is unavailable", true)
-		return
-	}
 	digest, err := faceCommandDigest(protocol.FaceOperationChat, request)
 	if err != nil {
 		g.sendError(state, meta, protocol.FaceErrorInternal, "Chat request registration failed", true)
 		return
 	}
-	if replay, ok := g.chats.replayChat(identity, request.RequestID, digest); ok {
+	waiter := chatWaiter{connection: state, acknowledge: func(accepted protocol.FaceAccepted) bool {
+		return g.sendPayload(state, protocol.TypeFaceAccepted, accepted)
+	}}
+	if replay, ok := g.chats.replayChat(identity, request, digest, waiter); ok {
 		g.sendRequestAdmission(state, meta, replay)
+		return
+	}
+	actor, err := g.conversations.Get(request.ConversationID)
+	if err != nil {
+		g.sendError(state, meta, protocol.FaceErrorInternal, "conversation runtime is unavailable", true)
 		return
 	}
 	activated, err := g.conversations.ResolveSkillReferences(request.SkillReferences)
 	if err != nil {
-		if replay, ok := g.chats.replayChat(identity, request.RequestID, digest); ok {
+		if replay, ok := g.chats.replayChat(identity, request, digest, waiter); ok {
 			g.sendRequestAdmission(state, meta, replay)
 			return
 		}
@@ -61,7 +64,7 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	for _, reference := range request.PathReferences {
 		paths = append(paths, agentcore.BoundPath{Token: reference.Token, HandID: reference.HandID, Path: reference.Path})
 	}
-	admission := g.chats.beginChat(identity, request, digest, state, actor,
+	admission := g.chats.beginChat(identity, request, digest, waiter, actor,
 		g.connectionHasFeature(state, protocol.FaceFeatureContextCompaction))
 	if g.sendRequestAdmission(state, meta, admission) {
 		return
@@ -70,10 +73,6 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	admission.record.resultBlocks = g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks)
 	admission.record.skills = append([]agentcore.ActivatedSkill(nil), activated...)
 	admission.record.paths = append([]agentcore.BoundPath(nil), paths...)
-	if !g.sendPayload(state, protocol.TypeFaceAccepted, admission.record.accepted) {
-		g.chats.abortChat(admission.record)
-		return
-	}
 	g.publishChatEvent(request.ConversationID, request.RequestID, protocol.FaceEventChatStarted,
 		"Chat started", protocol.FaceEventLevelInfo, protocol.ChatStartedEventData{RequestID: request.RequestID})
 	go g.runChat(admission.record, actor, request.Content)
@@ -85,6 +84,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	ctx := requestctx.WithRequestID(record.ctx, requestID)
 	ctx = requestctx.WithPrincipalID(ctx, record.key.identityID)
 	ctx = requestctx.WithSource(ctx, "face")
+	ctx = requestctx.WithFaceChatCheckpoint(ctx)
 	ctx = requestctx.WithToolDetailMode(ctx, string(record.detailMode))
 	ctx = agentcore.WithExplicitReferences(ctx, record.skills, record.paths)
 	transport := agentcore.ChatTransport{
@@ -162,7 +162,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 		err = closeErr
 	}
 	result := chatResult(record, reply, err)
-	result, origin, completed := g.chats.completeChat(record, result, func(finalResult protocol.FaceResult) {
+	result, waiters, completed, commitErr := g.chats.completeChat(record, boundedChatResult(result), func(finalResult protocol.FaceResult) {
 		g.publishChatStreamEnd(streamEndLocked(record, finalResult))
 		eventType, message, level, data := chatTerminalEvent(finalResult)
 		g.publishChatEvent(record.conversationID, requestID, eventType, message, level, data)
@@ -170,9 +170,28 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	if !completed {
 		return
 	}
-	if origin != nil {
-		g.sendProtocolResult(origin, result)
+	if commitErr != nil {
+		g.publishChatReconciliation(record.conversationID)
 	}
+	for waiter := range waiters {
+		if !g.canDeliverChatResult(waiter, record.key.identityID) {
+			continue
+		}
+		if commitErr != nil {
+			meta := protocol.FaceCommandMeta{RequestID: requestID, ConversationID: record.conversationID}
+			g.sendError(waiter, meta, protocol.FaceErrorRequestInProgress, "Chat outcome could not be confirmed", false)
+			continue
+		}
+		g.sendProtocolResult(waiter, result)
+	}
+}
+
+func (g *Gateway) canDeliverChatResult(state *connection, principalID string) bool {
+	if state.peer.PrincipalID != principalID {
+		return false
+	}
+	identity, err := g.store.FaceIdentityByLabel(state.peer.ID)
+	return err == nil && identity != nil && identity.ID == principalID && hasScope(*identity, protocol.FaceScopeChat)
 }
 
 func chatResult(record *requestRecord, reply string, err error) protocol.FaceResult {
@@ -261,6 +280,9 @@ func (g *Gateway) handleChatCancel(state *connection, identity protocol.FaceIden
 }
 
 func (g *Gateway) sendRequestAdmission(state *connection, meta protocol.FaceCommandMeta, admission requestAdmission) bool {
+	if admission.handled {
+		return true
+	}
 	if admission.code != "" {
 		g.sendError(state, meta, admission.code, admission.message, admission.retryable)
 		return true

@@ -50,6 +50,16 @@ func (g *Gateway) PublishConversationChanged(conversationID string) {
 	})
 }
 
+func (g *Gateway) publishChatReconciliation(conversationID string) {
+	g.domainMu.Lock()
+	defer g.domainMu.Unlock()
+	g.publish(domainEvent{
+		conversationID: conversationID, typ: protocol.FaceEventConversationChanged,
+		source: "chat", message: "Chat outcome needs reconciliation",
+		data: protocol.ConversationChangedEventData{ConversationID: conversationID, SnapshotVersion: g.version.Add(1)},
+	})
+}
+
 // PublishApprovalRequested 发布可由具备审批 scope 的 Face 裁决的请求。
 func (g *Gateway) PublishApprovalRequested(request protocol.ApprovalRequest) {
 	if request.ApprovalID == "" || request.ConversationID == "" {

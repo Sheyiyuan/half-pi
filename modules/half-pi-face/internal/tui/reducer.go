@@ -92,6 +92,13 @@ func (m *Model) applyAccepted(value protocol.FaceAccepted) tea.Cmd {
 
 func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 	pending, ok := m.pending[value.RequestID]
+	if !ok && len(value.Data) == 0 {
+		if conversation := m.conversations[value.ConversationID]; conversation != nil {
+			if chat := conversation.Chats[value.RequestID]; chat != nil && chat.Confirmed {
+				return nil
+			}
+		}
+	}
 	if !ok || pending.ConversationID != value.ConversationID {
 		return m.disconnect(fmt.Errorf("Mind sent an uncorrelated result response"))
 	}
@@ -147,8 +154,27 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			m.markScrollState()
 		}
 		return nil
+	case protocol.FaceOperationConversationToolHistory:
+		data, err := decodeResult[protocol.ConversationToolHistoryResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		oldLineCount, oldOffset := m.chatViewport.TotalLineCount(), m.chatViewport.YOffset
+		m.installToolHistoryPage(pending.ConversationID, data)
+		if pending.ConversationID == m.activeID {
+			m.refreshViewport(false)
+			m.chatViewport.SetYOffset(oldOffset + max(0, m.chatViewport.TotalLineCount()-oldLineCount))
+			m.markScrollState()
+		}
+		return nil
 	case protocol.FaceOperationChat:
 		return m.finishChat(pending.ConversationID, value)
+	case protocol.FaceOperationChatReceiptGet:
+		data, err := decodeResult[protocol.ChatReceiptGetResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		return m.applyChatReceipt(pending, data)
 	case protocol.FaceOperationChatCancel:
 		m.status = "Chat cancellation requested"
 	case protocol.FaceOperationChatStreamGet:
@@ -283,21 +309,16 @@ func (m *Model) applyFailedResult(pending pendingRequest, value protocol.FaceRes
 	}
 	m.status = message
 	if pending.Operation == protocol.FaceOperationChat {
-		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
-			if chat := conversation.Chats[value.RequestID]; chat != nil {
-				chat.Terminal, chat.Sending, chat.Status, chat.Error = true, false, value.Status, message
-			}
-		}
-		delete(m.outgoingChats, value.RequestID)
+		return m.finishChat(pending.ConversationID, value)
+	}
+	if pending.Operation == protocol.FaceOperationChatReceiptGet {
+		markChatUnconfirmed(m.conversations[pending.ConversationID], pending.TargetID, chatOutcomeUnconfirmed)
+		m.refreshViewport(false)
 	}
 	if pending.Operation == protocol.FaceOperationChatStreamGet {
 		m.stopRecovering(pending.ConversationID, pending.TargetID)
 	}
-	if pending.Operation == protocol.FaceOperationConversationMessages {
-		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
-			conversation.Paging = false
-		}
-	}
+	m.stopHistoryPaging(pending)
 	if pending.Operation == protocol.FaceOperationTaskLog {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskLogs[pending.TargetID] != nil {
 			conversation.TaskLogs[pending.TargetID].Loading = false
@@ -350,22 +371,27 @@ func (m *Model) applyError(value protocol.FaceError) tea.Cmd {
 		return m.finishBaseSync()
 	}
 	if pending.Operation == protocol.FaceOperationChat {
-		// admission 失败（例如 Skill 不可见）时，让占位 Chat 明确失败而不是永久 sending。
-		delete(m.outgoingChats, value.RequestID)
-		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
-			if chat := conversation.Chats[value.RequestID]; chat != nil && !chat.Accepted {
-				chat.Sending, chat.Terminal, chat.Status, chat.Error = false, true, protocol.FaceResultFailed, sanitizeRemoteText(value.Message)
+		conversation := m.conversations[pending.ConversationID]
+		if conversation != nil {
+			chat := ensureChat(conversation, value.RequestID)
+			if value.Code == protocol.FaceErrorRequestInProgress || chat.Accepted {
+				markChatUnconfirmed(conversation, value.RequestID, chatOutcomeUnconfirmed)
+			} else {
+				chat.Sending, chat.Terminal, chat.Confirmed = false, true, true
+				chat.Status, chat.Error = protocol.FaceResultFailed, sanitizeRemoteText(value.Message)
+				delete(m.outgoingChats, value.RequestID)
 			}
 		}
+		m.refreshViewport(false)
+	}
+	if pending.Operation == protocol.FaceOperationChatReceiptGet {
+		markChatUnconfirmed(m.conversations[pending.ConversationID], pending.TargetID, chatOutcomeUnconfirmed)
+		m.refreshViewport(false)
 	}
 	if pending.Operation == protocol.FaceOperationChatStreamGet {
 		m.stopRecovering(pending.ConversationID, pending.TargetID)
 	}
-	if pending.Operation == protocol.FaceOperationConversationMessages {
-		if conversation := m.conversations[pending.ConversationID]; conversation != nil {
-			conversation.Paging = false
-		}
-	}
+	m.stopHistoryPaging(pending)
 	if pending.Operation == protocol.FaceOperationTaskLog {
 		if conversation := m.conversations[pending.ConversationID]; conversation != nil && conversation.TaskLogs[pending.TargetID] != nil {
 			conversation.TaskLogs[pending.TargetID].Loading = false
@@ -419,18 +445,7 @@ func (m *Model) applySnapshotResponse(value protocol.FaceSnapshot) tea.Cmd {
 		}
 	}
 	if pending.TargetID == "sync" || pending.TargetID == "open" {
-		for _, flow := range m.outgoingChats {
-			if flow.ConversationID != value.Snapshot.ConversationID {
-				continue
-			}
-			chat := m.conversations[flow.ConversationID].Chats[flow.ChatRequestID]
-			if chat != nil && !chat.Terminal {
-				cmd, err := m.sendChat(flow)
-				if err == nil {
-					commands = append(commands, cmd)
-				}
-			}
-		}
+		commands = append(commands, m.queryOutgoingChatReceipts(value.Snapshot.ConversationID)...)
 		commands = append(commands, m.replayCompacts(value.Snapshot.ConversationID)...)
 		if command, err := m.requestCompactStatus(value.Snapshot.ConversationID); err == nil && command != nil {
 			commands = append(commands, command)
@@ -460,6 +475,8 @@ func (m *Model) installCapabilities(data protocol.FaceCapabilitiesResult) {
 	m.detailMode = protocol.FaceDetailModeTransparent
 	if data.Identity.Profile == protocol.FaceProfileObserver {
 		m.detailMode = protocol.FaceDetailModeSummary
+		m.clearHistoryDetails()
+		m.refreshViewport(false)
 	}
 	if !m.hasScope(protocol.FaceScopeApprove) {
 		m.modal = nil
@@ -566,33 +583,7 @@ func (m *Model) installSnapshot(snapshot protocol.ConversationSnapshot) {
 	conversation.Summary.Name = sanitizeRemoteText(snapshot.Name)
 	conversation.Summary.Mode = sanitizeRemoteText(snapshot.Mode)
 	conversation.Summary.ActiveHand = snapshot.ActiveHand
-	for _, message := range snapshot.Messages {
-		message.Content = sanitizeRemoteText(message.Content)
-		conversation.Messages[message.Seq] = message
-	}
-	entries := make([]string, 0)
-	minimumSeq := 0
-	for _, message := range conversation.sortedMessages() {
-		if minimumSeq == 0 || message.Seq < minimumSeq {
-			minimumSeq = message.Seq
-		}
-		if message.Role == "user" {
-			entries = append(entries, message.Content)
-		}
-		if message.RequestID != "" && message.Role == "assistant" {
-			if chat := conversation.Chats[message.RequestID]; chat != nil && chat.Terminal {
-				delete(conversation.Chats, message.RequestID)
-			}
-		}
-	}
-	conversation.History.replace(entries)
-	for _, flow := range m.outgoingChats {
-		if flow.ConversationID == snapshot.ConversationID {
-			conversation.History.add(flow.Text)
-		}
-	}
-	conversation.HasMore = minimumSeq > 1
-	conversation.NextBeforeSeq = minimumSeq
+	m.installSnapshotHistory(conversation, snapshot)
 	if m.hasScope(protocol.FaceScopeApprove) {
 		conversation.Approvals = make(map[string]protocol.ApprovalSummary, len(snapshot.PendingApprovals))
 		for _, approval := range snapshot.PendingApprovals {
@@ -611,51 +602,7 @@ func (m *Model) installSnapshot(snapshot protocol.ConversationSnapshot) {
 			conversation.Tasks[task.TaskID] = sanitizeTask(task)
 		}
 	}
-	pendingChats := make(map[string]struct{}, len(snapshot.PendingChats))
-	for _, pendingChat := range snapshot.PendingChats {
-		pendingChats[pendingChat.RequestID] = struct{}{}
-		if conversation.Chats[pendingChat.RequestID] == nil {
-			conversation.Chats[pendingChat.RequestID] = &chatState{
-				RequestID: pendingChat.RequestID, Accepted: true,
-				Responses: make(map[int]*responseState), Buffered: make(map[int64]protocol.FaceChatDelta),
-			}
-			conversation.ChatOrder = append(conversation.ChatOrder, pendingChat.RequestID)
-		}
-	}
-	for _, projection := range snapshot.ToolHistory {
-		chat := ensureChat(conversation, projection.RequestID)
-		if _, pending := pendingChats[projection.RequestID]; !pending {
-			chat.Terminal = true
-		}
-		duplicate := false
-		for _, existing := range chat.Tools {
-			if existing.Ordinal == projection.Ordinal && existing.Ordinal > 0 {
-				duplicate = true
-				break
-			}
-		}
-		if duplicate {
-			continue
-		}
-		chat.Tools = append(chat.Tools, toolActivity{
-			Ordinal: projection.Ordinal, Tool: sanitizeRemoteText(projection.Tool), ArgsDigest: projection.ArgsDigest,
-			Args: projection.Args, Result: projection.Result, Success: projection.Success, Complete: projection.Complete,
-		})
-	}
-}
-
-func (m *Model) installMessagePage(conversationID string, data protocol.ConversationMessagesResult) {
-	conversation := m.conversations[conversationID]
-	if conversation == nil {
-		return
-	}
-	for _, message := range data.Messages {
-		message.Content = sanitizeRemoteText(message.Content)
-		conversation.Messages[message.Seq] = message
-	}
-	conversation.HasMore = data.HasMore
-	conversation.NextBeforeSeq = data.NextBeforeSeq
-	conversation.Paging = false
+	m.installPendingChats(conversation, snapshot.PendingChats)
 }
 
 func (m *Model) finishChat(conversationID string, result protocol.FaceResult) tea.Cmd {
@@ -663,13 +610,18 @@ func (m *Model) finishChat(conversationID string, result protocol.FaceResult) te
 	if conversation == nil {
 		return nil
 	}
-	chat := conversation.Chats[result.RequestID]
-	if chat == nil {
-		chat = &chatState{RequestID: result.RequestID, Responses: make(map[int]*responseState), Buffered: make(map[int64]protocol.FaceChatDelta)}
-		conversation.Chats[result.RequestID] = chat
-		conversation.ChatOrder = append(conversation.ChatOrder, result.RequestID)
+	chat := ensureChat(conversation, result.RequestID)
+	chat.Terminal, chat.Confirmed, chat.Unconfirmed, chat.Status = true, true, false, result.Status
+	chat.Sending, chat.Recovering, chat.Error = false, false, ""
+	delete(m.outgoingChats, result.RequestID)
+	if result.Status != protocol.FaceResultSucceeded {
+		chat.Error = sanitizeRemoteText(result.Error)
+		if chat.Error == "" {
+			chat.Error = string(result.Status)
+		}
+		m.refreshViewport(true)
+		return nil
 	}
-	chat.Terminal, chat.Sending, chat.Status = true, false, result.Status
 	content := sanitizeRemoteText(result.Content)
 	lastIndex := 1
 	for index := range chat.Responses {
@@ -682,8 +634,10 @@ func (m *Model) finishChat(conversationID string, result protocol.FaceResult) te
 		response = &responseState{Index: lastIndex}
 		chat.Responses[lastIndex] = response
 	}
-	response.Content, response.Complete, response.Rendered = content, true, ""
-	delete(m.outgoingChats, result.RequestID)
+	if content != "" {
+		response.Content = content
+	}
+	response.Complete, response.Rendered = true, ""
 	m.refreshViewport(true)
 	cmd, err := m.requestSnapshot(conversationID, "refresh")
 	if err != nil {
@@ -739,6 +693,10 @@ func (m *Model) installStream(conversationID string, data protocol.ChatStreamGet
 		conversation.Chats[data.TargetRequestID] = chat
 		conversation.ChatOrder = append(conversation.ChatOrder, data.TargetRequestID)
 	}
+	if chat.Confirmed || chat.Terminal && !data.Terminal {
+		chat.Recovering = false
+		return
+	}
 	chat.Responses = make(map[int]*responseState, len(data.Responses))
 	for _, response := range data.Responses {
 		chat.Responses[response.ResponseIndex] = &responseState{
@@ -780,6 +738,9 @@ func (m *Model) applyStreamEnd(end protocol.FaceChatStreamEnd) tea.Cmd {
 		chat = &chatState{RequestID: end.RequestID, Responses: make(map[int]*responseState), Buffered: make(map[int64]protocol.FaceChatDelta)}
 		conversation.Chats[end.RequestID] = chat
 		conversation.ChatOrder = append(conversation.ChatOrder, end.RequestID)
+	}
+	if chat.Confirmed {
+		return nil
 	}
 	chat.Terminal, chat.Status = true, end.Status
 	for _, response := range chat.Responses {
@@ -867,6 +828,12 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 			m.hands[data.HandID] = hand
 		}
 	case protocol.FaceEventConversationChanged:
+		if event.Source == "chat" && event.ConversationID == m.activeID && m.hasScope(protocol.FaceScopeSessionsRead) {
+			cmd, err := m.requestSnapshot(event.ConversationID, "refresh")
+			if err == nil {
+				return cmd
+			}
+		}
 		cmd, err := m.requestConversationList()
 		if err == nil {
 			return cmd

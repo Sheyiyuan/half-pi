@@ -95,21 +95,19 @@ func (g *Gateway) encodeTaskCursor(cursor taskCursor) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("encode task cursor: %w", err)
 	}
+	return g.signCursor(payload), nil
+}
+
+func (g *Gateway) signCursor(payload []byte) string {
 	mac := hmac.New(sha256.New, g.cursorKey[:])
 	_, _ = mac.Write(payload)
 	signed := append(payload, mac.Sum(nil)...)
-	return base64.RawURLEncoding.EncodeToString(signed), nil
+	return base64.RawURLEncoding.EncodeToString(signed)
 }
 
 func (g *Gateway) decodeTaskCursor(encoded string) (taskCursor, error) {
-	raw, err := base64.RawURLEncoding.DecodeString(encoded)
-	if err != nil || len(raw) <= sha256.Size {
-		return taskCursor{}, errInvalidTaskCursor
-	}
-	payload, signature := raw[:len(raw)-sha256.Size], raw[len(raw)-sha256.Size:]
-	mac := hmac.New(sha256.New, g.cursorKey[:])
-	_, _ = mac.Write(payload)
-	if !hmac.Equal(signature, mac.Sum(nil)) {
+	payload, ok := g.verifyCursor(encoded)
+	if !ok {
 		return taskCursor{}, errInvalidTaskCursor
 	}
 	cursor, err := protocol.StrictDecode[taskCursor](payload)
@@ -120,4 +118,15 @@ func (g *Gateway) decodeTaskCursor(encoded string) (taskCursor, error) {
 		return taskCursor{}, errInvalidTaskCursor
 	}
 	return cursor, nil
+}
+
+func (g *Gateway) verifyCursor(encoded string) ([]byte, bool) {
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(raw) <= sha256.Size {
+		return nil, false
+	}
+	payload, signature := raw[:len(raw)-sha256.Size], raw[len(raw)-sha256.Size:]
+	mac := hmac.New(sha256.New, g.cursorKey[:])
+	_, _ = mac.Write(payload)
+	return payload, hmac.Equal(signature, mac.Sum(nil))
 }

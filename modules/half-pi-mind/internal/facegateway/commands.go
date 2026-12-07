@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
@@ -13,6 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
 func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
@@ -23,6 +23,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleChatCancel(state, identity, env)
 	case protocol.TypeFaceChatStreamGet:
 		g.handleChatStreamGet(state, identity, env)
+	case protocol.TypeFaceChatReceiptGet:
+		g.handleChatReceiptGet(state, identity, env)
 	case protocol.TypeFaceCapabilitiesGet:
 		g.handleCapabilitiesGet(state, identity, env)
 	case protocol.TypeFaceConversationList:
@@ -35,6 +37,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleConversationRename(state, identity, env)
 	case protocol.TypeFaceConversationMessages:
 		g.handleConversationMessages(state, identity, env)
+	case protocol.TypeFaceConversationToolHistory:
+		g.handleConversationToolHistory(state, identity, env)
 	case protocol.TypeFaceConversationCompact:
 		g.handleConversationCompact(state, identity, env)
 	case protocol.TypeFaceCompactStatus:
@@ -87,8 +91,11 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		state.features = make(map[protocol.FaceFeature]struct{})
 	}
 	for _, feature := range request.AcceptFeatures {
+		if protocol.FaceFeature(feature) == protocol.FaceFeatureHistoryPaging {
+			state.features[protocol.FaceFeatureHistoryPaging] = struct{}{}
+		}
 		switch protocol.FaceFeature(feature) {
-		case protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
+		case protocol.FaceFeatureChatReceipts, protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
 			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults:
 			state.features[protocol.FaceFeature(feature)] = struct{}{}
@@ -100,6 +107,9 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureRunProgress,
 		protocol.FaceFeatureMessagePaging,
 	}
+	if _, ok := state.features[protocol.FaceFeatureHistoryPaging]; ok {
+		features = append(features, protocol.FaceFeatureHistoryPaging)
+	}
 	if _, ok := state.features[protocol.FaceFeatureContextCompaction]; ok {
 		features = append(features, protocol.FaceFeatureContextCompaction)
 	}
@@ -107,7 +117,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		features = append(features, protocol.FaceFeatureToolVisibility)
 	}
 	for _, feature := range []protocol.FaceFeature{
-		protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
+		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults,
 	} {
 		if _, ok := state.features[feature]; ok {
@@ -251,18 +261,15 @@ func (g *Gateway) handleConversationSnapshot(state *connection, identity protoco
 	if !g.sendAccepted(state, meta, protocol.FaceOperationConversationSnapshot, g.version.Load()) {
 		return
 	}
-	snapshot, err := g.snapshotWithMode(identity, request.ConversationID, g.connectionDetailMode(state))
+	snapshot, err := g.snapshotForRequest(identity, request.ConversationID, request.RequestID, g.historyView(state, identity))
 	if err != nil {
-		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation snapshot failed")
+		g.failHistory(state, meta, err)
 		return
 	}
 	payload := protocol.FaceSnapshot{RequestID: request.RequestID, Snapshot: snapshot}
-	raw, err := json.Marshal(payload)
-	if err != nil || protocol.ValidateFacePayload(protocol.TypeFaceSnapshot, raw) != nil {
-		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation snapshot projection failed")
-		return
+	if err := g.sendHistoryPayload(state, protocol.TypeFaceSnapshot, payload); err != nil {
+		g.failHistory(state, meta, err)
 	}
-	g.sendPayload(state, protocol.TypeFaceSnapshot, payload)
 }
 
 func (g *Gateway) handleConversationMessages(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
@@ -278,19 +285,72 @@ func (g *Gateway) handleConversationMessages(state *connection, identity protoco
 	if limit == 0 {
 		limit = protocol.DefaultFaceMessageListLimit
 	}
-	messages, hasMore, err := g.store.GetMessagesBefore(request.ConversationID, request.BeforeSeq, limit)
+	result := protocol.ConversationMessagesResult{Messages: []protocol.FaceMessage{}}
+	wrapper, err := historyResult(meta, result)
 	if err != nil {
-		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation messages failed")
+		g.failHistory(state, meta, err)
 		return
 	}
-	result := protocol.ConversationMessagesResult{Messages: make([]protocol.FaceMessage, 0, len(messages)), HasMore: hasMore}
-	for _, message := range messages {
-		result.Messages = append(result.Messages, projectMessage(message))
+	size, err := historyJSONSize(wrapper)
+	if err != nil {
+		g.failHistory(state, meta, err)
+		return
 	}
-	if hasMore && len(result.Messages) > 0 {
+	result.Messages, result.HasMore, err = g.historyMessagePage(request.ConversationID, request.BeforeSeq, limit, faceHistoryBudget-size-messagePaginationBytes)
+	if err != nil {
+		g.failHistory(state, meta, err)
+		return
+	}
+	if result.HasMore {
 		result.NextBeforeSeq = result.Messages[0].Seq
 	}
-	g.sendResult(state, meta, protocol.FaceOperationConversationMessages, result)
+	if err := g.sendHistoryResult(state, meta, protocol.FaceOperationConversationMessages, result); err != nil {
+		g.failHistory(state, meta, err)
+	}
+}
+
+func (g *Gateway) handleConversationToolHistory(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
+	request, _ := protocol.DecodePayload[protocol.FaceConversationToolHistory](&env)
+	meta := protocol.FaceCommandMeta{RequestID: request.RequestID, ConversationID: request.ConversationID}
+	if !g.requireScope(state, identity, meta, protocol.FaceScopeSessionsRead) || !g.requireConversation(state, meta) ||
+		!g.requireFeature(state, meta, protocol.FaceFeatureHistoryPaging) {
+		return
+	}
+	var before *store.ToolDisplayAnchor
+	if request.Cursor != "" {
+		var ok bool
+		before, ok = g.decodeToolHistoryCursor(request.Cursor, request.ConversationID)
+		if !ok {
+			g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "invalid tool history cursor", false)
+			return
+		}
+	}
+	if !g.sendAccepted(state, meta, protocol.FaceOperationConversationToolHistory, 0) {
+		return
+	}
+	limit := request.Limit
+	if limit == 0 {
+		limit = protocol.DefaultFaceToolHistoryLimit
+	}
+	result := protocol.ConversationToolHistoryResult{ToolHistory: []protocol.ToolHistoryProjection{}}
+	wrapper, err := historyResult(meta, result)
+	if err != nil {
+		g.failHistory(state, meta, err)
+		return
+	}
+	size, err := historyJSONSize(wrapper)
+	if err != nil {
+		g.failHistory(state, meta, err)
+		return
+	}
+	result.ToolHistory, result.NextCursor, err = g.historyToolPage(request.ConversationID, before, limit, faceHistoryBudget-size, g.historyView(state, identity))
+	if err != nil {
+		g.failHistory(state, meta, err)
+		return
+	}
+	if err := g.sendHistoryResult(state, meta, protocol.FaceOperationConversationToolHistory, result); err != nil {
+		g.failHistory(state, meta, err)
+	}
 }
 
 func (g *Gateway) handleSubscribe(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
@@ -604,7 +664,7 @@ func commandScope(messageType string) protocol.FaceScope {
 	case protocol.TypeFaceChat, protocol.TypeFaceChatCancel:
 		return protocol.FaceScopeChat
 	case protocol.TypeFaceChatStreamGet, protocol.TypeFaceConversationList, protocol.TypeFaceConversationSnapshot,
-		protocol.TypeFaceConversationMessages:
+		protocol.TypeFaceConversationMessages, protocol.TypeFaceConversationToolHistory:
 		return protocol.FaceScopeSessionsRead
 	case protocol.TypeFaceConversationCreate, protocol.TypeFaceConversationRename:
 		return protocol.FaceScopeSessionsWrite

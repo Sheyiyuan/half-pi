@@ -194,15 +194,20 @@ func (m *Model) disconnect(cause error) tea.Cmd {
 				m.localDraft.Notice = "Conversation creation outcome is uncertain; review the refreshed list before retrying."
 			}
 		}
-		if pending.Operation == protocol.FaceOperationConversationMessages {
-			if conversation := m.conversations[pending.ConversationID]; conversation != nil {
-				conversation.Paging = false
-			}
+		m.stopHistoryPaging(pending)
+		if pending.Operation == protocol.FaceOperationChatStreamGet {
+			m.stopRecovering(pending.ConversationID, pending.TargetID)
 		}
 		delete(m.pending, requestID)
 	}
+	if m.flow != nil && m.flow.ConversationID == "" && m.localDraft != nil {
+		markChatUnconfirmed(m.localDraft, m.flow.ChatRequestID, "Conversation creation is unconfirmed. Review the refreshed list before sending again.")
+		delete(m.outgoingChats, m.flow.ChatRequestID)
+	}
 	m.flow = nil
 	m.state = stateOffline
+	m.clearHistoryDetails()
+	m.refreshViewport(false)
 	m.status = "Disconnected"
 	if cause != nil && !strings.Contains(strings.ToLower(cause.Error()), "closed") {
 		m.status = sanitizeRemoteText(cause.Error())
@@ -776,7 +781,7 @@ func (m *Model) hasActiveChat() bool {
 		return false
 	}
 	for _, chat := range conversation.Chats {
-		if !chat.Terminal {
+		if chat.active() {
 			return true
 		}
 	}
@@ -971,10 +976,19 @@ func (m *Model) markScrollState() {
 
 func (m *Model) maybePageHistory() tea.Cmd {
 	conversation := m.activeConversation()
-	if conversation == nil || m.activeID == "" || m.chatViewport.YOffset > 2 || !conversation.HasMore || conversation.Paging || !m.hasFeature(protocol.FaceFeatureMessagePaging) {
+	if conversation == nil || m.activeID == "" || m.chatViewport.YOffset > 2 {
 		return nil
 	}
-	cmd, err := m.requestMessages(conversation.NextBeforeSeq, 0)
-	m.setCommandError(err)
-	return cmd
+	var messages, tools tea.Cmd
+	if conversation.HasMore && !conversation.Paging && m.hasFeature(protocol.FaceFeatureMessagePaging) {
+		cmd, err := m.requestMessages(conversation.NextBeforeSeq, 0)
+		m.setCommandError(err)
+		messages = cmd
+	}
+	if conversation.ToolNextCursor != "" && !conversation.ToolPaging && m.hasFeature(protocol.FaceFeatureHistoryPaging) {
+		cmd, err := m.requestToolHistory(conversation)
+		m.setCommandError(err)
+		tools = cmd
+	}
+	return tea.Batch(messages, tools)
 }

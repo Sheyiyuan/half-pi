@@ -13,6 +13,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
 const (
@@ -35,10 +36,12 @@ type requestRecord struct {
 	startedAt       time.Time
 	completedAt     time.Time
 	terminal        bool
+	unconfirmed     bool
 	cancelRequested bool
 	ctx             context.Context
 	cancel          context.CancelFunc
 	origin          *connection
+	waiters         map[*connection]struct{}
 	streamResponses []streamResponseState
 	streamSeq       int64
 	streamBytes     int
@@ -66,6 +69,7 @@ type requestAdmission struct {
 	code      protocol.FaceErrorCode
 	message   string
 	retryable bool
+	handled   bool
 }
 
 type cancelAdmission struct {
@@ -76,6 +80,7 @@ type cancelAdmission struct {
 
 type chatRegistry struct {
 	mu       sync.Mutex
+	store    *store.Store
 	requests map[requestKey]*requestRecord
 	active   map[string]*requestRecord
 }
@@ -98,25 +103,25 @@ func faceCommandDigest(operation protocol.FaceOperation, payload any) ([sha256.S
 	return sha256.Sum256(data), nil
 }
 
-func (r *chatRegistry) replayChat(identity protocol.FaceIdentity, requestID string, digest [sha256.Size]byte) (requestAdmission, bool) {
+func (r *chatRegistry) replayChat(identity protocol.FaceIdentity, request protocol.FaceChat, digest [sha256.Size]byte, waiter chatWaiter) (requestAdmission, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.pruneLocked(time.Now().UTC())
-	existing := r.requests[requestKey{identityID: identity.ID, requestID: requestID}]
-	if existing == nil {
-		return requestAdmission{}, false
-	}
-	return replayRequest(existing, protocol.FaceOperationChat, digest), true
+	now := time.Now().UTC()
+	r.pruneLocked(now)
+	return r.replayChatLocked(requestKey{identityID: identity.ID, requestID: request.RequestID}, request.ConversationID, digest, now, waiter)
 }
 
-func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protocol.FaceChat, digest [sha256.Size]byte, origin *connection, actor *conversation.Actor, compactErrors bool) requestAdmission {
+func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protocol.FaceChat, digest [sha256.Size]byte, waiter chatWaiter, actor *conversation.Actor, compactErrors bool) requestAdmission {
 	now := time.Now().UTC()
 	key := requestKey{identityID: identity.ID, requestID: request.RequestID}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked(now)
-	if existing := r.requests[key]; existing != nil {
-		return replayRequest(existing, protocol.FaceOperationChat, digest)
+	if replay, found := r.replayChatLocked(key, request.ConversationID, digest, now, waiter); found {
+		return replay
+	}
+	if r.active[request.ConversationID] != nil {
+		return requestAdmission{code: protocol.FaceErrorBusy, message: "conversation is busy", retryable: true}
 	}
 	var lease *conversation.OperationLease
 	if actor != nil {
@@ -125,8 +130,23 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 		if !ok {
 			return requestAdmission{code: protocol.FaceErrorBusy, message: "conversation is busy", retryable: true}
 		}
-	} else if r.active[request.ConversationID] != nil {
-		return requestAdmission{code: protocol.FaceErrorBusy, message: "conversation is busy", retryable: true}
+	}
+	if r.store != nil {
+		inserted, err := r.store.CreateFaceChatReceipt(store.FaceChatReceipt{
+			PrincipalID: key.identityID, RequestID: key.requestID, ConversationID: request.ConversationID,
+			Digest: digest, AcceptedAt: now,
+		})
+		if err != nil || !inserted {
+			if lease != nil {
+				lease.Release()
+			}
+			if err == nil {
+				if replay, found := r.replayChatLocked(key, request.ConversationID, digest, now, waiter); found {
+					return replay
+				}
+			}
+			return chatReceiptStorageError()
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	record := &requestRecord{
@@ -136,11 +156,35 @@ func (r *chatRegistry) beginChat(identity protocol.FaceIdentity, request protoco
 			RequestID: request.RequestID, ConversationID: request.ConversationID,
 			Operation: protocol.FaceOperationChat,
 		},
-		startedAt: now, ctx: ctx, cancel: cancel, origin: origin, lease: lease, compactErrors: compactErrors,
+		startedAt: now, ctx: ctx, cancel: cancel, lease: lease, compactErrors: compactErrors,
 	}
 	r.requests[key] = record
 	r.active[request.ConversationID] = record
+	r.attachChatWaiterLocked(record, waiter)
 	return requestAdmission{record: record}
+}
+
+type chatWaiter struct {
+	connection  *connection
+	acknowledge func(protocol.FaceAccepted) bool
+}
+
+func (r *chatRegistry) attachChatWaiterLocked(record *requestRecord, waiter chatWaiter) {
+	if waiter.connection == nil || waiter.acknowledge == nil || !waiter.acknowledge(record.accepted) {
+		return
+	}
+	if record.waiters == nil {
+		record.waiters = make(map[*connection]struct{})
+	}
+	record.waiters[waiter.connection] = struct{}{}
+}
+
+func (r *chatRegistry) removeChatWaiter(state *connection) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, record := range r.active {
+		delete(record.waiters, state)
+	}
 }
 
 func (r *chatRegistry) beginCompact(identity protocol.FaceIdentity, request protocol.FaceConversationCompact, digest [sha256.Size]byte, origin *connection, actor *conversation.Actor) requestAdmission {
@@ -151,6 +195,9 @@ func (r *chatRegistry) beginCompact(identity protocol.FaceIdentity, request prot
 	r.pruneLocked(now)
 	if existing := r.requests[key]; existing != nil {
 		return replayRequest(existing, protocol.FaceOperationConversationCompact, digest)
+	}
+	if conflict, found := r.durableRequestConflict(key); found {
+		return conflict
 	}
 	lease, ok := actor.AdmitCompact(request.RequestID)
 	if !ok {
@@ -239,7 +286,7 @@ func (r *chatRegistry) streamSnapshot(conversationID, requestID string) (protoco
 	defer r.mu.Unlock()
 	r.pruneLocked(time.Now().UTC())
 	for _, record := range r.requests {
-		if record.operation != protocol.FaceOperationChat || record.conversationID != conversationID || record.key.requestID != requestID {
+		if record.operation != protocol.FaceOperationChat || record.conversationID != conversationID || record.key.requestID != requestID || record.unconfirmed {
 			continue
 		}
 		result := protocol.ChatStreamGetResult{
@@ -276,6 +323,9 @@ func (r *chatRegistry) beginCancel(identity protocol.FaceIdentity, request proto
 	r.pruneLocked(now)
 	if existing := r.requests[key]; existing != nil {
 		return cancelAdmission{requestAdmission: replayRequest(existing, protocol.FaceOperationChatCancel, digest)}
+	}
+	if conflict, found := r.durableRequestConflict(key); found {
+		return cancelAdmission{requestAdmission: conflict}
 	}
 
 	target := r.active[request.ConversationID]
@@ -321,7 +371,10 @@ func (r *chatRegistry) beginCancel(identity protocol.FaceIdentity, request proto
 
 func replayRequest(existing *requestRecord, operation protocol.FaceOperation, digest [sha256.Size]byte) requestAdmission {
 	if existing.operation != operation || existing.digest != digest {
-		return requestAdmission{code: protocol.FaceErrorRequestConflict, message: "request ID is already bound to different payload"}
+		return conflictingRequest()
+	}
+	if existing.unconfirmed {
+		return unconfirmedChatAdmission()
 	}
 	if existing.terminal {
 		result := existing.result
@@ -375,11 +428,11 @@ func (r *chatRegistry) complete(record *requestRecord, result protocol.FaceResul
 	return origin, true
 }
 
-func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceResult, publish func(protocol.FaceResult)) (protocol.FaceResult, *connection, bool) {
+func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceResult, publish func(protocol.FaceResult)) (protocol.FaceResult, map[*connection]struct{}, bool, error) {
 	r.mu.Lock()
 	if r.requests[record.key] != record || record.terminal {
 		r.mu.Unlock()
-		return protocol.FaceResult{}, nil, false
+		return protocol.FaceResult{}, nil, false, nil
 	}
 	if record.cancelRequested {
 		result = protocol.FaceResult{
@@ -388,16 +441,25 @@ func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceR
 			Error: "Chat was cancelled",
 		}
 	}
-	origin, cancel := r.completeLocked(record, result)
+	var err error
+	if r.store != nil {
+		err = r.store.CompleteFaceChatReceipt(record.key.identityID, result, time.Now().UTC())
+	}
+	if err != nil {
+		record.unconfirmed = true
+	}
+	_, cancel := r.completeLocked(record, result)
+	waiters := record.waiters
+	record.waiters = nil
 	// 保持终态事件先于任何并发 replay result 入队；回调不得重新进入 registry。
-	if publish != nil {
+	if err == nil && publish != nil {
 		publish(result)
 	}
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	return result, origin, true
+	return result, waiters, true, err
 }
 
 func (r *chatRegistry) completeLocked(record *requestRecord, result protocol.FaceResult) (*connection, context.CancelFunc) {

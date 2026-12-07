@@ -109,6 +109,7 @@ func New(config Config) (*Gateway, error) {
 		connections: make(map[*hub.Peer]*connection),
 		chats:       newChatRegistry(),
 	}
+	gateway.chats.store = config.Store
 	if _, err := rand.Read(gateway.cursorKey[:]); err != nil {
 		return nil, fmt.Errorf("generate Face task cursor key: %w", err)
 	}
@@ -162,6 +163,7 @@ func (g *Gateway) deauthorize(state *connection) {
 	state.filter = subscription{}
 	state.features = nil
 	state.mu.Unlock()
+	g.chats.removeChatWaiter(state)
 }
 
 func (g *Gateway) connectionHasFeature(state *connection, feature protocol.FaceFeature) bool {
@@ -193,6 +195,7 @@ func (g *Gateway) HandleFaceDisconnect(peer *hub.Peer) {
 	state.mu.Lock()
 	state.closed = true
 	state.mu.Unlock()
+	g.chats.removeChatWaiter(state)
 	state.cancel()
 	if state.outbound != nil {
 		state.outbound.close()

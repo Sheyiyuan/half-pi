@@ -288,4 +288,8 @@ func TestEncryptedFaceTaskCancelReportsHandFailure(t *testing.T) {
 		result.ErrorCode != protocol.FaceErrorTaskFailed || len(result.Data) != 0 {
 		t.Fatalf("task cancel failure = %+v, %v", result, err)
 	}
+	persisted, err := fixture.store.GetRemoteTask(request.TaskID)
+	if err != nil || !persisted.Stale || protocol.IsTerminalTaskStatus(persisted.Status) {
+		t.Fatalf("unconfirmed cancellation snapshot = %+v, %v", persisted, err)
+	}
 }

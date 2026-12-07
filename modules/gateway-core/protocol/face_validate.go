@@ -17,9 +17,9 @@ import (
 func IsFaceCommandType(typ string) bool {
 	switch typ {
 	case TypeFaceChat, TypeFaceChatCancel,
-		TypeFaceChatStreamGet, TypeFaceCapabilitiesGet,
+		TypeFaceChatStreamGet, TypeFaceChatReceiptGet, TypeFaceCapabilitiesGet,
 		TypeFaceConversationList, TypeFaceConversationCreate,
-		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages,
+		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
@@ -75,6 +75,12 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.TargetRequestID, "target_request_id")
 		}
+	case TypeFaceChatReceiptGet:
+		var v FaceChatReceiptGet
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id", v.TargetRequestID, "target_request_id")
+		}
 	case TypeFaceCapabilitiesGet:
 		var v FaceCapabilitiesGet
 		err = decodeFacePayload(payload, &v)
@@ -113,6 +119,12 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = validateFaceConversationMessages(v)
+		}
+	case TypeFaceConversationToolHistory:
+		var v FaceConversationToolHistory
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceConversationToolHistory(v)
 		}
 	case TypeFaceConversationCompact:
 		var v FaceConversationCompact
@@ -655,11 +667,23 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		if err == nil {
 			err = validateChatStreamGetResult(v)
 		}
+	case FaceOperationChatReceiptGet:
+		var v ChatReceiptGetResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateChatReceiptGetResult(v)
+		}
 	case FaceOperationConversationMessages:
 		var v ConversationMessagesResult
 		err = decodeFacePayload(data, &v)
 		if err == nil {
 			err = validateConversationMessagesResult(v)
+		}
+	case FaceOperationConversationToolHistory:
+		var v ConversationToolHistoryResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateConversationToolHistoryResult(v)
 		}
 	case FaceOperationHandList:
 		var v HandListResult
@@ -984,6 +1008,37 @@ func validCompactGenerationMode(mode FaceCompactGenerationMode, allowEmpty bool)
 	return allowEmpty && mode == "" || mode == FaceCompactGenerationFull || mode == FaceCompactGenerationIncremental || mode == FaceCompactGenerationRebase
 }
 
+func validateChatReceiptGetResult(v ChatReceiptGetResult) error {
+	if err := requireFields(v.TargetRequestID, "target_request_id"); err != nil {
+		return err
+	}
+	if v.HistorySeq < 0 || (v.State == FaceChatReceiptTerminal) != (v.Result != nil) {
+		return fmt.Errorf("invalid Chat receipt result or history_seq")
+	}
+	switch v.State {
+	case FaceChatReceiptActive, FaceChatReceiptInterrupted, FaceChatReceiptUnknown:
+		if v.HistorySeq != 0 {
+			return fmt.Errorf("Chat receipt state %q cannot contain history_seq", v.State)
+		}
+	case FaceChatReceiptHistoryCommitted:
+		if v.HistorySeq == 0 {
+			return fmt.Errorf("committed Chat history requires history_seq")
+		}
+	case FaceChatReceiptExpired:
+	case FaceChatReceiptTerminal:
+		result := v.Result
+		if result.RequestID != v.TargetRequestID || result.ConversationID == "" || !validFaceResultStatus(result.Status) ||
+			(result.ErrorCode != "" && !validFaceErrorCode(result.ErrorCode)) || len(result.Data) != 0 ||
+			(result.Status == FaceResultSucceeded && v.HistorySeq == 0) {
+			return fmt.Errorf("invalid Chat receipt terminal result")
+		}
+		return validateFaceResult(*result)
+	default:
+		return fmt.Errorf("unknown Chat receipt state %q", v.State)
+	}
+	return nil
+}
+
 func validateChatStreamGetResult(v ChatStreamGetResult) error {
 	if err := requireFields(v.TargetRequestID, "target_request_id"); err != nil {
 		return err
@@ -1098,6 +1153,14 @@ func validateConversationSnapshot(v ConversationSnapshot) error {
 	}
 	if v.Messages == nil || v.PendingChats == nil || v.PendingApprovals == nil || v.ActiveRuns == nil || v.Tasks == nil {
 		return fmt.Errorf("snapshot collections are required")
+	}
+	if v.History != nil {
+		if v.History.NextBeforeSeq != 0 && (len(v.Messages) == 0 || v.History.NextBeforeSeq != v.Messages[0].Seq) {
+			return fmt.Errorf("snapshot next_before_seq must identify the oldest returned message")
+		}
+		if v.History.ToolNextCursor != "" && len(v.ToolHistory) == 0 {
+			return fmt.Errorf("snapshot tool cursor requires tool history")
+		}
 	}
 	for index, projection := range v.ToolHistory {
 		if err := validateToolHistoryProjection(projection); err != nil {
@@ -1755,7 +1818,7 @@ func validFaceScope(scope FaceScope) bool {
 
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
-	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureRunProgress, FaceFeatureMessagePaging,
+	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults:
 		return true
@@ -1819,9 +1882,9 @@ func validFaceEventLevel(level FaceEventLevel) bool {
 func validFaceOperation(operation FaceOperation) bool {
 	switch operation {
 	case FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
-		FaceOperationChatStreamGet, FaceOperationCapabilitiesGet,
+		FaceOperationChatStreamGet, FaceOperationChatReceiptGet, FaceOperationCapabilitiesGet,
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
-		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationSubscribe, FaceOperationApprovalResolve,
+		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationSubscribe, FaceOperationApprovalResolve,
 		FaceOperationRunGet, FaceOperationRunCancel, FaceOperationHandList, FaceOperationHandGet,
 		FaceOperationHandSelect, FaceOperationPathComplete, FaceOperationSkillList,
 		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,

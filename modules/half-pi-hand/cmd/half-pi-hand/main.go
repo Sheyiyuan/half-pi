@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"time"
@@ -105,6 +106,7 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 		Dir: cfg.Hand.Tasks.Dir, MaxRunning: cfg.Hand.Tasks.MaxRunning,
 		MaxRuntime: cfg.Hand.Tasks.MaxRuntimeDuration(), MaxLogBytes: cfg.Hand.Tasks.MaxLogBytes,
 		Retention: cfg.Hand.Tasks.RetentionDuration(), MaxRetained: cfg.Hand.Tasks.MaxRetained,
+		Logger: slog.New(slog.NewTextHandler(logs, nil)),
 	})
 	if err != nil {
 		return fmt.Errorf("initialize task manager: %w", err)

@@ -19,10 +19,7 @@ func TestChatStreamBroadcastEndRecoveryAndOptIn(t *testing.T) {
 	})
 	fixture := newGatewayFixtureWithProvider(t, 32, provider)
 	createConversation(t, fixture, "stream-conversation")
-	identity := protocol.FaceIdentity{
-		ID: "stream-face", Label: "stream-face",
-		Scopes: []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeHandsRead},
-	}
+	identity := registerTestChatIdentity(t, fixture, "stream-face", protocol.FaceScopeHandsRead)
 	origin := newGatewayTestConnection(32, identity)
 	observerIdentity := identity
 	observerIdentity.ID, observerIdentity.Label = "observer-face", "observer-face"
@@ -164,10 +161,7 @@ func TestChatStreamFailureAndCancellationEndIncomplete(t *testing.T) {
 			fixture := newGatewayFixtureWithProvider(t, 32, provider)
 			conversationID := "incomplete-stream"
 			createConversation(t, fixture, conversationID)
-			identity := protocol.FaceIdentity{
-				ID: "stream-face", Label: "stream-face",
-				Scopes: []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeHandsRead},
-			}
+			identity := registerTestChatIdentity(t, fixture, "stream-face", protocol.FaceScopeHandsRead)
 			state := newGatewayTestConnection(32, identity)
 			fixture.gateway.mu.Lock()
 			fixture.gateway.connections[state.peer] = state

@@ -72,6 +72,106 @@ func TestTaskServiceDeniesCrossSessionAndKeepsOfflineSnapshotStale(t *testing.T)
 	}
 }
 
+func TestTaskServiceCancelKeepsOfflineSnapshotUnconfirmed(t *testing.T) {
+	store := &memoryTaskStore{tasks: map[string]Task{"task-1": {
+		TaskID: "task-1", SessionID: "session-a", HandID: "hand-1", Tool: "tool",
+		Status: protocol.TaskRunning, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}}}
+	service := NewTaskService(NewAuthority(hub.New(), NewRegistry(), nil), store)
+	if _, err := service.Cancel(context.Background(), "session-a", "task-1", "test"); !errors.Is(err, ErrHandOffline) || !errors.Is(err, ErrTaskCancelUnconfirmed) {
+		t.Fatalf("offline cancel error = %v", err)
+	}
+	task, err := store.GetRemoteTask("task-1")
+	if err != nil || !task.Stale || task.Status != protocol.TaskRunning {
+		t.Fatalf("offline cancellation snapshot = %+v, %v", task, err)
+	}
+}
+
+func TestTaskServiceCancelValidatesHandTerminalState(t *testing.T) {
+	tests := []struct {
+		name        string
+		answer      protocol.TaskCancelStatus
+		status      protocol.TaskStatus
+		unconfirmed bool
+	}{
+		{name: "cancelled", answer: protocol.TaskCancelCancelled, status: protocol.TaskCancelled},
+		{name: "completed", answer: protocol.TaskCancelAlreadyDone, status: protocol.TaskSucceeded},
+		{name: "timed out", answer: protocol.TaskCancelAlreadyDone, status: protocol.TaskTimedOut},
+		{name: "false cancellation", answer: protocol.TaskCancelCancelled, status: protocol.TaskSucceeded, unconfirmed: true},
+		{name: "early already done", answer: protocol.TaskCancelAlreadyDone, status: protocol.TaskRunning, unconfirmed: true},
+		{name: "failed while running", answer: protocol.TaskCancelFailed, status: protocol.TaskRunning, unconfirmed: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			const taskID, sessionID, handID = "task-1", "session-a", "cancel-hand"
+			authority, hand, _ := newCancelAuthority(t, handID, NewRegistry())
+			started := time.Now().Add(-time.Second)
+			store := &memoryTaskStore{tasks: map[string]Task{taskID: {
+				TaskID: taskID, SessionID: sessionID, HandID: handID, Tool: "tool", Status: protocol.TaskRunning,
+				CreatedAt: started, StartedAt: started, UpdatedAt: started,
+			}}}
+			service := NewTaskService(authority, store)
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if deadline, ok := ctx.Deadline(); ok {
+				_ = hand.Conn.SetReadDeadline(deadline)
+			}
+			cancelled := make(chan error, 1)
+			go func() {
+				_, err := service.Cancel(ctx, sessionID, taskID, "test")
+				cancelled <- err
+			}()
+			env, err := hand.Read()
+			if err != nil || env.Type != protocol.TypeTaskCancel {
+				t.Fatalf("cancel request = %+v, %v", env, err)
+			}
+			request, err := protocol.DecodePayload[protocol.TaskCancel](&env)
+			if err != nil || request.TaskID != taskID {
+				t.Fatalf("cancel request payload = %+v, %v", request, err)
+			}
+			reply, err := protocol.NewEnvelope(request.ID, protocol.TypeTaskCancelResult, protocol.TaskCancelResult{ID: request.ID, TaskID: taskID, Status: test.answer})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hand.Send(*reply); err != nil {
+				t.Fatal(err)
+			}
+			env, err = hand.Read()
+			if err != nil || env.Type != protocol.TypeTaskStatusReq {
+				t.Fatalf("status request = %+v, %v", env, err)
+			}
+			statusRequest, err := protocol.DecodePayload[protocol.TaskStatusReq](&env)
+			if err != nil || statusRequest.TaskID != taskID {
+				t.Fatalf("status request payload = %+v, %v", statusRequest, err)
+			}
+			status := protocol.TaskStatusResp{ID: statusRequest.ID, TaskID: taskID, Tool: "tool", Status: test.status,
+				CreatedAt: started.UnixMilli(), StartedAt: started.UnixMilli()}
+			if protocol.IsTerminalTaskStatus(test.status) {
+				status.FinishedAt = time.Now().UnixMilli()
+			}
+			reply, err = protocol.NewEnvelope(statusRequest.ID, protocol.TypeTaskStatusResp, status)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := hand.Send(*reply); err != nil {
+				t.Fatal(err)
+			}
+			err = <-cancelled
+			if test.unconfirmed && !errors.Is(err, ErrTaskCancelUnconfirmed) || !test.unconfirmed && err != nil {
+				t.Fatalf("cancel error = %v, unconfirmed=%v", err, test.unconfirmed)
+			}
+			task, err := store.GetRemoteTask(taskID)
+			wantStatus := test.status
+			if test.unconfirmed {
+				wantStatus = protocol.TaskRunning
+			}
+			if err != nil || task.Status != wantStatus || task.Stale != test.unconfirmed {
+				t.Fatalf("cancel snapshot = %+v, %v", task, err)
+			}
+		})
+	}
+}
+
 func TestTaskServiceGetReturnsCallerCancellationWhileMarkingStale(t *testing.T) {
 	store := &memoryTaskStore{tasks: map[string]Task{"task-1": {
 		TaskID: "task-1", SessionID: "session-a", HandID: "hand-1", Tool: "tool",

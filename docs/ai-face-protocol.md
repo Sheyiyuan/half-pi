@@ -53,12 +53,14 @@ AI Face 发送：
 face.chat
 face.chat.cancel
 face.chat.stream.get
+face.chat.receipt.get
 face.capabilities.get
 face.conversation.list
 face.conversation.create
 face.conversation.snapshot
 face.conversation.rename
 face.conversation.messages
+face.conversation.tool_history
 face.subscribe
 face.approval.resolve
 face.run.get
@@ -157,7 +159,11 @@ subscribe transient streams
   → discard buffered seq<=S and append contiguous seq>S
 ```
 
-delta 必须同时满足 Chat 内 `seq` 连续、当前 response 的 UTF-8 字节 `offset` 连续；否则停止直接追加并重新执行 `stream.get`。收到 `stream.end` 后仍以发起端的 `face.result.Content` 或 conversation messages 为最终校正值。完成后的长历史通过 `face.conversation.messages(before_seq, limit)` 向前分页，响应按 seq 升序，默认 100、最大 500。
+delta 必须同时满足 Chat 内 `seq` 连续和当前 response 的 UTF-8 字节 `offset` 连续。遇到缺口时停止直接追加并重新执行 `stream.get`。完成后的长历史通过 `face.conversation.messages(before_seq, limit)` 向前分页，响应按 seq 升序，默认 100、最大 500，按响应字节预算进一步裁剪。
+
+在 `face.capabilities.get.accept_features` 中请求 `history_pagination.v1` 和 `chat_receipts.v1`，并以响应中的交集为准。历史能力提供快照中的 `history.next_before_seq` 和 `history.tool_next_cursor`，工具历史可通过 `face.conversation.tool_history` 使用后一个游标独立读取。旧 Mind 继续使用既有消息分页。 [历史协议](face-protocol.md#会话快照与订阅)
+
+拥有回执能力时，对未确认的原 Chat 先以 `face.chat.receipt.get` 查询状态。`active` 可携原 ID 和原载荷重放以登记终态接收，`terminal` 直接提供已提交的结果。`history_committed` 可按历史位置查询，状态未确认或回执能力缺失时应保留输入，等待用户决定是否发起新请求。`stream.end` 用于校正流状态。 [回执状态与幂等语义](face-protocol.md#幂等与并发)
 
 快照中的数组必须显式编码为空数组而不是 `null`：
 

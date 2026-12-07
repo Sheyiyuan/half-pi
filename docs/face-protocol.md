@@ -227,12 +227,14 @@ Face 消息使用 `face.` 前缀，避免和 Hand RPC 混淆。
 face.chat
 face.chat.cancel
 face.chat.stream.get
+face.chat.receipt.get
 face.capabilities.get
 face.conversation.list
 face.conversation.create
 face.conversation.snapshot
 face.conversation.rename
 face.conversation.messages
+face.conversation.tool_history
 face.subscribe
 face.approval.resolve
 face.run.get
@@ -364,7 +366,7 @@ type FaceResult struct {
 }
 ```
 
-`status` 取值为 `succeeded`、`failed`、`cancelled` 或 `timed_out`。每个已接受 Chat 必须恰好产生一个终态 `face.result`，中间工具事件不能代替最终结果。
+`status` 取值为 `succeeded`、`failed`、`cancelled` 或 `timed_out`。Mind 持久化接纳后发出 `face.accepted`，提交命令终态后才投递 `face.result`。执行被中断时可通过回执查询已提交的检查点。
 
 ### Chat 并发
 
@@ -401,11 +403,16 @@ type ConversationSnapshot struct {
 	PendingApprovals []ApprovalSummary  `json:"pending_approvals"`
 	ActiveRuns       []RemoteRunSummary `json:"active_runs"`
 	ToolHistory      []ToolHistoryProjection `json:"tool_history,omitempty"`
+	History          *ConversationHistoryWindow `json:"history,omitempty"`
 	SnapshotVersion  int64              `json:"snapshot_version"`
 }
 ```
 
-`ToolHistory` 只包含 revision 3 之后 admission 时持久化的版本化投影；旧消息保持摘要且不回填。`SnapshotVersion` 是业务快照版本，不等于连接级 `seq`。Alpha 可只保证单个 Mind 进程内递增；持久化事件游标属于后续增强。
+`ToolHistory` 返回近期工具展示投影。普通消息时间线中的 `role=tool` 始终使用摘要，工具详情按当前身份、连接模式和接纳模式投影。`SnapshotVersion` 标识进程内递增的业务快照版本。连接级 `seq` 另用于传输排序。
+
+声明并协商 `history_pagination.v1` 的 Face 可用快照的 `history.next_before_seq` 和 `history.tool_next_cursor` 继续读取较旧记录。`face.conversation.messages` 接受 `before_seq`，返回按序号升序排列的消息，后续请求使用 `next_before_seq`。工具历史通过 `face.conversation.tool_history` 独立读取，提交 `request_id`、`conversation_id`、可选 `cursor` 和 `limit`。工具页默认 32 条，最大 128 条，按创建时间、序号和请求 ID 升序排列，使用 `next_cursor` 向前翻页。省略续页位置表示已到最早一页。工具游标绑定会话，同一连接再次查询仍需重新授权。
+
+快照和历史页按最终 JSON 字节数和条数限制，单次响应预算为 4 MiB。超大条目保留其分页位置并返回正文预览或元数据。旧 Face 仍收到基础快照字段，可按最早消息序号继续翻页。新 Face 连接旧 Mind 时沿用原快照和消息查询。
 
 订阅命令：
 
@@ -542,7 +549,7 @@ type FaceRunCancel struct {
 
 Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取消只能通过 RemoteRun Authority 发起。
 
-后台任务取消通过 `face.task.cancel` 发起，同时要求 `face:tasks:read` 与 `face:tasks:cancel`。Gateway 校验 task 的 conversation 归属后复用 TaskService，Hand 确认取消后再次查询状态，最终 `face.result.data` 返回取消 outcome 与脱敏 task 快照。
+后台任务取消通过 `face.task.cancel` 发起，同时要求 `face:tasks:read` 与 `face:tasks:cancel`。Gateway 校验会话归属后通过 TaskService 请求取消并回查。`cancelled` 对应 Hand 已提交的取消终态，`already_done` 对应 Hand 已提交的其他终态。成功的 `face.result.data` 返回取消 outcome 与脱敏 task 快照，无法确认时保留待对账状态。
 
 ## 顺序、背压与断线
 
@@ -553,7 +560,7 @@ Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取
 保证：
 
 - accepted、相关事件和 result 按产生顺序发送。
-- 同一 `request_id` 终态只发送一次。
+- 每个活跃 Chat 的终态向已登记的连接各投递一次。主动查询与重放可重新取得原终态。
 - 同一 run 的状态不会在该连接上倒退。
 
 不保证不同 conversation 间的全局业务顺序，也不保证断线前最后一条未确认写入一定被客户端收到。
@@ -568,17 +575,24 @@ Face Gateway 必须验证 run 属于该 identity 可访问的 conversation。取
 
 ### 断线恢复
 
-Alpha 通过重新认证、安装订阅和获取快照恢复。断线期间的瞬时事件可以不完整回放，但 snapshot 必须包含权威消息、pending 状态和 run 终态。
+Face 重新认证并恢复 capability 和订阅后，以快照的 `pending_chats` 对账活跃 Chat，再用 `face.chat.stream.get` 补齐需要显示的暂存文本。命令进度通过原 Chat 回执查询。断线期间的瞬时数据可能已过期，已提交的消息可从历史分页读取。
 
 ## 幂等与并发
 
-Mind 按 Face identity 和 `request_id` 记录近期 command：
+Mind 在接纳 Chat 前以 `(principal_id, request_id)` 持久保存会话和请求摘要。同键同摘要的活跃请求可取得 `accepted`，并为当前连接登记终态投递。已提交终态在 10 分钟内可重放。摘要不匹配返回 `request_conflict`。详细结果到期后，持久绑定继续阻止原请求重新执行。Cancel 的近期重放与审批的首个裁决仍使用各自的幂等机制。
 
-- 相同 ID 和相同 payload：返回已有 accepted 或最终结果。
-- 相同 ID 和不同 payload：返回 `request_conflict`。
-- 已开始 Chat 不重复调用 LLM。
-- 已发起 cancel 不重复创建取消流程。
-- 已裁决 approval 不重复改变结果。
+显式协商 `chat_receipts.v1` 后，发起方可通过 `face.chat.receipt.get` 提交查询自己的 `request_id`、`conversation_id` 和原 Chat 的 `target_request_id`。查询要求当前身份拥有 `face:chat` 且可访问该会话。`face.result.data.state` 有六种取值。
+
+| 状态 | 含义 |
+| --- | --- |
+| `active` | Mind 仍在执行，持有原请求的客户端可原样重放以接收终态 |
+| `interrupted` | 已接纳，重启后原执行的结果待确认 |
+| `history_committed` | `history_seq` 指向已提交的最终消息，命令终态待确认 |
+| `terminal` | `result` 携带原 Chat 的已提交终态。过大的正文可依 `history_seq` 从历史读取有界预览 |
+| `expired` | 详细回执已过期，原请求仍保有去重绑定 |
+| `unknown` | 当前主体和会话没有可查回执 |
+
+客户端应保留未确认发件的输入，无法确认时由用户显式发起新请求。升级前历史可从会话读取，其执行状态由可用的历史证据确认。
 
 多个 Face 可以订阅同一 conversation。一个 Face 发起的 Chat 和 run 状态应推送给所有有权限订阅者。Face 断开默认不取消已经接受的 Chat。
 

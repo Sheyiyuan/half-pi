@@ -8,6 +8,7 @@ type principalIDKey struct{}
 type sourceKey struct{}
 type toolDetailModeKey struct{}
 type auxiliaryKey struct{}
+type faceChatCheckpointKey struct{}
 
 // WithRequestID 返回绑定稳定 request ID 的子 context。
 func WithRequestID(ctx context.Context, requestID string) context.Context {
@@ -35,6 +36,17 @@ func WithPrincipalID(ctx context.Context, principalID string) context.Context {
 func PrincipalID(ctx context.Context) string {
 	principalID, _ := ctx.Value(principalIDKey{}).(string)
 	return principalID
+}
+
+// WithFaceChatCheckpoint 为已持久接纳的 Face Chat 启用最终消息检查点。
+func WithFaceChatCheckpoint(ctx context.Context) context.Context {
+	return context.WithValue(ctx, faceChatCheckpointKey{}, true)
+}
+
+// FaceChatCheckpoint 报告 Chat 是否具备已持久接纳的回执。
+func FaceChatCheckpoint(ctx context.Context) bool {
+	checkpoint, _ := ctx.Value(faceChatCheckpointKey{}).(bool)
+	return checkpoint
 }
 
 // WithSource 返回绑定可信入口类型的子 context。

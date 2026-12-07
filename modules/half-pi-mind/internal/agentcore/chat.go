@@ -167,7 +167,8 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		}
 		c.history = append(c.history, assistantMsg)
 		if len(resp.ToolCalls) == 0 {
-			if err = c.saveSessionLocked(); err != nil {
+			if err = c.saveFinalReplyLocked(ctx); err != nil {
+				c.history = c.history[:len(c.history)-1]
 				return "", err
 			}
 		}

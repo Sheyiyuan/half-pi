@@ -134,7 +134,7 @@ summary 事件保留 `request_id`、`tool`、`args_digest` 和告警，不包含
 1. admission 写入 conversation、request、ordinal、tool、detail mode、`args_digest` 和版本化参数投影。
 2. terminal 只完成一次，写入 success、版本化结果投影、告警与完成时间。
 
-`face.snapshot.tool_history` 返回这些记录。透明记录可以按当前连接降级成 summary；summary admission 永远没有可回填的原始视图。升级前的历史消息没有展示记录，保持旧摘要，不从 message/tool 文本推测或重建参数。
+`face.snapshot.tool_history` 返回近期记录。协商 `history_pagination.v1` 后，可通过 `face.conversation.tool_history` 继续向前分页，两条路径应用相同的身份、连接详情模式和接纳模式校验。透明投影可按当前权限降级为摘要。普通消息里的 `role=tool` 返回固定摘要，旧历史中缺失投影的调用也沿用摘要。
 
 透明 admission 的 lifecycle/EventBus、REPL 控制台和文件日志可以写入同一份受展示策略约束的完整投影；summary admission 只写摘要元数据。审批审计和安全审计不走这条日志投影路径，仍只保存 digest 与结构化裁决字段。
 

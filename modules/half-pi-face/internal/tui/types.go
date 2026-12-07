@@ -77,18 +77,20 @@ type toolActivity struct {
 }
 
 type chatState struct {
-	RequestID  string
-	UserText   string
-	Sending    bool
-	Accepted   bool
-	Responses  map[int]*responseState
-	Tools      []toolActivity
-	LastSeq    int64
-	Buffered   map[int64]protocol.FaceChatDelta
-	Recovering bool
-	Terminal   bool
-	Status     protocol.FaceResultStatus
-	Error      string
+	RequestID   string
+	UserText    string
+	Sending     bool
+	Accepted    bool
+	Responses   map[int]*responseState
+	Tools       []toolActivity
+	LastSeq     int64
+	Buffered    map[int64]protocol.FaceChatDelta
+	Recovering  bool
+	Terminal    bool
+	Confirmed   bool
+	Unconfirmed bool
+	Status      protocol.FaceResultStatus
+	Error       string
 }
 
 type runOutput struct {
@@ -118,39 +120,45 @@ type toolViewportState struct {
 }
 
 type conversationState struct {
-	Summary          protocol.ConversationSummary
-	Messages         map[int]protocol.FaceMessage
-	Chats            map[string]*chatState
-	ChatOrder        []string
-	Approvals        map[string]protocol.ApprovalSummary
-	Runs             map[string]protocol.RemoteRunSummary
-	RunOutput        map[string]*runOutput
-	Tasks            map[string]protocol.TaskSummary
-	TaskLogs         map[string]*taskLog
-	TaskResults      map[string]*taskResult
-	RenderedMessages map[int]renderedMessage
-	ExpandedTool     string
-	ToolViewports    map[string]toolViewportState
-	PathReferences   map[string]protocol.FacePathReference
-	SkillReferences  map[string]protocol.FaceSkillReference
-	Draft            string
-	History          inputHistory
-	HasMore          bool
-	NextBeforeSeq    int
-	Paging           bool
-	ScrollOffset     int
-	AtBottom         bool
-	NewContent       bool
-	Notice           string
-	CompactStatus    protocol.FaceCompactStatus
-	CompactKnown     bool
+	Summary           protocol.ConversationSummary
+	Messages          map[int]protocol.FaceMessage
+	ToolHistory       map[string]historicalTool
+	Chats             map[string]*chatState
+	ChatOrder         []string
+	Approvals         map[string]protocol.ApprovalSummary
+	Runs              map[string]protocol.RemoteRunSummary
+	RunOutput         map[string]*runOutput
+	Tasks             map[string]protocol.TaskSummary
+	TaskLogs          map[string]*taskLog
+	TaskResults       map[string]*taskResult
+	RenderedMessages  map[int]renderedMessage
+	ExpandedTool      string
+	ToolViewports     map[string]toolViewportState
+	PathReferences    map[string]protocol.FacePathReference
+	SkillReferences   map[string]protocol.FaceSkillReference
+	Draft             string
+	History           inputHistory
+	HasMore           bool
+	NextBeforeSeq     int
+	Paging            bool
+	ToolNextCursor    string
+	ToolPaging        bool
+	HistoryGeneration uint64
+	HistoryDetailMode protocol.FaceDetailMode
+	ScrollOffset      int
+	AtBottom          bool
+	NewContent        bool
+	Notice            string
+	CompactStatus     protocol.FaceCompactStatus
+	CompactKnown      bool
 }
 
 func newConversation(id string) *conversationState {
 	return &conversationState{
 		Summary:  protocol.ConversationSummary{ConversationID: id},
 		Messages: make(map[int]protocol.FaceMessage), Chats: make(map[string]*chatState),
-		Approvals: make(map[string]protocol.ApprovalSummary), Runs: make(map[string]protocol.RemoteRunSummary),
+		ToolHistory: make(map[string]historicalTool),
+		Approvals:   make(map[string]protocol.ApprovalSummary), Runs: make(map[string]protocol.RemoteRunSummary),
 		RunOutput: make(map[string]*runOutput), Tasks: make(map[string]protocol.TaskSummary),
 		TaskLogs: make(map[string]*taskLog), TaskResults: make(map[string]*taskResult),
 		RenderedMessages: make(map[int]renderedMessage), ToolViewports: make(map[string]toolViewportState),

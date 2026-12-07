@@ -48,6 +48,8 @@ var (
 	ErrTaskNotOwned = fmt.Errorf("task is not owned by current session")
 	// ErrHandOffline 表示任务所属 Hand 当前离线。
 	ErrHandOffline = fmt.Errorf("task Hand is offline")
+	// ErrTaskCancelUnconfirmed 表示取消结果尚未由 Hand 持久状态确认。
+	ErrTaskCancelUnconfirmed = errors.New("task cancellation is unconfirmed")
 	// ErrTaskResultUnavailable 表示任务尚未终结或 Hand 未保留结构化结果。
 	ErrTaskResultUnavailable = fmt.Errorf("task result is unavailable")
 	// ErrTaskResultHidden 表示任务在 summary detail mode 下接纳，不能返回结构化结果。
@@ -201,51 +203,61 @@ func (s *TaskService) Get(ctx context.Context, sessionID, taskID string) (Task, 
 		return Task{}, err
 	}
 	if err := ctx.Err(); err != nil {
-		_, _ = s.markStale(task, err.Error())
+		_, _ = s.markStale(task)
 		return Task{}, err
 	}
 	peer, err := s.currentPeer(task.HandID)
 	if err != nil {
-		return s.markStale(task, "Hand offline")
+		return s.markStale(task)
 	}
 	return s.refresh(ctx, peer, task)
 }
 
 func (s *TaskService) refresh(ctx context.Context, peer *hub.Peer, task Task) (Task, error) {
+	updated, err := s.queryStatus(ctx, peer, task)
+	if err != nil {
+		_, staleErr := s.markStale(task)
+		return Task{}, errors.Join(err, staleErr)
+	}
+	if err := s.saveSnapshot(updated); err != nil {
+		return Task{}, err
+	}
+	return updated, nil
+}
+
+func (s *TaskService) queryStatus(ctx context.Context, peer *hub.Peer, task Task) (Task, error) {
 	reqID := protocol.MustNewMsgID()
 	env, err := s.call(ctx, peer, reqID, protocol.TypeTaskStatusReq, protocol.TaskStatusReq{ID: reqID, TaskID: task.TaskID})
 	if err != nil {
-		_, _ = s.markStale(task, err.Error())
 		return Task{}, err
 	}
 	if env.Type == protocol.TypeError {
-		err := decodeRemoteError(env)
-		_, _ = s.markStale(task, err.Error())
-		return Task{}, err
+		return Task{}, decodeRemoteError(env)
 	}
 	resp, err := protocol.DecodePayload[protocol.TaskStatusResp](&env)
 	if err != nil || protocol.ValidateTaskStatusResp(resp) != nil || resp.ID != reqID || resp.TaskID != task.TaskID || resp.Tool != task.Tool {
-		err := fmt.Errorf("invalid task status response")
-		_, _ = s.markStale(task, err.Error())
-		return Task{}, err
+		return Task{}, fmt.Errorf("invalid task status response")
 	}
 	task.Status, task.CreatedAt = resp.Status, time.UnixMilli(resp.CreatedAt)
 	task.StartedAt, task.FinishedAt = unixMilli(resp.StartedAt), unixMilli(resp.FinishedAt)
 	task.LogBytes, task.Truncated, task.Error = resp.LogBytes, resp.Truncated, resp.Error
 	task.Stale, task.UpdatedAt = false, time.Now()
-	if err := s.store.UpdateRemoteTask(task); err != nil {
-		return Task{}, err
-	}
-	s.notify(task)
 	return task, nil
 }
 
-func (s *TaskService) markStale(task Task, message string) (Task, error) {
-	task.Stale, task.UpdatedAt = true, time.Now()
+func (s *TaskService) saveSnapshot(task Task) error {
 	if err := s.store.UpdateRemoteTask(task); err != nil {
-		return Task{}, err
+		return err
 	}
 	s.notify(task)
+	return nil
+}
+
+func (s *TaskService) markStale(task Task) (Task, error) {
+	task.Stale, task.UpdatedAt = true, time.Now()
+	if err := s.saveSnapshot(task); err != nil {
+		return Task{}, err
+	}
 	return task, nil
 }
 
@@ -323,46 +335,53 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 // Cancel 请求 Hand 取消任务，不触发第二次交互审批。
 func (s *TaskService) Cancel(ctx context.Context, sessionID, taskID, reason string) (protocol.TaskCancelResult, error) {
 	defer s.lockTask(taskID)()
-	if err := ctx.Err(); err != nil {
-		return protocol.TaskCancelResult{}, err
-	}
 	task, err := s.authorized(taskID, sessionID)
 	if err != nil {
 		return protocol.TaskCancelResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return protocol.TaskCancelResult{}, s.cancelUnconfirmed(task, err)
 	}
 	reqID := protocol.MustNewMsgID()
 	req := protocol.TaskCancel{ID: reqID, TaskID: taskID, Reason: reason}
 	peer, err := s.currentPeer(task.HandID)
 	if err != nil {
-		return protocol.TaskCancelResult{}, err
+		return protocol.TaskCancelResult{}, s.cancelUnconfirmed(task, err)
 	}
 	env, err := s.call(ctx, peer, reqID, protocol.TypeTaskCancel, req)
 	if err != nil {
-		_, staleErr := s.markStale(task, "task cancellation outcome requires reconciliation: "+err.Error())
-		return protocol.TaskCancelResult{}, errors.Join(err, staleErr)
+		return protocol.TaskCancelResult{}, s.cancelUnconfirmed(task, err)
 	}
 	if env.Type == protocol.TypeError {
-		err := decodeRemoteError(env)
-		_, staleErr := s.markStale(task, "task cancellation outcome requires reconciliation: "+err.Error())
-		return protocol.TaskCancelResult{}, errors.Join(err, staleErr)
+		return protocol.TaskCancelResult{}, s.cancelUnconfirmed(task, decodeRemoteError(env))
 	}
 	resp, err := protocol.DecodePayload[protocol.TaskCancelResult](&env)
 	if err != nil || protocol.ValidateTaskCancelResult(resp) != nil || resp.ID != reqID || resp.TaskID != taskID {
-		err := fmt.Errorf("invalid task cancel response")
-		_, staleErr := s.markStale(task, err.Error())
-		return protocol.TaskCancelResult{}, errors.Join(err, staleErr)
+		return protocol.TaskCancelResult{}, s.cancelUnconfirmed(task, fmt.Errorf("invalid task cancel response"))
 	}
-	refreshed, reconcileErr := s.refresh(ctx, peer, task)
+	refreshed, reconcileErr := s.queryStatus(ctx, peer, task)
 	if reconcileErr != nil {
-		return resp, fmt.Errorf("task cancel acknowledged as %s but status reconciliation is stale: %w", resp.Status, reconcileErr)
+		return resp, s.cancelUnconfirmed(task, fmt.Errorf("reconcile task cancel response %s: %w", resp.Status, reconcileErr))
 	}
-	if resp.Status == protocol.TaskCancelCancelled && refreshed.Status != protocol.TaskCancelled {
-		return resp, fmt.Errorf("task cancel acknowledged but reconciled status is %s", refreshed.Status)
+	terminal := protocol.IsTerminalTaskStatus(refreshed.Status)
+	confirmed := resp.Status == protocol.TaskCancelCancelled && refreshed.Status == protocol.TaskCancelled ||
+		resp.Status == protocol.TaskCancelAlreadyDone && terminal && refreshed.Status != protocol.TaskCancelled
+	if !confirmed && (resp.Status != protocol.TaskCancelFailed || !terminal) {
+		err := fmt.Errorf("task cancel response %s has no confirmation in task status %s", resp.Status, refreshed.Status)
+		return resp, s.cancelUnconfirmed(task, err)
+	}
+	if err := s.saveSnapshot(refreshed); err != nil {
+		return resp, s.cancelUnconfirmed(task, fmt.Errorf("save reconciled task cancellation: %w", err))
 	}
 	if resp.Status == protocol.TaskCancelFailed {
 		return resp, fmt.Errorf("Hand failed to cancel task: %s", resp.Error)
 	}
 	return resp, nil
+}
+
+func (s *TaskService) cancelUnconfirmed(task Task, cause error) error {
+	_, staleErr := s.markStale(task)
+	return errors.Join(ErrTaskCancelUnconfirmed, cause, staleErr)
 }
 
 func (s *TaskService) lockTask(taskID string) func() {

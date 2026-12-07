@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -146,11 +147,18 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 	awaitAccepted(t, faceA, markerRequestID, protocol.FaceOperationChat)
 	faceA.stop(t)
 	markerApproval := awaitApproval(t, faceC, markerRequestID, "write_file")
+	faceA = startHeadlessFace(t, binaries.face, fixture.workDir, fixture.home, fixture.faceConfig["face-a"], "face-a-3")
+	faceA.send(t, protocol.TypeFaceChat, protocol.FaceChat{
+		RequestID: markerRequestID, ConversationID: conversationID, Content: markerPrompt,
+	})
+	awaitAccepted(t, faceA, markerRequestID, protocol.FaceOperationChat)
 	forbiddenResolve(t, faceB, markerApproval.ApprovalID)
 	resolveApproval(t, faceC, "resolve-marker", markerApproval.ApprovalID)
 	markerChanged := awaitRunStatus(t, faceB, markerApproval.RunID, protocol.RunSucceeded)
 	requireChatStream(t, faceB, markerRequestID, markerAnswer, 4)
 	awaitChatCompleted(t, faceB, markerRequestID)
+	markerResult := awaitResult(t, faceA, markerRequestID)
+	requireChatResult(t, markerResult, markerAnswer)
 	markerBytes, err := os.ReadFile(filepath.Join(fixture.workDir, "remote-marker.txt"))
 	if err != nil || string(markerBytes) != "written by process e2e" {
 		t.Fatalf("remote marker = %q, %v", markerBytes, err)
@@ -160,7 +168,6 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 		t.Fatalf("marker run views disagree: event=%+v get=%+v", markerChanged, markerRunView)
 	}
 
-	faceA = startHeadlessFace(t, binaries.face, fixture.workDir, fixture.home, fixture.faceConfig["face-a"], "face-a-3")
 	faceA.send(t, protocol.TypeFaceChat, protocol.FaceChat{
 		RequestID: markerRequestID, ConversationID: conversationID, Content: markerPrompt,
 	})
@@ -254,6 +261,8 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 	if runningTask.TaskID != taskApproval.RunID {
 		t.Fatalf("background task ID = %q, run ID = %q", runningTask.TaskID, taskApproval.RunID)
 	}
+	requireHandDirectoryBusy(t, binaries.hand, fixture)
+	awaitTaskStatus(t, faceB, conversationID, runningTask.TaskID, protocol.TaskRunning)
 	faceA.stop(t)
 	if err := os.WriteFile(filepath.Join(fixture.workDir, "release-background"), []byte("release\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -310,12 +319,31 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 		t.Fatalf("stop TUI: %v\n%s", err, tui.diagnostics())
 	}
 
-	faceA.stop(t)
-	faceB.stop(t)
-	faceC.stop(t)
 	if err := hand.interruptAndWait(); err != nil {
 		t.Fatalf("stop Hand: %v\n%s", err, hand.diagnostics())
 	}
+	hand = startTestProcess(t, "replacement-hand", binaries.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
+	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
+	retainedTask := awaitTaskStatus(t, faceB, conversationID, runningTask.TaskID, protocol.TaskSucceeded)
+	if retainedTask.Stale || retainedTask.FinishedAt == nil || terminalTask.FinishedAt == nil || !retainedTask.FinishedAt.Equal(*terminalTask.FinishedAt) {
+		t.Fatalf("replacement Hand task = %+v, original = %+v", retainedTask, terminalTask)
+	}
+	faceA.send(t, protocol.TypeFaceTaskCancel, protocol.FaceTaskCancel{
+		RequestID: "cancel-completed-task", ConversationID: conversationID, TaskID: retainedTask.TaskID,
+	})
+	awaitAccepted(t, faceA, "cancel-completed-task", protocol.FaceOperationTaskCancel)
+	completedCancel := awaitResult(t, faceA, "cancel-completed-task")
+	requireSuccessfulResult(t, completedCancel, protocol.FaceOperationTaskCancel)
+	cancelOutcome, err := protocol.StrictDecode[protocol.FaceTaskCancelResult](completedCancel.Data)
+	if err != nil || cancelOutcome.Outcome != string(protocol.TaskCancelAlreadyDone) || cancelOutcome.Task.Status != protocol.TaskSucceeded {
+		t.Fatalf("cancel of completed task = %+v, %v", cancelOutcome, err)
+	}
+	if err := hand.interruptAndWait(); err != nil {
+		t.Fatalf("stop replacement Hand: %v\n%s", err, hand.diagnostics())
+	}
+	faceA.stop(t)
+	faceB.stop(t)
+	faceC.stop(t)
 	if err := mind.interruptAndWait(); err != nil {
 		t.Fatalf("stop Mind: %v\n%s", err, mind.diagnostics())
 	}
@@ -335,6 +363,18 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 		rebaseCompact.SummaryID,
 		rebaseCompact.ToSeq,
 	)
+}
+
+func requireHandDirectoryBusy(t *testing.T, binary string, fixture processFixture) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), processWaitTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, binary, "--config", fixture.handConfig)
+	command.Dir, command.Env = fixture.workDir, environmentWithHome(fixture.home)
+	output, err := command.CombinedOutput()
+	if err == nil || ctx.Err() != nil || !strings.Contains(string(output), "task directory is already in use") {
+		t.Fatalf("competing Hand exit = %v\n%s", err, output)
+	}
 }
 
 func prepareProcessFixture(t *testing.T, root string) processFixture {
@@ -362,7 +402,7 @@ func prepareProcessFixture(t *testing.T, root string) processFixture {
 		"face-a": {
 			protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeSessionsWrite,
 			protocol.FaceScopeRunsRead, protocol.FaceScopeRunsCancel, protocol.FaceScopeRunsOutput, protocol.FaceScopeHandsRead,
-			protocol.FaceScopeTasksRead,
+			protocol.FaceScopeTasksRead, protocol.FaceScopeTasksCancel,
 		},
 		"face-b": {
 			protocol.FaceScopeChat, protocol.FaceScopeSessionsRead, protocol.FaceScopeRunsRead,

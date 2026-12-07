@@ -406,18 +406,13 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 		sections = append(sections, content)
 		line += strings.Count(content, "\n") + 1
 	}
-	persistedTools := make(map[string]int)
+	tools := conversation.sortedToolHistory()
+	nextTool := 0
 	for _, message := range conversation.sortedMessages() {
-		if message.Role == "tool" && message.RequestID != "" {
-			if chat := conversation.Chats[message.RequestID]; chat != nil {
-				index := persistedTools[message.RequestID]
-				if index < len(chat.Tools) {
-					key := toolKey(message.RequestID, &chat.Tools[index], index)
-					appendSection(m.renderTool(conversation, &chat.Tools[index], key), key)
-					persistedTools[message.RequestID] = index + 1
-					continue
-				}
-			}
+		for nextTool < len(tools) && !tools[nextTool].createdAt.After(message.CreatedAt) {
+			tool := &tools[nextTool].activity
+			appendSection(m.renderTool(conversation, tool, tool.Key), tool.Key)
+			nextTool++
 		}
 		label := strings.ToUpper(message.Role)
 		content := message.Content
@@ -427,6 +422,10 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			content = ansi.Wrap(content, width, " \t-")
 		}
 		appendSection(roleLabel(label)+"\n"+content, "")
+	}
+	for _, record := range tools[nextTool:] {
+		tool := record.activity
+		appendSection(m.renderTool(conversation, &tool, tool.Key), tool.Key)
 	}
 	seen := make(map[string]struct{}, len(conversation.ChatOrder))
 	for _, requestID := range conversation.ChatOrder {
@@ -460,9 +459,6 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			}
 			appendSection(roleLabel("HALF-PI")+"\n"+content, "")
 			for toolIndex, tool := range chat.Tools {
-				if toolIndex < persistedTools[requestID] {
-					continue
-				}
 				if tool.AfterResponse == index {
 					key := toolKey(requestID, &chat.Tools[toolIndex], toolIndex)
 					appendSection(m.renderTool(conversation, &chat.Tools[toolIndex], key), key)
@@ -470,9 +466,6 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 			}
 		}
 		for toolIndex, tool := range chat.Tools {
-			if toolIndex < persistedTools[requestID] {
-				continue
-			}
 			if tool.AfterResponse == 0 {
 				key := toolKey(requestID, &chat.Tools[toolIndex], toolIndex)
 				appendSection(m.renderTool(conversation, &chat.Tools[toolIndex], key), key)

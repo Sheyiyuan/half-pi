@@ -1,11 +1,13 @@
 package agentcore
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"strings"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
@@ -21,6 +23,21 @@ func (c *Core) saveSessionLocked() error {
 }
 
 func (c *Core) saveSessionLockedWithPending(pending *ToolBatchPending) error {
+	return c.saveSessionLockedWithCheckpoint(pending, "", "")
+}
+
+func (c *Core) saveFinalReplyLocked(ctx context.Context) error {
+	if requestctx.FaceChatCheckpoint(ctx) {
+		principalID, requestID := requestctx.PrincipalID(ctx), requestctx.RequestID(ctx)
+		if principalID == "" || requestID == "" {
+			return fmt.Errorf("Face Chat checkpoint requires a principal and request ID")
+		}
+		return c.saveSessionLockedWithCheckpoint(nil, principalID, requestID)
+	}
+	return c.saveSessionLocked()
+}
+
+func (c *Core) saveSessionLockedWithCheckpoint(pending *ToolBatchPending, principalID, requestID string) error {
 	c.stateMu.RLock()
 	storage, sessionID := c.store, c.sessionID
 	c.stateMu.RUnlock()
@@ -51,9 +68,12 @@ func (c *Core) saveSessionLockedWithPending(pending *ToolBatchPending) error {
 	}
 	var appendErr error
 	var appendResult store.CompactPendingResult
-	if pending != nil {
+	switch {
+	case principalID != "":
+		appendErr = storage.AppendMessagesWithFaceChatReply(sessionID, c.persistedSeq, newMessages, principalID, requestID)
+	case pending != nil:
 		appendResult, appendErr = storage.AppendMessagesWithCompactPending(sessionID, c.persistedSeq, newMessages, pending.ID, pending.Event)
-	} else {
+	default:
 		appendErr = storage.AppendMessages(sessionID, c.persistedSeq, newMessages)
 	}
 	if appendErr != nil {
