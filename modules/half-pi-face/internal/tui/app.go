@@ -153,7 +153,11 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 		if conversation != nil && conversation.Reports.synced && m.state == stateReady {
 			cmd, _ = m.catchUpReports(conversation)
 		}
-		return m, tea.Batch(cmd, reportPoll(m.generation))
+		var works tea.Cmd
+		if m.state == stateReady && m.overlay == overlayActivity && m.activityTab == tabWorks {
+			works = m.refreshWorkView()
+		}
+		return m, tea.Batch(cmd, works, reportPoll(m.generation))
 	case completionDebounceMsg:
 		if msg.generation != m.generation || msg.serial != m.completionQuery.Serial || m.completionQuery.Kind != completionPath {
 			return m, nil
@@ -219,6 +223,7 @@ func (m *Model) disconnect(cause error) tea.Cmd {
 	m.clearHistoryDetails()
 	m.resetReports()
 	m.resetDelegations()
+	m.resetWorks()
 	m.refreshViewport(false)
 	m.status = "Disconnected"
 	if cause != nil && !strings.Contains(strings.ToLower(cause.Error()), "closed") {
@@ -567,6 +572,11 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 		m.openDelegationApproval()
 		return m, nil, true
 	}
+	if m.overlay == overlayActivity && m.activityTab == tabWorks {
+		if cmd, consumed := m.handleWorkActivityKey(key); consumed {
+			return m, cmd, true
+		}
+	}
 	if m.overlay == overlayActivity && m.activityDetail {
 		switch key {
 		case "enter":
@@ -649,7 +659,9 @@ func (m *Model) handleOverlayKey(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) { //
 			}
 			return m, nil, true
 		case overlayActivity:
-			m.activityDetail = true
+			if m.activityTab != tabWorks {
+				m.activityDetail = true
+			}
 			m.activityViewport.GotoTop()
 			cmd, err := m.activateActivitySelection()
 			m.setCommandError(err)

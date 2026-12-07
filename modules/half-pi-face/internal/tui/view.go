@@ -197,6 +197,9 @@ func (m *Model) renderActivity() string {
 	lines := []string{strings.Join(tabLabels, " "), ""}
 	ids := m.activityIDs()
 	conversation := m.activeConversation()
+	if m.activityTab == tabWorks && conversation != nil {
+		lines[1] = m.workActions(conversation)
+	}
 	start, end := m.activityListWindow(len(ids))
 	for index := start; index < end; index++ {
 		id := ids[index]
@@ -227,6 +230,8 @@ func (m *Model) renderActivity() string {
 			line = reportLabel(conversation.Reports.byID[id])
 		case tabDelegations:
 			line = delegationLabel(conversation.Delegations.byID[id])
+		case tabWorks:
+			line = workLabel(conversation.Works.get(id), id)
 		}
 		lines = append(lines, selectableLine(line, index == m.selectedActivity))
 	}
@@ -267,6 +272,8 @@ func (m *Model) renderActivityDetail(id string) string {
 		return m.renderReportDetail(conversation, conversation.Reports.byID[id])
 	case tabDelegations:
 		return m.renderDelegationDetail(conversation, conversation.Delegations.byID[id])
+	case tabWorks:
+		return m.renderWorkDetail(conversation, id)
 	case tabApprovals:
 		approval := conversation.Approvals[id]
 		return fmt.Sprintf("%sTool: %s\nReason: %s\nExpires: %s", renderApprovalBinding(approval.Delegation),
