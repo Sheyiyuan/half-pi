@@ -22,7 +22,8 @@ func (s *Store) AdvanceWorkDelegations(ctx context.Context, now time.Time, limit
 	}
 	type key struct{ conversation, work string }
 	rows, err := s.db.QueryContext(ctx, `SELECT w.conversation_id, w.work_id FROM works w
-		WHERE w.status IN ('queued', 'running') AND NOT EXISTS (
+		LEFT JOIN work_controls c ON c.work_id = w.work_id
+		WHERE w.status IN ('queued', 'running') AND COALESCE(c.control_state, '') <> 'paused' AND NOT EXISTS (
 			SELECT 1 FROM work_attempts a JOIN delegations d ON d.delegation_id = a.delegation_id
 			WHERE a.work_id = w.work_id AND a.status = 'running'
 				AND d.status IN ('queued', 'running', 'awaiting_approval'))
@@ -73,7 +74,7 @@ func (s *Store) advanceWorkDelegations(ctx context.Context, conversationID, work
 	}
 	defer tx.Rollback()
 	record, err := getWork(ctx, tx, conversationID, workID)
-	if errors.Is(err, work.ErrNotFound) || err == nil && record.Status.Terminal() {
+	if errors.Is(err, work.ErrNotFound) || err == nil && (record.Status.Terminal() || record.ControlState == work.ControlPaused) {
 		return delegation.Record{}, reports.Report{}, nil
 	}
 	if err != nil {
@@ -95,32 +96,13 @@ func (s *Store) advanceWorkDelegations(ctx context.Context, conversationID, work
 
 func advanceWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time,
 	allowed func(context.Context, string, string) bool) (delegation.Record, reports.Report, error) {
-	for _, step := range record.Steps {
-		if step.Status != work.StepRunning {
-			continue
-		}
-		child, err := readWorkAttemptDelegation(ctx, tx, record, step)
-		if err != nil {
-			return delegation.Record{}, reports.Report{}, err
-		}
-		if !child.Status.Terminal() {
-			return delegation.Record{}, reports.Report{}, nil
-		}
-		result := work.StepFailed
-		switch child.Status {
-		case delegation.StatusSucceeded:
-			result = work.StepSucceeded
-		case delegation.StatusInterrupted, delegation.StatusCancelled:
-			result = work.StepInterrupted
-		}
-		if err := finishWorkAttempt(ctx, tx, record, step.Ordinal, step.Attempt.ID, result, child.ReportID, now); err != nil {
-			return delegation.Record{}, reports.Report{}, err
-		}
-		record, err = getWork(ctx, tx, record.ConversationID, record.ID)
-		if err != nil {
-			return delegation.Record{}, reports.Report{}, err
-		}
-		break
+	if record.ControlState == work.ControlStopping {
+		report, err := settleWorkTakeover(ctx, tx, record, now)
+		return delegation.Record{}, report, err
+	}
+	record, child, err := settleWorkAttempt(ctx, tx, record, now)
+	if err != nil || child.ID != "" && !child.Status.Terminal() {
+		return delegation.Record{}, reports.Report{}, err
 	}
 	for _, step := range record.Steps {
 		switch step.Status {
@@ -133,7 +115,11 @@ func advanceWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time
 			report, err := finishWorkReport(ctx, tx, record, work.StatusInterrupted, now)
 			return delegation.Record{}, report, err
 		case work.StepPending:
-			queued, err := enqueueWorkStep(ctx, tx, record, step, now, allowed)
+			if !allowed(ctx, record.ConversationID, record.PrincipalID) {
+				report, err := finishWorkReport(ctx, tx, record, work.StatusFailed, now)
+				return delegation.Record{}, report, err
+			}
+			queued, err := enqueueWorkStep(ctx, tx, record, step, now)
 			switch {
 			case errors.Is(err, delegation.ErrQueueFull), errors.Is(err, delegation.ErrPrincipalQuota):
 				return delegation.Record{}, reports.Report{}, nil
@@ -151,11 +137,36 @@ func advanceWorkTx(ctx context.Context, tx *sql.Tx, record work.Record, now time
 	return delegation.Record{}, report, err
 }
 
-func enqueueWorkStep(ctx context.Context, tx *sql.Tx, record work.Record, step work.Step, now time.Time,
-	allowed func(context.Context, string, string) bool) (delegation.Record, error) {
-	if !allowed(ctx, record.ConversationID, record.PrincipalID) {
-		return delegation.Record{}, work.ErrForbidden
+// settleWorkAttempt 对账当前尝试，结束时只使用已写入子委派报告的结果。
+func settleWorkAttempt(ctx context.Context, tx *sql.Tx, record work.Record, now time.Time) (work.Record, delegation.Record, error) {
+	for _, step := range record.Steps {
+		if step.Status != work.StepRunning {
+			continue
+		}
+		child, err := readWorkAttemptDelegation(ctx, tx, record, step)
+		if err != nil {
+			return work.Record{}, delegation.Record{}, err
+		}
+		if !child.Status.Terminal() {
+			return record, child, nil
+		}
+		result := work.StepFailed
+		switch child.Status {
+		case delegation.StatusSucceeded:
+			result = work.StepSucceeded
+		case delegation.StatusInterrupted, delegation.StatusCancelled:
+			result = work.StepInterrupted
+		}
+		if err := finishWorkAttempt(ctx, tx, record, step.Ordinal, step.Attempt.ID, result, child.ReportID, now); err != nil {
+			return work.Record{}, delegation.Record{}, err
+		}
+		record, err = getWork(ctx, tx, record.ConversationID, record.ID)
+		return record, child, err
 	}
+	return record, delegation.Record{}, nil
+}
+
+func enqueueWorkStep(ctx context.Context, tx *sql.Tx, record work.Record, step work.Step, now time.Time) (delegation.Record, error) {
 	if err := verifyWorkPrincipal(ctx, tx, record.PrincipalID, record.ConversationID, record.GroupID); err != nil {
 		return delegation.Record{}, err
 	}
@@ -222,7 +233,7 @@ func verifyWorkStepSource(ctx context.Context, tx *sql.Tx, record work.Record, s
 	return nil
 }
 
-func verifyWorkDelegation(ctx context.Context, tx *sql.Tx, child delegation.Record) error {
+func verifyWorkDelegation(ctx context.Context, tx *sql.Tx, child delegation.Record, finishing bool) error {
 	record, err := getWork(ctx, tx, child.Parent.ConversationID, child.WorkOrigin.WorkID)
 	if errors.Is(err, work.ErrNotFound) {
 		return delegation.ErrForbidden
@@ -230,7 +241,8 @@ func verifyWorkDelegation(ctx context.Context, tx *sql.Tx, child delegation.Reco
 	if err != nil {
 		return err
 	}
-	if record.Status != work.StatusRunning || child.WorkOrigin.Step < work.FailedStepOrdinal ||
+	if record.Status != work.StatusRunning || (record.ControlState != "" && !(finishing && record.ControlState == work.ControlStopping)) ||
+		child.WorkOrigin.Step < work.FailedStepOrdinal ||
 		child.WorkOrigin.Step > work.BaselineStepOrdinal {
 		return delegation.ErrForbidden
 	}

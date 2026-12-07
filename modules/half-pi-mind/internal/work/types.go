@@ -3,6 +3,7 @@ package work
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +50,44 @@ func (a Admission) CanonicalDigest() string {
 	}, "\x00"))
 }
 
+// ControlAction 是工作发起主体可以显式提交的控制操作。
+type ControlAction string
+
+const (
+	// ControlTakeover 停止当前执行及自动推进，等待安全接管。
+	ControlTakeover ControlAction = "takeover"
+	// ControlResume 从已确认停止的工作继续读取原来源。
+	ControlResume ControlAction = "resume"
+)
+
+// ControlState 是独立于工作生命周期的接管状态。
+type ControlState string
+
+const (
+	// ControlStopping 表示已持久记录接管意图，正在等待子委派收束。
+	ControlStopping ControlState = "stopping"
+	// ControlPaused 表示当前没有未确认的执行，等待显式继续。
+	ControlPaused ControlState = "paused"
+)
+
+// ControlRequest 绑定当前主体对一个工作版本的控制操作。
+type ControlRequest struct {
+	ConversationID  string
+	GroupID         string
+	PrincipalID     string
+	RequestID       string
+	WorkID          string
+	ExpectedVersion int64
+	Action          ControlAction
+}
+
+// CanonicalDigest 对已经校验的控制请求计算可重放的语义摘要。
+func (r ControlRequest) CanonicalDigest() string {
+	return lifecycle.HashString(strings.Join([]string{
+		"work.control.v1", r.ConversationID, r.GroupID, r.WorkID, string(r.Action), strconv.FormatInt(r.ExpectedVersion, 10),
+	}, "\x00"))
+}
+
 // Status 是整个工作的持久状态。
 type Status string
 
@@ -86,6 +125,7 @@ type Record struct {
 	RequestID      string
 	IntentDigest   string
 	Status         Status
+	ControlState   ControlState
 	Version        int64
 	ReportID       string
 	CreatedAt      time.Time

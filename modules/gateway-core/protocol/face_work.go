@@ -33,11 +33,13 @@ type FaceWorkGet struct {
 
 // FaceWork 是工作单的持久状态投影。
 type FaceWork struct {
-	WorkID   string         `json:"work_id"`
-	Version  int64          `json:"version"`
-	Status   string         `json:"status"`
-	ReportID string         `json:"report_id,omitempty"`
-	Steps    []FaceWorkStep `json:"steps"`
+	WorkID         string         `json:"work_id"`
+	Version        int64          `json:"version"`
+	Status         string         `json:"status"`
+	ReportID       string         `json:"report_id,omitempty"`
+	ControlState   string         `json:"control_state,omitempty"`
+	ControlAllowed bool           `json:"control_allowed,omitempty"`
+	Steps          []FaceWorkStep `json:"steps"`
 }
 
 // FaceWorkStep 投影单设备步骤及当前权限可见的证据。
@@ -80,9 +82,15 @@ func validateFaceWork(v FaceWork) error {
 		if v.ReportID != "" {
 			return fmt.Errorf("active work must not have a terminal report")
 		}
+		if v.ControlState != "" && v.ControlState != "stopping" && v.ControlState != "paused" {
+			return fmt.Errorf("invalid work control state")
+		}
 	case "succeeded", "failed", "interrupted":
 		if !validFaceReportID(v.ReportID, MaxFaceReportIDBytes) {
 			return fmt.Errorf("terminal work report is required")
+		}
+		if v.ControlState != "" || v.ControlAllowed {
+			return fmt.Errorf("terminal work cannot be controlled")
 		}
 	default:
 		return fmt.Errorf("invalid work status")
