@@ -403,6 +403,7 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_lifecycle_outbox_due ON lifecycle_outbox(delivered_at, dead_letter_at, available_at)`,
 		delegationsSchema,
+		workSchema,
 	}
 	for _, stmt := range statements {
 		if _, err := s.db.Exec(stmt); err != nil {

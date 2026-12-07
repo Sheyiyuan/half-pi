@@ -48,9 +48,9 @@ const selectDelegation = `SELECT delegation_id, status, conversation_id, group_i
 	COALESCE((SELECT expires_at FROM approval_audits WHERE approval_audits.approval_id = delegations.approval_id), 0),
 	COALESCE((SELECT CASE WHEN status = 'pending' THEN 'pending'
 		WHEN status = 'resolved' AND decision = 'allow_once' THEN 'granted' ELSE '' END
-		FROM approval_audits WHERE approval_audits.approval_id = delegations.approval_id), ''), rule_origin FROM delegations`
+		FROM approval_audits WHERE approval_audits.approval_id = delegations.approval_id), ''), rule_origin, work_origin FROM delegations`
 
-const selectDelegationByParent = selectDelegation + ` WHERE conversation_id = ? AND parent_chat_id = ? AND group_id = ? AND principal_id = ? AND parent_request_id = ? AND rule_origin = ''`
+const selectDelegationByParent = selectDelegation + ` WHERE conversation_id = ? AND parent_chat_id = ? AND group_id = ? AND principal_id = ? AND parent_request_id = ? AND rule_origin = '' AND work_origin = ''`
 
 // GetDelegationByParent 按原 Chat 主体和已持久化的会话关联 ID 读取委派。
 func (s *Store) GetDelegationByParent(ctx context.Context, parent delegation.Parent) (delegation.Record, error) {
@@ -118,7 +118,7 @@ func (s *Store) AdmitDelegation(ctx context.Context, input delegation.Admission)
 
 func validateDelegationStorageInput(input delegation.Admission) error {
 	parent := input.Parent
-	if parent.ConversationID == "" || parent.GroupID == "" || parent.ChatID == "" || parent.RequestID == "" ||
+	if input.WorkOrigin != nil || parent.ConversationID == "" || parent.GroupID == "" || parent.ChatID == "" || parent.RequestID == "" ||
 		parent.PrincipalID == "" || parent.CallSeq < 1 || input.Grant.HandID == "" || len(input.Grant.TaskIDs) == 0 ||
 		input.Request.Brief == "" || len(input.Request.Brief) > delegation.MaxBriefBytes || !utf8.ValidString(input.Request.Brief) ||
 		input.Meta.TraceID == "" || input.Meta.SpanID == "" {
@@ -199,6 +199,9 @@ func verifyDelegationTasks(ctx context.Context, tx *sql.Tx, conversationID strin
 }
 
 func insertQueuedDelegation(ctx context.Context, tx *sql.Tx, input delegation.Admission, origin *delegation.RuleOrigin) (delegation.Record, error) {
+	if origin != nil && input.WorkOrigin != nil {
+		return delegation.Record{}, delegation.ErrInvalid
+	}
 	id, err := protocol.NewMsgID()
 	if err != nil {
 		return delegation.Record{}, fmt.Errorf("generate delegation ID: %w", err)
@@ -213,7 +216,7 @@ func insertQueuedDelegation(ctx context.Context, tx *sql.Tx, input delegation.Ad
 	}
 	createdAt := time.Now().UTC().Truncate(time.Millisecond)
 	parent := input.Parent
-	parentKey, requestKey, originJSON := parent.ChatID, parent.RequestID, ""
+	parentKey, requestKey, ruleJSON, workJSON := parent.ChatID, parent.RequestID, "", ""
 	if origin != nil {
 		// 控制字符保留给数据库键，规则来源对 Face 从独立字段投影。
 		parentKey, requestKey = "\x01rule/"+origin.TriggerID, origin.TriggerID
@@ -221,16 +224,24 @@ func insertQueuedDelegation(ctx context.Context, tx *sql.Tx, input delegation.Ad
 		if err != nil {
 			return delegation.Record{}, fmt.Errorf("encode rule origin: %w", err)
 		}
-		originJSON = string(encoded)
+		ruleJSON = string(encoded)
+	}
+	if origin := input.WorkOrigin; origin != nil {
+		parentKey, requestKey = "\x00work/"+origin.AttemptID, origin.AttemptID
+		encoded, err := json.Marshal(origin)
+		if err != nil {
+			return delegation.Record{}, fmt.Errorf("encode work origin: %w", err)
+		}
+		workJSON = string(encoded)
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO delegations (
 		delegation_id, status, conversation_id, group_id, parent_chat_id, parent_request_id, principal_id, call_seq,
-		intent_digest, hand_id, workspace_digest, task_ids, brief, budget, catalog_revision, catalog_digest, detail_mode, created_at, rule_origin
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		intent_digest, hand_id, workspace_digest, task_ids, brief, budget, catalog_revision, catalog_digest, detail_mode, created_at, rule_origin, work_origin
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		id, delegation.StatusQueued, parent.ConversationID, parent.GroupID, parentKey, requestKey,
 		parent.PrincipalID, parent.CallSeq, input.IntentDigest, input.Grant.HandID, input.Grant.WorkspaceDigest,
 		string(taskIDs), input.Request.Brief, string(budget), input.CatalogVersion.Revision, input.CatalogVersion.Digest,
-		input.DetailMode, createdAt.UnixMilli(), originJSON)
+		input.DetailMode, createdAt.UnixMilli(), ruleJSON, workJSON)
 	if err != nil {
 		return delegation.Record{}, fmt.Errorf("insert queued delegation: %w", err)
 	}
@@ -241,20 +252,20 @@ func insertQueuedDelegation(ctx context.Context, tx *sql.Tx, input delegation.Ad
 	return delegation.Record{
 		ID: id, Status: delegation.StatusQueued, Parent: parent, Grant: input.Grant,
 		Request: input.Request, IntentDigest: input.IntentDigest, CatalogVersion: input.CatalogVersion,
-		DetailMode: input.DetailMode, CreatedAt: createdAt, Sequence: sequence, Version: 1, RuleOrigin: origin,
+		DetailMode: input.DetailMode, CreatedAt: createdAt, Sequence: sequence, Version: 1, RuleOrigin: origin, WorkOrigin: input.WorkOrigin,
 	}, nil
 }
 
 func scanDelegation(row scanner) (delegation.Record, error) {
 	var result delegation.Record
-	var taskIDs, budget, workerResult, originJSON string
+	var taskIDs, budget, workerResult, ruleJSON, workJSON string
 	var createdAt, startedAt, cancelRequestedAt, finishedAt, approvalExpiresAt int64
 	err := row.Scan(&result.ID, &result.Status, &result.Parent.ConversationID, &result.Parent.GroupID,
 		&result.Parent.ChatID, &result.Parent.RequestID, &result.Parent.PrincipalID, &result.Parent.CallSeq,
 		&result.IntentDigest, &result.Grant.HandID, &result.Grant.WorkspaceDigest, &taskIDs, &result.Request.Brief,
 		&budget, &result.CatalogVersion.Revision, &result.CatalogVersion.Digest, &result.DetailMode, &createdAt,
 		&result.Sequence, &result.Version, &startedAt, &cancelRequestedAt, &finishedAt, &result.Reason, &result.ReportID, &workerResult,
-		&result.ApprovalID, &approvalExpiresAt, &result.ApprovalState, &originJSON)
+		&result.ApprovalID, &approvalExpiresAt, &result.ApprovalState, &ruleJSON, &workJSON)
 	if errors.Is(err, sql.ErrNoRows) {
 		return delegation.Record{}, delegation.ErrNotFound
 	}
@@ -272,9 +283,15 @@ func scanDelegation(row scanner) (delegation.Record, error) {
 			return delegation.Record{}, fmt.Errorf("decode delegation worker result: %w", err)
 		}
 	}
-	if originJSON != "" {
-		if err := json.Unmarshal([]byte(originJSON), &result.RuleOrigin); err != nil || result.RuleOrigin == nil {
+	if ruleJSON != "" {
+		if err := json.Unmarshal([]byte(ruleJSON), &result.RuleOrigin); err != nil || result.RuleOrigin == nil {
 			return delegation.Record{}, fmt.Errorf("decode rule delegation origin")
+		}
+		result.Parent.ChatID, result.Parent.RequestID = "", ""
+	}
+	if workJSON != "" {
+		if err := json.Unmarshal([]byte(workJSON), &result.WorkOrigin); err != nil || result.WorkOrigin == nil || result.RuleOrigin != nil {
+			return delegation.Record{}, fmt.Errorf("decode work delegation origin")
 		}
 		result.Parent.ChatID, result.Parent.RequestID = "", ""
 	}

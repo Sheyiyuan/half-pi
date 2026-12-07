@@ -27,6 +27,7 @@ func (s *Store) migrateDelegationExecution() error {
 		{"report_id", "TEXT NOT NULL DEFAULT ''"},
 		{"worker_result", "TEXT NOT NULL DEFAULT ''"},
 		{"approval_id", "TEXT NOT NULL DEFAULT ''"},
+		{"work_origin", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		if err := s.addColumnIfNotExists("delegations", column.name, column.definition); err != nil {
 			return fmt.Errorf("migrate delegation %s: %w", column.name, err)

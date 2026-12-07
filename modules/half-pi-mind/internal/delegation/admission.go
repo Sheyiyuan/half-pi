@@ -85,6 +85,7 @@ type Admission struct {
 	CatalogVersion executor.CatalogVersion
 	DetailMode     protocol.FaceDetailMode
 	Meta           corelifecycle.Meta
+	WorkOrigin     *WorkOrigin
 }
 
 // ApprovalState 标识当前委派审批的持久裁决状态。
@@ -120,6 +121,7 @@ type Record struct {
 	ApprovalState     ApprovalState
 	Result            *Result
 	RuleOrigin        *RuleOrigin
+	WorkOrigin        *WorkOrigin
 }
 
 // RuleOrigin 保存规则触发的来源和被冻结的证据授权上限。
@@ -127,6 +129,13 @@ type RuleOrigin struct {
 	RuleID, TriggerID, SourceReportID string
 	RuleRevision, GrantRevision       int64
 	AllowResult                       bool
+}
+
+// WorkOrigin 绑定一次委派与同一工作的唯一一次步骤尝试。
+type WorkOrigin struct {
+	WorkID    string
+	AttemptID string
+	Step      int
 }
 
 // Repository 为首次接纳和幂等重放提供同一个原子提交入口。

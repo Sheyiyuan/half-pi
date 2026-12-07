@@ -14,6 +14,7 @@ const (
 	SubjectApproval    SubjectKind = "approval"
 	SubjectDelegation  SubjectKind = "delegation"
 	SubjectRuleTrigger SubjectKind = "rule_trigger"
+	SubjectWork        SubjectKind = "work"
 )
 
 // ReportKind 标识同一主体的一类报告。
@@ -24,6 +25,7 @@ const (
 	KindApprovalActionRequired ReportKind = "approval_action_required"
 	KindDelegationTerminal     ReportKind = "delegation_terminal"
 	KindRuleMatch              ReportKind = "rule_match"
+	KindWorkTerminal           ReportKind = "work_terminal"
 )
 
 // Outcome 是允许写入报告的固定结论码。
@@ -82,6 +84,7 @@ type Query struct {
 	DelegationGroupID      string
 	IncludeRuleDelegations bool
 	RuleGroupID            string
+	WorkGroupID            string
 	Before                 string
 	After                  string
 	Limit                  int

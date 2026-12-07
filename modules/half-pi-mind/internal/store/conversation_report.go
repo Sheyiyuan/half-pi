@@ -88,6 +88,11 @@ func validateConversationReport(report reports.Report) error {
 			len(report.Evidence) != 1 || report.Evidence[0].Kind != reports.EvidenceTaskStatus {
 			return fmt.Errorf("invalid rule match report")
 		}
+	case reports.SubjectWork:
+		if report.ReportKind != reports.KindWorkTerminal ||
+			(report.Outcome != reports.OutcomeSucceeded && report.Outcome != reports.OutcomeFailed && report.Outcome != reports.OutcomeInterrupted) {
+			return fmt.Errorf("invalid work report")
+		}
 	default:
 		return fmt.Errorf("invalid report subject kind")
 	}
@@ -109,7 +114,7 @@ func validateConversationReport(report reports.Report) error {
 			(ref.Kind == reports.EvidenceRun || ref.Kind == reports.EvidenceTaskLog || ref.Kind == reports.EvidenceTaskResult || ref.Kind == reports.EvidenceTaskStatus) {
 			continue
 		}
-		if report.SubjectKind == reports.SubjectRuleTrigger && ref.Kind == reports.EvidenceTaskStatus {
+		if (report.SubjectKind == reports.SubjectRuleTrigger || report.SubjectKind == reports.SubjectWork) && ref.Kind == reports.EvidenceTaskStatus {
 			continue
 		}
 		return fmt.Errorf("invalid report evidence type")
@@ -213,15 +218,20 @@ func (s *Store) ListConversationReports(ctx context.Context, query reports.Query
 			SELECT 1 FROM delegations d JOIN sessions s ON s.id = d.conversation_id AND s.group_id = d.group_id
 			WHERE d.delegation_id = conversation_reports.subject_id AND d.conversation_id = conversation_reports.conversation_id
 			AND d.group_id = ?)) AND (? OR NOT EXISTS (
-				SELECT 1 FROM delegations d WHERE d.delegation_id = conversation_reports.subject_id AND d.rule_origin <> '')))
+				SELECT 1 FROM delegations d WHERE d.delegation_id = conversation_reports.subject_id AND d.rule_origin <> ''))
+			AND NOT EXISTS (SELECT 1 FROM delegations d WHERE d.delegation_id = conversation_reports.subject_id AND d.work_origin <> ''))
 		OR (? AND subject_kind = 'rule_trigger' AND EXISTS (
 			SELECT 1` + ruleTriggerScopeJoin + `
 			WHERE rt.id = conversation_reports.subject_id AND rt.conversation_id = conversation_reports.conversation_id
-			AND rt.group_id = ?)))`
+			AND rt.group_id = ?)) OR (? AND subject_kind = 'work' AND EXISTS (
+			SELECT 1 FROM works w JOIN sessions s ON s.id = w.conversation_id AND s.group_id = w.group_id
+			WHERE w.work_id = conversation_reports.subject_id AND w.conversation_id = conversation_reports.conversation_id
+			AND (? = '' OR w.group_id = ?))))`
 	args := []any{query.ConversationID, slices.Contains(query.VisibleKinds, reports.SubjectTask),
 		slices.Contains(query.VisibleKinds, reports.SubjectApproval), slices.Contains(query.VisibleKinds, reports.SubjectDelegation),
 		query.DelegationGroupID, query.DelegationGroupID, query.IncludeRuleDelegations,
-		slices.Contains(query.VisibleKinds, reports.SubjectRuleTrigger), query.RuleGroupID}
+		slices.Contains(query.VisibleKinds, reports.SubjectRuleTrigger), query.RuleGroupID,
+		slices.Contains(query.VisibleKinds, reports.SubjectWork), query.WorkGroupID, query.WorkGroupID}
 	sqlQuery := selectConversationReport + filter
 	anchor := query.Before
 	comparison, ordering := " AND sequence < ?", " ORDER BY sequence DESC LIMIT ?"
