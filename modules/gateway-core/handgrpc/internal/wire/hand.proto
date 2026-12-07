@@ -1,0 +1,223 @@
+syntax = "proto3";
+
+package halfpi.hand.v1;
+
+option go_package = "github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc/internal/wire";
+
+service HandGateway {
+  // Hand 先发送 Hello，Mind 认证并返回 Ready 后才可收发业务消息。
+  rpc Connect(stream HandMessage) returns (stream MindMessage);
+}
+
+message HandMessage {
+  oneof body {
+    Hello hello = 1;
+    RunAccepted run_accepted = 2;
+    RunRejected run_rejected = 3;
+    RunProgress run_progress = 4;
+    RunResult run_result = 5;
+    RunCancelResult run_cancel_result = 6;
+    DeviceInfoResult device_info_result = 7;
+    TaskStatusResult task_status_result = 8;
+    TaskLogResult task_log_result = 9;
+    TaskResult task_result = 10;
+    TaskCancelResult task_cancel_result = 11;
+    HandEvent event = 12;
+    RequestError error = 13;
+  }
+}
+
+message MindMessage {
+  oneof body {
+    Ready ready = 1;
+    Run run = 2;
+    RunCancel run_cancel = 3;
+    DeviceInfoRequest device_info_request = 4;
+    TaskRequest task_status_request = 5;
+    TaskLogRequest task_log_request = 6;
+    TaskRequest task_result_request = 7;
+    TaskCancel task_cancel = 8;
+    RequestError error = 9;
+  }
+}
+
+message Hello {
+  string label = 1;
+  string token = 2;
+  string application_key = 3;
+  DeviceInfo info = 4;
+}
+
+message DeviceInfo {
+  string os = 1;
+  string arch = 2;
+  string hostname = 3;
+  string work_dir = 4;
+}
+
+message Ready {
+  string session_id = 1;
+}
+
+message Run {
+  string run_id = 1;
+  string tool = 2;
+  // 工具参数是 JSON 对象。保留 JSON 数值语义供双方计算审批摘要。
+  bytes args_json = 3;
+  int64 deadline_at = 4;
+  Approval approval = 5;
+  BackgroundOptions background = 6;
+}
+
+message Approval {
+  bool approved = 1;
+  string source = 2;
+  string mode = 3;
+  string approver = 4;
+  string reason = 5;
+  bool one_shot = 6;
+  string args_digest = 7;
+  int64 approved_at = 8;
+  int64 expires_at = 9;
+}
+
+message BackgroundOptions {
+  string task_id = 1;
+  int64 max_runtime_ms = 2;
+}
+
+message RunAccepted {
+  string run_id = 1;
+  int64 started_at = 2;
+}
+
+message RunRejected {
+  string run_id = 1;
+  string code = 2;
+  string reason = 3;
+}
+
+message RunProgress {
+  string run_id = 1;
+  int64 seq = 2;
+  string kind = 3;
+  string data = 4;
+}
+
+message ResultBlock {
+  string kind = 1;
+  string title = 2;
+  string content = 3;
+  int64 bytes = 4;
+  bool truncated = 5;
+  repeated string warnings = 6;
+}
+
+message RunResult {
+  string run_id = 1;
+  bool success = 2;
+  string output = 3;
+  string error = 4;
+  bool truncated = 5;
+  string task_id = 6;
+  string task_status = 7;
+  repeated ResultBlock blocks = 8;
+}
+
+message RunCancel {
+  string run_id = 1;
+  string reason = 2;
+}
+
+message RunCancelResult {
+  string run_id = 1;
+  string status = 2;
+  string error = 3;
+}
+
+message DeviceInfoRequest {
+  string id = 1;
+}
+
+message ToolInfo {
+  string name = 1;
+  string description = 2;
+  // 工具参数 schema 可使用动态的 JSON 对象。
+  bytes parameters_json = 3;
+}
+
+message DeviceInfoResult {
+  string id = 1;
+  repeated ToolInfo tools = 2;
+  string os = 3;
+  string host = 4;
+  string work_dir = 5;
+}
+
+message TaskRequest {
+  string id = 1;
+  string task_id = 2;
+}
+
+message TaskStatusResult {
+  string id = 1;
+  string task_id = 2;
+  string tool = 3;
+  string status = 4;
+  int64 created_at = 5;
+  int64 started_at = 6;
+  int64 finished_at = 7;
+  int64 log_bytes = 8;
+  bool truncated = 9;
+  string error = 10;
+}
+
+message TaskLogRequest {
+  string id = 1;
+  string task_id = 2;
+  int64 offset = 3;
+  int64 limit = 4;
+}
+
+message TaskLogResult {
+  string id = 1;
+  string task_id = 2;
+  int64 offset = 3;
+  int64 next_offset = 4;
+  bytes data = 5;
+  bool eof = 6;
+  bool truncated = 7;
+}
+
+message TaskResult {
+  string id = 1;
+  string task_id = 2;
+  repeated ResultBlock blocks = 3;
+}
+
+message TaskCancel {
+  string id = 1;
+  string task_id = 2;
+  string reason = 3;
+}
+
+message TaskCancelResult {
+  string id = 1;
+  string task_id = 2;
+  string status = 3;
+  string error = 4;
+}
+
+message HandEvent {
+  string name = 1;
+  string hand_id = 2;
+  string status = 3;
+  string output = 4;
+  int64 ts = 5;
+}
+
+message RequestError {
+  string msg_id = 1;
+  string code = 2;
+  string message = 3;
+}

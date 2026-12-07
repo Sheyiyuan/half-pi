@@ -1,4 +1,4 @@
-// Peer WebSocket 连接封装，提供线程安全的读写和生命周期管理。
+// Peer 连接封装，提供线程安全的读写和生命周期管理。
 package hub
 
 import (
@@ -13,7 +13,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/wss"
 )
 
-// Peer 封装 WebSocket 连接及其元数据。
+// Peer 封装认证连接及其元数据。
 type Peer struct {
 	ID          string
 	Type        PeerType
@@ -23,6 +23,7 @@ type Peer struct {
 	hub         *Hub
 	session     *protocol.Session
 	Info        *protocol.HandInfo // Hand 注册时上报的静态设备信息
+	transport   Transport
 	inCipher    *wss.AES128GCM
 	outCipher   *wss.AES128GCM
 
@@ -49,6 +50,9 @@ func (p *Peer) SessionID() string {
 
 // SendContext 在同一写锁内分配序号并发送，保证线序与写入顺序一致。
 func (p *Peer) SendContext(ctx context.Context, env protocol.Envelope) (err error) {
+	if p.transport != nil {
+		return p.transport.SendContext(ctx, env)
+	}
 	if err := p.acquireWriter(ctx); err != nil {
 		return err
 	}
@@ -96,6 +100,10 @@ func (p *Peer) writeJSONLocked(ctx context.Context, v any) error {
 // Close 关闭连接并清理。
 func (p *Peer) Close() {
 	p.closeOnce.Do(func() {
+		if p.transport != nil {
+			_ = p.transport.Close()
+			return
+		}
 		if err := p.acquireWriter(context.Background()); err != nil {
 			return
 		}
