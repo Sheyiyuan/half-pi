@@ -49,7 +49,7 @@ half-pi/
 ├── modules/
 │   ├── gateway-core/    # 公共通信库（go.mod 独立）
 │   ├── half-pi-core/    # 共享核心（executor/security/events/tools）
-│   ├── half-pi-mind/    # Mind：智能核心 + WebSocket Hub
+│   ├── half-pi-mind/    # Mind：智能核心 + Face HTTPS / Hand gRPC
 │   ├── half-pi-face/    # Face：用户交互（远程）
 │   └── half-pi-hand/    # Hand：远程执行节点
 ```
@@ -104,7 +104,7 @@ cd modules/half-pi-hand && go test -race -count=1 ./...
 ### 构建
 ```bash
 make build        # 编译 mind/face/hand 到 bin/
-make run-mind     # 启动 Mind REPL（WS Hub 在 127.0.0.1:15707/ws）
+make run-mind     # 启动 Mind REPL（Face HTTPS 15707 / Hand gRPC 15708）
 make run-hand     # 启动 Hand（默认用 ~/.half-pi/hand/config.toml）
 make run-hand ARGS="--token <token> --application-key <key> --id <name>"  # Hand CLI 覆盖
 make test         # 运行全部 5 个模块的测试
@@ -197,7 +197,7 @@ make test         # 运行全部 5 个模块的测试
 - 环境变量密钥覆盖：`LLM_{NAME}_API_KEY`
 - `ResolveModel()` / `ResolveProvider()` 解析
 - `Sanitized()` 脱敏导出
-- `server.enabled` 控制 WS Hub 是否启动
+- `server.enabled` 控制 Face HTTPS 和 Hand gRPC 是否启动
 
 ##### LLM 适配器 (`internal/llm/`)
 - OpenAI 兼容适配器完整实现（DeepSeek、Groq、OpenRouter 等）
@@ -226,33 +226,28 @@ make test         # 运行全部 5 个模块的测试
 - 20 个单元测试 + race 覆盖
 
 ##### Gateway-core 通信层 (`modules/gateway-core/`)
-- `protocol/`：Envelope 消息协议，Session 重放防护（单调序号），AAD 构造
-- `wss/crypto`：AES-128-GCM 加解密 + Envelope 集成
-- v3 四步握手：register 只公开 type/label/client_share，token + application key + X25519 ECDH 共同派生 proof/C→S/S→C 密钥，HandInfo 位于加密 proof claims
-- transcript 覆盖全部握手字段（含 expires_at/algorithm/双方 share），录制流重放与 label 枚举均被拒绝；ephemeral 私钥用后即弃，提供前向保密
-- v1 与首帧携带 token/Info 的注册严格拒绝；registered 及全部业务 payload 强制加密
-- `wss/server`：HTTP → WebSocket 升级
-- `wss/client`：ConnectAndRegister 完整握手 + Send/Read 封装
-- `hub/`：Peer 管理、ServeWS 生命周期、Broadcast、重放防护、OnDisconnect 回调
-- 25+ 测试 + race 覆盖
+- `handgrpc/`：Hand 主动建立 TLS gRPC 双向流，Protobuf 定义控制消息及动态工具数据字段
+- `facehttp/`：HTTPS 命令、SSE 事件、OpenAPI 和共用客户端
+- `protocol/` 保留业务 DTO 和 Headless JSONL 所用的 Envelope。生产网络直接传输各协议的消息
+- `hub/` 复用主体、在线连接、撤权和消息分发逻辑。部署见 `docs/gateway-transport.md`
 
 ##### Hand 远程执行器 (`modules/half-pi-hand/`)
-- WebSocket 客户端连接 Mind Hub
+- TLS gRPC 客户端连接 Mind
 - node-local `executor.ToolRuntime` + Hand Authorizer 驱动工具执行（Mind 审批证明 + Hand 侧最终权限过滤）
 - RPC 消息收发（RPC → 执行工具 → RPCResult），支持 `timeout_ms`
 - Unix `exec_command` 超时取消时杀整个进程组，避免 shell 子进程残留
 - 6 个集成测试（正常执行、未知工具、安全拦截、权限拒绝、取消、远程超时）
 - TOML 配置文件（`~/.half-pi/hand/config.toml`）
-- CLI flag 覆盖 + 环境变量支持，默认连接 `ws://127.0.0.1:15707/ws`
+- CLI flag 覆盖 + 环境变量支持，默认连接 `grpcs://127.0.0.1:15708`
 - 工作目录切换、工具 allow/deny、输出上限、主动监控事件上报
 - 断线自动重连：指数退避（1s → 2s → 4s → … → `hand.retry.max_backoff`，默认 60s）
 - Windows `exec_cmd` / `exec_ps` 使用 Job Object 取消完整进程树；多架构交叉编译和原生 Windows 11 race 验收已通过
 
 ##### Mind Hub 服务器
-- HTTP/WS 服务器（`hub.Hub.ServeWS`）
+- Face HTTPS/OpenAPI + SSE 与 Hand TLS gRPC 各有监听端点
 - 两种启动模式：
-  - **服务模式（默认）**：仅 WS Hub，日志写入 `~/.half-pi/logs/mind.log`，写 PID 文件，等待信号退出
-  - **REPL 模式（`--repl`）**：WS Hub + 交互式 REPL，事件输出到终端
+  - **服务模式（默认）**：网络服务，日志写入 `~/.half-pi/logs/mind.log`，写 PID 文件，等待信号退出
+  - **REPL 模式（`--repl`）**：网络服务 + 交互式 REPL，事件输出到终端
 - `--version` 打印版本号
 - Hand/Face 独立凭据表，token 与 application key 分离
 - REPL 命令：`/hand add/list/remove`、`/face add/list/remove`、`/peers`（复用本地管理服务）

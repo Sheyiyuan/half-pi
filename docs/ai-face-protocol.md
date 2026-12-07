@@ -2,24 +2,22 @@
 
 ## 状态
 
-本文面向 Headless Agent Face、自动化客户端和其他 AI Agent。统一 wire protocol、独立凭据、四步挑战握手、强制加密、P1-P4 Face runtime、应用协议 revision 3 工具可见性、JSONL Headless 客户端和共用协议的全屏人类终端工作台已实现。当前可使用 capability、conversation/Hand/run/task 查询、快照、消息分页、订阅、可恢复 Chat 流、tool/run progress、Chat/cancel、异步审批和 run/task cancel。Headless 行为保持严格 JSONL；TUI 只消费相同的正式 `face.*` 协议，不存在 UI 专用旁路。工具详情和风险契约见 [`tool-visibility.md`](tool-visibility.md)。
-
-v2 握手已在 WinBoat Windows 11 Pro AMD64 原生运行 gateway/Mind race 测试及 Mind/Hand/Face 进程链路，验证 encrypted `registered`、双 peer 在线、撤销断连和输出秘密扫描；Windows `386/amd64/arm64` 交叉编译同时通过。更新后的官方 `scripts/test-windows.ps1 -PrebuiltDir` 使用当前源码执行，11 组测试全部 PASS 且 stderr 为空。
+本文面向 Headless Agent Face、自动化客户端和其他 AI Agent。Headless 使用 JSONL，TUI 和 Headless 通过同一组 HTTPS 命令和 SSE 事件访问 Mind。Mind 在 `/api/v1/openapi.json` 发布 OpenAPI 文档。支持能力查询、会话快照、消息分页、可恢复 Chat 流、工具进度、异步审批和任务查询及取消。工具详情见 [`tool-visibility.md`](tool-visibility.md)。
 
 架构和完整生命周期见 [`face-protocol.md`](face-protocol.md)。本文只说明客户端应依赖的正式协议契约。
 
 ## 接入原则
 
 - AI Face 与人类 Face 使用相同的 `face.*` 消息，不存在测试后门。
-- 所有消息由 `protocol.Envelope` 包装。
-- `Envelope.SessionID` 是单次 WebSocket 连接的防重放标识。
+- Headless 的本地 JSONL 使用 `protocol.Envelope`。HTTPS POST 的 body 和 SSE 的 `data` 直接携带类型对应的 JSON。
+- `Half-Pi-Session-ID` 为单次 SSE 订阅分配的连接标识，HTTPS 命令须借此绑定同一认证连接。
 - Face payload 使用 `conversation_id` 表示持久化对话，不得发送 `session_id`。
 - `Envelope.MsgID` 标识一次传输，`request_id` 标识一次业务 command，两者不能互换。
 - Face 不直接调用 Hand，也不自行裁决 run 终态；Chat、审批和取消由 Mind 权威处理。
 
 ## 鉴权假设
 
-Face 注册使用 version 3 WebSocket 四步挑战握手，必须同时持有与 Hand 分离的 Face token 和 application key。第一步 `register` 只公开 protocol version、peer type、label 和客户端 X25519 ephemeral 公钥 `client_share`，不发送 token、application key 或设备信息；服务端据此从 Face 凭据表读取双秘密，并在 challenge 中回送自己的 `server_share`。客户端与服务端以 `token || application_key || ECDH(client_share, server_share)`、单次 challenge 和覆盖全部握手字段的完整 transcript 通过 HKDF-SHA-256 派生 proof、C→S、S→C 三把方向/用途隔离的 AES-128-GCM 密钥。ephemeral 私钥用后即弃，长期秘密事后泄露也无法解密此前录制的流量。Face proof 只加密 challenge 回显，禁止携带 HandInfo；`registered` 和后续全部业务 payload 强制加密。旧 v1/v2、携带秘密字段的注册帧，以及缺失或畸形的 share 一律 fail closed，不提供明文或旧握手兼容旁路。
+Face 通过验证证书的 HTTPS 连接建立 SSE。HTTP Basic 的用户名是 Face label，口令是 `token.application_key`。建立 SSE 和发送命令均验证该凭据，撤销凭据会关闭相应的流。完整请求流程见 [通信协议与 TLS 部署](gateway-transport.md#face)。
 
 连接成功后绑定认证时的稳定 principal ID。Gateway 按连接 label 解析不含秘密的 Face identity，并在每个 command 上重新校验 principal ID 与 scope，因此删除后同名重建凭据不会让旧连接继承新权限。
 
@@ -235,23 +233,23 @@ task.changed
 - stdin 每行一个 command JSON 对象。
 - stdout 每行一个正式协议消息，不能混入日志。
 - stderr 输出连接和诊断日志。
-- 完成注册后首先输出已解密的正式 `registered` envelope，作为结构化 ready 状态。
+- 建立 SSE 后首先输出本地 `registered` envelope，作为结构化 ready 状态。
 - 连接或协议失败使用非零进程退出码。
 - 任务失败通过 `face.result.status` 和稳定错误码表达，不因普通任务失败退出客户端进程。
 
-stdin command 使用尚未 stamp 的 `protocol.Envelope`；客户端负责生成缺省 `msg_id`，并填充、绑定和加密连接字段：
+stdin command 使用以下 `protocol.Envelope` 形式：
 
 ```json
 {"type":"face.conversation.list","payload":{"request_id":"req-list-1"}}
 ```
 
-调用方可以显式提供 `msg_id`，但不得提供 `session_id`、`from`、`to` 或 `seq`。客户端会在发送前调用正式 payload 验证器，并拒绝服务端消息类型、未知字段和超限输入。stdout 返回的 envelope 已解密但保留 Mind 签发的连接字段，可直接按 `type` 和 typed payload 解码。
+调用方可以显式提供 `msg_id`。`session_id`、`from`、`to` 和 `seq` 由本地客户端填写。客户端会在发送前调用 payload 验证器，stdout 可直接按 `type` 和 typed payload 解码。
 
-默认配置位于 `~/.half-pi/face/config.toml`，权限在 Unix 上收紧为目录 `0700`、文件 `0600`。凭据也可通过 `FACE_TOKEN`、`HALF_PI_FACE_APPLICATION_KEY`、`HALF_PI_FACE_ID` 和 `HALF_PI_FACE_SERVER` 注入。跨设备地址可以使用 `ws://` 或 `wss://`；Half-Pi 始终执行应用层双向鉴权、方向隔离密钥派生和 Envelope 加密，TLS/WSS 由反向代理等部署层按需提供。
+默认配置位于 `~/.half-pi/face/config.toml`，本机地址是 `https://127.0.0.1:15707`。凭据也可通过 `FACE_TOKEN`、`HALF_PI_FACE_APPLICATION_KEY`、`HALF_PI_FACE_ID` 和 `HALF_PI_FACE_SERVER` 注入。私有 CA 可通过 `HALF_PI_FACE_TLS_CA_FILE` 或 `--tls-ca-file` 配置。
 
 ## 安全要求
 
-- 所有 Face 连接必须完成应用层四步鉴权和加密；禁止增加远程明文兼容旁路。
+- Face 使用验证服务端证书的 HTTPS，SSE 订阅和每个命令均验证双凭据及连接归属。
 - token 不得进入日志、事件或 `face.result.data`。
 - AI Face 默认使用最小 scope；执行审批测试时使用独立身份和隔离 Hand。
 - 不发送模型内部请求。工具参数和结果必须遵守订阅协商的 transparent/summary 投影，不得把 summary 当作可恢复原文。

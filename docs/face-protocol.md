@@ -1,10 +1,10 @@
 # Face 接入与统一协议设计
 
-> Face 核心 wire contract、身份凭据、四步挑战握手、应用层加密和后台 task 协议以本文及 [`ai-face-protocol.md`](ai-face-protocol.md) 为准。全屏人类终端的历史产品与实施规格见归档的 [`face-tui-design.md`](archive/face-tui-design.md)；当前实现复用本文定义的正式协议，不存在 TUI 专用旁路。归档的 [`face-core-closure-plan.md`](archive/face-core-closure-plan.md) 记录历史 v1 实施，已被 v2 安全升级替代。
+> 本文记录 Face 的业务语义及历代设计。当前网络入口使用 [HTTPS/OpenAPI 与 SSE](gateway-transport.md)，文中的 WebSocket 握手和混版本部署章节仅供历史追溯。客户端接入见 [`ai-face-protocol.md`](ai-face-protocol.md)，历史 TUI 实施见 [`face-tui-design.md`](archive/face-tui-design.md)。
 
 ## 状态
 
-Face Alpha P0-P4 runtime 已落地，当前 Face 应用协议为 revision 4。`gateway-core` 已提供 Web、TUI、IM Bot 和 Headless Agent Face 共用的 typed payload、独立凭据、四步挑战握手、强制加密、严格验证和 transparent/summary 工具详情；Mind 已提供 Conversation Manager、scope 驱动的 Face Gateway、快照、订阅、分级有界队列、可恢复 Chat 流、工具/run progress、Chat/cancel、异步审批、run/task cancel 以及结构化事件。工具可见性、展示策略和个人 operator 风险以 [`tool-visibility.md`](tool-visibility.md) 为准；流式细节见归档规格 [`face-streaming-protocol.md`](archive/face-streaming-protocol.md)，AI/自动化客户端接入约定见 [`ai-face-protocol.md`](ai-face-protocol.md)。
+Face 应用协议提供 typed payload、独立凭据、严格验证和 transparent/summary 工具详情。Mind 提供 Conversation Manager、scope 驱动的 Face Gateway、快照、订阅、分级有界队列、可恢复 Chat 流、工具/run progress、Chat/cancel、异步审批、run/task cancel 和结构化事件。工具可见性、展示策略和个人 operator 风险见 [`tool-visibility.md`](tool-visibility.md)。
 
 2026-07-19 的 v2 安全升级已通过 Unix 五模块 race/E2E、Windows `386/amd64/arm64` 交叉编译，以及 WinBoat Windows 11 Pro AMD64 原生 protocol/wss/hub/dispatcher race 测试和 Mind/Hand/Face 进程链路。原生链路验证 version 2 encrypted `registered`、Face/Hand 同时在线、凭据撤销立即断连和日志秘密扫描；更新后的官方 `scripts/test-windows.ps1 -PrebuiltDir` 使用当前源码运行，11 组测试全部 PASS 且 stderr 为空。
 

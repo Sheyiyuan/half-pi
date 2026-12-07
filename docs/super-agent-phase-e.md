@@ -91,29 +91,29 @@ half-pi-face --config /path/to/report-face.toml --mode report-follow \
 | --- | --- |
 | 规则与权限 | 各 PR 跑受影响模块的 `go test -race -count=1 ./...` 和 `go vet ./...`。事务回滚、授权变化、并发额度扣减、重启、停用和游标隔离有确定性测试 |
 | 真实进程与 Docker | 复用 Scripted Provider、临时 SQLite、双 Hand 独立工作目录与双 Face 场景。合并前跑 `make test`，记录来源结束到报告可查延迟、积压深度、规则及委派报告数、实际模型轮数和错误设备派发次数 |
-| 协议兼容 | 覆盖旧 Face 与新 Mind、新 Face 与旧 Mind、追加能力协商及重复订阅。出站能力确认先于新类型事件，旧客户端只收到已协商的投影 |
+| 协议切换 | Mind、Face 和 Hand 在同一维护窗口部署。新版连接覆盖能力协商、重复订阅和断线恢复，事件投影按已协商能力投递。 [部署与切换](gateway-transport.md#tls-与发布) |
 | 增量升级 | 从 D5 数据库迁移后，继续查询历史委派、审批、B2/B6 报告和旧取消回执。规则启用的水位、额度与分析接纳记录跨重启保持稳定 |
-| 停用与回退 | 先关自动分析，再按需停用规则评估，沿 D2 查询、取消或收束已有分析。发布前验证回退到可识别规则来源且生产端关闭的 E2a 兼容版本。需要退到 D 阶段二进制时使用升级前备份的独立副本，保留 E 阶段原库及回退窗口记录 |
+| 停用与回退 | 在候选版本先关闭自动分析，再按需停用规则评估，沿 D2 查询、取消或收束已有分析。需要退到 D 阶段时，使用升级前备份的独立副本部署整套 D 阶段二进制与配置，保留 E 阶段原库及回退窗口记录 |
 
 ### CI 发布门禁
 
-`Release` 在生成跨平台发布包及推送容器镜像前，必须通过 `Release compatibility`。也可从 GitHub Actions 单独手动运行这一验收。它使用 D5 Mind、Face、Hand 创建真实旧库，验证新版 Face 可读取 D5 报告、D5 Face 在升级后仍可读、分页和跟随游标可恢复，以及未决审批在迁移期间保持收束。停产验收用候选版本产生一条规则分析后，关闭 `rule.auto_analysis` 并换用固定的 E2a Mind，检查旧报告和委派仍可查、离线期间的失败可补报、新匹配未触发新的分析入队和模型调用。 [发布门禁](../.github/workflows/release-compat.yml)
+`Release` 在生成跨平台发布包及推送容器镜像前，必须通过 `Release compatibility`。也可从 GitHub Actions 单独手动运行这一验收。它先用整套 D5 二进制生成任务报告和中断审批报告，再用新版 Mind 迁移该数据库，并用新版 Face 验证历史报告、分页游标和 `report-follow`。 [发布门禁](../.github/workflows/release-compat.yml)
 
-在 GitHub 仓库的 Actions variables 配置以下发布输入。输入缺失或归档校验失败时，发布作业会被阻断。
+停产验收用候选版本产生一条规则分析后，关闭 `rule.auto_analysis` 并重启同一版本，检查已有报告和委派仍可查询、离线期间的失败可补报、新匹配不会新增分析或模型调用。协议切换和整套部署回退参见 [通信协议与 TLS 部署](gateway-transport.md#tls-与发布)。
+
+在 GitHub 仓库的 Actions variables 配置 D5 归档地址。输入缺失或归档校验失败时，发布作业会被阻断。
 
 | 变量 | 取值 |
 | --- | --- |
 | `HALF_PI_D5_BASELINE_URL` | Linux amd64 的 `half-pi-d5-linux-amd64.tar.gz` 的 HTTPS 下载地址。归档根目录包含 `face`、`hand` 和 `mind`。归档由 D5 已验收产物生成，SHA-256 固定在验收脚本中。保留该归档原件 |
-| `HALF_PI_E2A_COMMIT` | 本仓库可检出的独立 E2a 回退基线完整提交 SHA。该基线支持在关闭自动分析时查询已有规则来源和授权，并可打开候选写入的数据库。门禁从该提交重新构建 Mind |
 
-本地 Linux amd64 可提供同一个 D5 归档和单独构建的 E2a Mind，运行相同的发布验收。
+本地 Linux amd64 可提供同一个 D5 归档，运行相同的发布验收。
 
 ```bash
 HALF_PI_D5_BASELINE_ARCHIVE=/path/to/half-pi-d5-linux-amd64.tar.gz \
-HALF_PI_E2E_PHASE_E2A_MIND=/path/to/e2a/mind \
 make test-release-compat
 ```
 
-普通 `make test` 在未指定 E2a Mind 时以当前候选关闭自动分析，验证配置停产。Hand 独立升级的协议基线与顺序见 [Mind 与 Hand 的版本兼容和部署](face-protocol.md#mind-与-hand-的版本兼容和部署)。
+普通 `make test` 使用当前候选验证规则停产。D5 持久数据迁移由发布门禁提供固定归档并执行。
 
 首发通过后按固定负载记录 P95 报告延迟、自动分析费用和人工介入次数，再决定扩大规则规模。试点默认关闭，逐步开启一条报告规则与单条规则的自动分析。 [现有 B 阶段进程验收](../modules/half-pi-mind/e2e/phase_b_reports_test.go) [D 阶段进程验收](../modules/half-pi-mind/e2e/phase_d_delegation_test.go) [测试入口](../Makefile)

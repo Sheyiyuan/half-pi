@@ -75,7 +75,7 @@
   - [x] 交互式 REPL + 后台服务模式 + 本地管理 CLI
 - [x] **所有设备，都是她双手的延伸**——Hand 能触达你的所有设备，不挑系统
   - [x] 远程 RPC 执行，支持 deadline、取消、输出截断
-  - [x] 后台持久化任务，跨 WebSocket 重连继续运行
+  - [x] 后台持久化任务，跨 gRPC 重连继续运行
   - [x] Unix 杀进程组，Windows Job Object 杀进程树
   - [x] 自动重连，指数退避
 - [x] **你在哪她就在哪，如影随形**——同一个 Mind 支持多个 Face 同时在线
@@ -138,11 +138,13 @@ make build
 LLM_DEEPSEEK_API_KEY="sk-xxx" ./bin/half-pi-mind
 
 # 终端 2
-./bin/half-pi-hand --server ws://127.0.0.1:15707/ws --token <hand-token> --application-key <hand-key> --id my-pc
+./bin/half-pi-hand --server grpcs://127.0.0.1:15708 --token <hand-token> --application-key <hand-key> --id my-pc
 
 # 终端 3
-./bin/half-pi-face --server ws://127.0.0.1:15707/ws --token <face-token> --application-key <face-key> --id terminal --mode tui
+./bin/half-pi-face --server https://127.0.0.1:15707 --token <face-token> --application-key <face-key> --id terminal --mode tui
 ```
+
+本机回环连接自动使用 Mind 持久化的本地 TLS 证书。跨设备连接需要配置服务端证书，并在客户端使用受信任 CA。部署和切换步骤见 [通信协议与 TLS 部署](docs/gateway-transport.md)。
 
 终端 Face 会直接打开本地新对话草稿。输入第一条消息后，它会自动创建、订阅并恢复 conversation：
 
@@ -195,7 +197,7 @@ flowchart LR
 
 ```
 modules/
-├── gateway-core/   # WebSocket 协议、会话、Hub 和加密原语
+├── gateway-core/   # gRPC / Protobuf、HTTPS / SSE、会话与消息契约
 ├── half-pi-core/   # 工具、执行器、安全策略和事件系统
 ├── half-pi-mind/   # LLM、会话、技能、存储和设备调度
 ├── half-pi-face/   # Headless JSONL 与全屏终端工作台
@@ -217,10 +219,10 @@ modules/
 - 工具发现、远程 RPC 执行、deadline、显式取消、有界进度流和输出截断
 - 工具 allow/deny 策略，执行前本地安全检查
 - Unix 杀整个进程组，Windows 通过 Job Object 杀完整进程树
-- 后台任务使用独立 SQLite，跨 WebSocket 重连继续运行
+- 后台任务使用独立 SQLite，跨 gRPC 重连继续运行
 
 **Face 协议**
-- 加密 Face 协议 + 内置终端客户端
+- HTTPS 命令、SSE 事件与内置终端客户端
 - 支持 conversation 恢复、Chat、异步审批、run/task 状态查询和订阅
 - 人类终端 Face 与无头 Agent Face 共用同一协议
 
@@ -236,7 +238,7 @@ modules/
 
 ```bash
 make build       # 构建 Mind、Face 和 Hand 到 bin/
-make run-mind    # 启动 Mind REPL + WebSocket Hub
+make run-mind    # 启动 Mind REPL、Face HTTPS 和 Hand gRPC
 make run-hand    # 启动 Hand
 make run-face    # 启动终端 Face
 make test        # 全部模块 race detector 测试

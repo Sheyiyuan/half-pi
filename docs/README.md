@@ -13,7 +13,8 @@
 | [`face-tui-redesign.md`](face-tui-redesign.md) | Face TUI 已确认的信息架构、ASCII 线框、快捷键和交互契约 |
 | [`ai-face-protocol.md`](ai-face-protocol.md) | AI、Headless Agent 和自动化客户端接入指南 |
 | [`plugin-architecture.md`](plugin-architecture.md) | 尚未实现的插件契约、Goja 宿主、process/WASM 运行时和实施顺序提案 |
-| [`gateway-handshake-v3.md`](gateway-handshake-v3.md) | 已实现的 v3 握手：transcript 完整性、X25519 前向保密、label 枚举关闭，及仍未解决的元数据、静态身份与限流项 |
+| [`gateway-transport.md`](gateway-transport.md) | 当前 Hand gRPC 和 Face HTTPS/SSE 端点、TLS 配置、部署与回退 |
+| [`gateway-handshake-v3.md`](gateway-handshake-v3.md) | 历史 WebSocket v3 握手设计，用于旧部署追溯 |
 | [`mcp-server.md`](mcp-server.md) | 尚未实现的 MCP server 提案：关闭 Agent 后向外部 Agent 暴露工具执行的信任模型与接入形态 |
 | [`super-agent-alignment.md`](super-agent-alignment.md) | 评估稿：从 dsh-superagent 引入执行终态报告、注意力语义、输出溢出与对账的取舍 |
 | [`super-agent-roadmap.md`](super-agent-roadmap.md) | Super-agent 实施路线图，包含 PR 拆分、依赖、协议兼容与验收 |
