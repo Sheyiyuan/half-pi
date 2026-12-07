@@ -103,3 +103,17 @@ principal_ids = ["12"]
 | 增量升级、停用与回退 | 先迁移旧 SQLite。停用试点时停止新接纳和领取，保留授权后的查询、报告和取消路径。回退前等待运行任务收束，取消剩余排队任务并保留数据库。再升级后验证历史和去重绑定仍可读 |
 
 D4 放量前要求可靠性用例全部通过。成功按正确的设备、预埋的事实结论和可核对证据判定，记录样本数、输入及每轮结果后再定扩容阈值。试点默认关闭，先对选定会话开启。每个运行时代码 PR 跑受影响模块的 `go test -race -count=1 ./...` 和 `go vet ./...`，试点合并跑 `make test`。 [现有进程验收基础](../modules/half-pi-mind/e2e/phase_b_reports_test.go) [测试入口](../Makefile)
+
+### 双 Hand 构建失败对照
+
+在 Linux 上用 `make test-super-agent-pilot-docker` 运行本地试点。提前准备本地 `alpine:3.21` 镜像，也可用 `HALF_PI_PILOT_DOCKER_IMAGE` 选择已缓存的 Alpine 镜像。命令从当前源码构建 Mind、Face 和 Hand。两台 Hand 分别在只读容器中运行，各挂载独立工作区、生成的连接配置和可写任务目录。容器使用宿主网络连接临时 Mind 的回环端口。Mind、Face 和测试进程启用 race 检测。
+
+每台 Hand 提供不同的已知失败日志。两条路径读取同一内容，测试端通过正式审批协议各提交一次单次裁决。`use_hand` 读取原文件，Worker 读取 Hand 已持久化的任务日志。每台设备内交换两条路径的先后顺序。测试为每次对照输出 `pilot_sample`，包含预期和实际归因、实际证据设备、审批和派发计数、接纳到结果可读的时间、模型轮次及 token 用量。Worker 另外记录接纳到持久报告可查的时间。两对样本用于核对链路和采样方法，先保留逐轮延迟，积累重复样本后再计算 P95。
+
+默认使用本机确定性模型夹具，报告里的 token 是按字节推算的测试值。真实模型试点可启用以下命令，交互终端会隐藏输入，也可由调用方通过标准输入提供一行密钥。
+
+```bash
+HALF_PI_PILOT_DEEPSEEK=1 make test-super-agent-pilot-docker
+```
+
+真实对照使用 DeepSeek 官方 `deepseek-flash`，按 API 回执汇总输入和输出 token。发送的数据来自临时构建夹具。密钥只从标准输入读取一次，保留在试点进程内存，随 HTTPS 请求发给官方接口。连续订阅是否优先推进，待试点用相同模型和日志范围取得足够样本后再决定。 [试点入口](../scripts/test-super-agent-pilot-docker.sh) [DeepSeek 模型定价与名称](https://api-docs.deepseek.com/quick_start/pricing/)

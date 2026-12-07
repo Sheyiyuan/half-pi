@@ -1,4 +1,4 @@
-.PHONY: all build run-mind run-face run-hand clean test test-release-compat lint
+.PHONY: all build run-mind run-face run-hand clean test test-release-compat test-super-agent-pilot-docker lint
 
 # ── Default ──
 all: build
@@ -34,6 +34,9 @@ test:
 
 test-release-compat:
 	bash scripts/test-release-compat.sh
+
+test-super-agent-pilot-docker:
+	bash scripts/test-super-agent-pilot-docker.sh
 
 # ── Lint ──
 lint:
