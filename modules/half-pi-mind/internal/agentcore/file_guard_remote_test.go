@@ -16,6 +16,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 )
@@ -132,6 +133,7 @@ type fileGuardTransport struct {
 	node      string
 	tools     []protocol.ToolInfo
 	calls     chan protocol.RPC
+	sessions  *tools.SessionManager
 }
 
 func (f *fileGuardTransport) Ready(string) error { return nil }
@@ -203,7 +205,8 @@ func (f *fileGuardTransport) SendContext(ctx context.Context, env protocol.Envel
 			}
 		}
 		runtime := executor.NewToolRuntime(fileGuardTestAuthorizer{}, nil)
-		result := runtime.Execute(ctx, executor.Invocation{Tool: rpc.Tool, Args: raw})
+		toolCtx := tools.WithSessionManager(ctx, f.sessions)
+		result := runtime.Execute(toolCtx, executor.Invocation{Tool: rpc.Tool, Args: raw})
 		wire := protocol.RPCResult{RunID: rpc.RunID, Success: result.ExecutionOutcome == executor.ExecutionSucceeded &&
 			result.DeliveryOutcome == corelifecycle.OutcomeSucceeded}
 		if wire.Success {

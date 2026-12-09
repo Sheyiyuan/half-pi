@@ -10,6 +10,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 )
 
@@ -53,6 +54,9 @@ func routeWorkspaceTool(ctx context.Context, meta corelifecycle.Meta, name strin
 		}
 		if value, ok := params["task_timeout_ms"]; ok && (bytes.Equal(value, []byte("null")) || json.Unmarshal(value, &options.TaskTimeoutMs) != nil) {
 			return nil, &executor.ToolResult{Error: "task_timeout_ms 参数必须是整数"}
+		}
+		if options.Background && tools.IsTTYCommand(name, args) {
+			return nil, &executor.ToolResult{Error: tools.DurableTTYError}
 		}
 		delete(params, "durable")
 		delete(params, "task_timeout_ms")

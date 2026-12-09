@@ -26,6 +26,14 @@ const (
 // MaxInvocationPurposeBytes 限制单个工具调用用途投影的 UTF-8 字节数。
 const MaxInvocationPurposeBytes = 1024
 
+type backgroundExecutionContextKey struct{}
+
+// IsBackgroundExecution 报告当前调用是否由 ToolRuntime 以冻结的持久后台契约执行。
+func IsBackgroundExecution(ctx context.Context) bool {
+	background, _ := ctx.Value(backgroundExecutionContextKey{}).(bool)
+	return background
+}
+
 // BackgroundContract 描述后台任务执行契约。
 type BackgroundContract struct {
 	TaskTimeout time.Duration
@@ -538,6 +546,7 @@ func (rt *ToolRuntime) executeTool(ctx context.Context, tool Tool, frozen Frozen
 		defer cancel()
 	}
 	execCtx = WithLifecycleMeta(execCtx, frozen.Meta)
+	execCtx = context.WithValue(execCtx, backgroundExecutionContextKey{}, frozen.Background != nil)
 	execCtx = context.WithValue(execCtx, invocationPurposeContextKey{}, invocationPurpose{
 		text: frozen.Purpose, incomplete: frozen.PurposeIncomplete,
 	})

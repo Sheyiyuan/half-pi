@@ -581,7 +581,7 @@ id = %s
 work_dir = %s
 
 [hand.permission]
-allow_tools = ["write_file", "exec_command"]
+allow_tools = ["write_file", "exec_command", "write_stdin"]
 deny_tools = []
 
 [hand.limits]

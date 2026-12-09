@@ -43,7 +43,7 @@ func runCommand(ctx context.Context, cmd *exec.Cmd) error {
 		return err
 	case <-ctx.Done():
 		if cmd.Process != nil {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			killSessionGroup(cmd.Process.Pid)
 		}
 		<-done
 		return ctx.Err()

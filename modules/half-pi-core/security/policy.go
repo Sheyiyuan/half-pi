@@ -189,3 +189,10 @@ func Check(cmd string) (Decision, string) {
 	defer defaultMu.RUnlock()
 	return defaultPolicy.Check(cmd)
 }
+
+// Classify 使用全局默认策略执行与安全模式无关的风险分类。
+func Classify(cmd string) (RiskClass, string) {
+	defaultMu.RLock()
+	defer defaultMu.RUnlock()
+	return defaultPolicy.Classify(cmd)
+}

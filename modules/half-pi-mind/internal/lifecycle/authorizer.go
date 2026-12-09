@@ -11,6 +11,7 @@ import (
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
@@ -164,8 +165,16 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		return denyAuthorization("Mind cannot verify a remote-only tool without explicit approval", "unknown_remote_tool")
 	}
 
+	// Transformer 可以更改参数，因此对冻结后的 tty 再执行一次强制审批。
+	tty := tools.IsTTYCommand(frozen.Tool, frozen.Args)
+	if tty {
+		if frozen.Background != nil {
+			return denyAuthorization(tools.DurableTTYError, "durable_tty")
+		}
+		decision, reason = coreexec.DecisionConfirm, tools.InteractiveExecWarning
+	}
 	defaultConfirm := found && tool.DefaultConfirm
-	forceUser := frozen.ForceUserApproval || defaultConfirm
+	forceUser := frozen.ForceUserApproval || defaultConfirm || tty
 	needsUser := forceUser
 	reasonCode := "policy_allow"
 	if reason == "" && forceUser {

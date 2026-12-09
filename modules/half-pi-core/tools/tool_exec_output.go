@@ -48,11 +48,15 @@ func (w *commandOutput) Len() int {
 }
 
 func (w *commandOutput) emit(flush bool) {
-	for len(w.pending) > 0 {
+	w.pending = emitCommandProgress(w.ctx, w.kind, w.pending, flush)
+}
+
+func emitCommandProgress(ctx context.Context, kind string, pending []byte, flush bool) []byte {
+	for len(pending) > 0 {
 		var chunk strings.Builder
 		consumed := 0
-		for consumed < len(w.pending) {
-			remaining := w.pending[consumed:]
+		for consumed < len(pending) {
+			remaining := pending[consumed:]
 			if !flush && !utf8.FullRune(remaining) {
 				break
 			}
@@ -67,9 +71,10 @@ func (w *commandOutput) emit(flush bool) {
 			consumed += size
 		}
 		if consumed == 0 {
-			return
+			break
 		}
-		executor.ReportProgress(w.ctx, executor.Progress{Kind: w.kind, Data: chunk.String()})
-		w.pending = w.pending[consumed:]
+		executor.ReportProgress(ctx, executor.Progress{Kind: kind, Data: chunk.String()})
+		pending = pending[consumed:]
 	}
+	return pending
 }

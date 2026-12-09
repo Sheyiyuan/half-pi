@@ -12,6 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
@@ -55,6 +56,7 @@ type Core struct {
 	lifecycle                *corelifecycle.LifecycleRegistry
 	authorizer               *mindlifecycle.MindAuthorizer
 	toolRuntime              *executor.ToolRuntime
+	execSessions             *tools.SessionManager
 	sessionChanges           observer.Hub[struct{}]
 	compactRuntime           compact.RuntimeConfig
 	compaction               CompactionCoordinator
@@ -158,6 +160,7 @@ func NewWithCatalog(llmProvider llm.Provider, exec toolCatalog, catalog *executo
 		return nil, err
 	}
 	core.toolRuntime = executor.NewToolRuntimeWithCatalog(authorizer, registry, core.catalog)
+	core.execSessions = tools.NewSessionManager(tools.SessionManagerConfig{})
 	authorizer.SetReviewObserver(core.observeSecurityReview)
 	return core, nil
 }
@@ -295,8 +298,11 @@ func (c *Core) SetLifecycleRegistry(registry *corelifecycle.LifecycleRegistry) e
 	return nil
 }
 
-// CloseLifecycle 排空并停止当前会话的生命周期 Observer worker。
+// CloseLifecycle 关闭本地命令会话并排空当前会话的生命周期 Observer worker。
 func (c *Core) CloseLifecycle(ctx context.Context) error {
+	if c.execSessions != nil {
+		c.execSessions.Close()
+	}
 	c.stateMu.RLock()
 	registry := c.lifecycle
 	c.stateMu.RUnlock()
@@ -456,6 +462,10 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 			return result
 		}
 	}
+	if c.execSessions != nil {
+		ctx = tools.WithSessionManager(ctx, c.execSessions)
+	}
+	forceApproval = forceApproval || tools.IsTTYCommand(name, args)
 	recordObservation := c.FileObservationRecorder()
 	args, err := c.PrepareFileWriteGuard(localFileNode, name, args)
 	if err != nil {

@@ -332,7 +332,7 @@ func TestWorkspaceContextAndModelToolsAreIncremental(t *testing.T) {
 				t.Errorf("tool %s missing from execution catalog", name)
 			}
 		}
-		for _, name := range []string{"exec_command", "read_file", "write_file", "edit_file", "grep", "list_files"} {
+		for _, name := range []string{"exec_command", "write_stdin", "read_file", "write_file", "edit_file", "grep", "list_files"} {
 			props := names[name].Parameters.(map[string]any)["properties"].(map[string]any)
 			if props["hand_id"] == nil {
 				t.Errorf("%s model schema missing hand_id", name)
@@ -343,8 +343,10 @@ func TestWorkspaceContextAndModelToolsAreIncremental(t *testing.T) {
 			}
 		}
 		props := names["exec_command"].Parameters.(map[string]any)["properties"].(map[string]any)
-		if props["durable"] == nil || props["task_timeout_ms"] == nil {
-			t.Errorf("exec_command model schema missing durable options")
+		for _, name := range []string{"durable", "task_timeout_ms", "tty", "yield_time_ms"} {
+			if props[name] == nil {
+				t.Errorf("exec_command model schema missing %s", name)
+			}
 		}
 	}
 	checkTools(false)

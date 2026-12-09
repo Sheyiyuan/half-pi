@@ -218,8 +218,15 @@ const workspaceTestKey = "22222222222222222222222222222222"
 func connectWorkspaceHand(t *testing.T, ctx context.Context, server *hub.Hub, root, id, osName string, tools []protocol.ToolInfo) chan protocol.RPC {
 	t.Helper()
 	calls := make(chan protocol.RPC, 2)
-	stopped := make(chan error, 1)
 	transport := &fileGuardTransport{ctx: ctx, incoming: make(chan protocol.Envelope, 2), workspace: root, node: id, tools: tools, calls: calls}
+	connectWorkspaceTransport(t, ctx, server, osName, transport)
+	return calls
+}
+
+func connectWorkspaceTransport(t *testing.T, ctx context.Context, server *hub.Hub, osName string, transport *fileGuardTransport) {
+	t.Helper()
+	id, root := transport.node, transport.workspace
+	stopped := make(chan error, 1)
 	go func() {
 		stopped <- server.ServeTransport(ctx, hub.PeerKey{Type: hub.PeerHand, Label: id}, workspaceTestToken, workspaceTestKey,
 			&protocol.HandInfo{OS: osName, Arch: "amd64", Hostname: id, WorkDir: root}, transport)
@@ -235,5 +242,4 @@ func connectWorkspaceHand(t *testing.T, ctx context.Context, server *hub.Hub, ro
 			t.Fatal(ctx.Err())
 		}
 	}
-	return calls
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
@@ -88,9 +89,17 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		toolResult.CompactFacts = append(toolResult.CompactFacts, fact)
 	}()
 	cleanArgs, _ := json.Marshal(params.Args)
+	tty := tools.IsTTYCommand(params.Tool, cleanArgs)
+	if params.Background && tty {
+		return &executor.ToolResult{Error: tools.DurableTTYError}
+	}
 	timeoutMs := params.TimeoutMs
 	if timeoutMs <= 0 {
 		timeoutMs = 30000
+		if params.Tool == "exec_command" || params.Tool == "write_stdin" {
+			// 最大 yield 为 30 秒，额外留出 RPC 往返和终态提交时间。
+			timeoutMs += 3000
+		}
 	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	rpc := protocol.RPC{RunID: runID, Tool: params.Tool, Args: params.Args}
@@ -151,7 +160,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 			recordObservation(fileNode, path, observations[0])
 		}
 	}()
-	forceApproval := remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	forceApproval := tty || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
 	if requestctx.Auxiliary(ctx) && forceApproval {
 		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
 	}

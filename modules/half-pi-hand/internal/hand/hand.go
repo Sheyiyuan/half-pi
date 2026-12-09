@@ -12,9 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
-
-	// 注册通用工具
-	_ "github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
 )
@@ -35,6 +33,7 @@ type Hand struct {
 	taskManager *taskmanager.Manager
 	lifecycle   *corelifecycle.LifecycleRegistry
 	catalog     *executor.Catalog
+	sessions    *tools.SessionManager
 
 	tasksMu sync.Mutex
 	tasks   map[string]*task
@@ -50,6 +49,7 @@ func NewWithTaskManager(conn Connection, cfg *config.Config, manager *taskmanage
 	return &Hand{
 		conn: conn, cfg: cfg, taskManager: manager, lifecycle: corelifecycle.NewRegistry(),
 		catalog: executor.DefaultCatalog(), tasks: make(map[string]*task),
+		sessions: tools.NewSessionManager(tools.SessionManagerConfig{}),
 	}
 }
 
@@ -66,6 +66,7 @@ func (h *Hand) toolCatalog() *executor.Catalog {
 func (h *Hand) Serve(ctx context.Context) error {
 	runCtx, cancelRuns := context.WithCancel(ctx)
 	defer h.closeLifecycle()
+	defer h.closeSessions()
 	defer cancelRuns()
 	h.startMonitors(runCtx)
 
@@ -108,6 +109,21 @@ func (h *Hand) Serve(ctx context.Context) error {
 		default:
 			fmt.Fprintf(os.Stderr, "unhandled message type: %s\n", env.Type)
 		}
+	}
+}
+
+// Close 关闭 Hand 连接并终止本节点的交互执行会话。
+func (h *Hand) Close() error {
+	h.closeSessions()
+	if h.conn != nil {
+		return h.conn.Close()
+	}
+	return nil
+}
+
+func (h *Hand) closeSessions() {
+	if h.sessions != nil {
+		h.sessions.Close()
 	}
 }
 

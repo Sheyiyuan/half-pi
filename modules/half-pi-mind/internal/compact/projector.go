@@ -315,7 +315,7 @@ func projectFacts(tool string, candidates map[string]any) map[string]any {
 	case "read_file", "write_file", "edit_file", "grep", "grep_regex", "list_files":
 		allowArrays["paths"] = true
 		allowCount, allowTruncated = true, true
-	case "exec_command":
+	case "exec_command", "write_stdin":
 		allowStrings["exit_category"] = true
 		allowTruncated = true
 	}

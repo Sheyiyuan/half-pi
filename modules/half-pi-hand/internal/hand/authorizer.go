@@ -7,6 +7,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 )
 
 type handAuthorizer struct {
@@ -31,6 +32,10 @@ func (a *handAuthorizer) Authorize(_ context.Context, frozen executor.FrozenInvo
 		return handDeny(reason, string(a.rejection))
 	}
 	if a.rpc.Background != nil {
+		if tools.IsTTYCommand(frozen.Tool, frozen.Args) {
+			a.rejection = protocol.RejectCheckFailed
+			return handDeny(tools.DurableTTYError, string(a.rejection))
+		}
 		if err := protocol.ValidateRPCApproval(a.rpc.Approval, a.rpc, a.hand.nodeID(), a.now); err != nil {
 			a.rejection = approvalRejectCode(err)
 			return handDeny(err.Error(), string(a.rejection))
