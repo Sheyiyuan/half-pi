@@ -32,6 +32,7 @@
 | [`tool-suite-redesign.md`](tool-suite-redesign.md) | 定稿提案：10 原语精简工具套组、先读后写守卫、Codex 风格交互终端、系统提示词去硬编码与 Hand OS 沙箱规划 |
 | [`agent-toolkit-benchmark.md`](agent-toolkit-benchmark.md) | 横评调研：Claude Code、Codex CLI、DSH 与 Antigravity 工具包及系统提示词深度对比与 Half-Pi 体检 |
 | [`agent-runtime-reference.md`](agent-runtime-reference.md) | Agent 运行时工程模式、常见故障与 Half-Pi 落地优先级 |
+| [`artifact-transfer-design.md`](artifact-transfer-design.md) | 尚未实现的设计提案：Hand ↔ Mind ↔ Face 文件传输（Artifact 中转）架构、gRPC 分块流、鉴权二进制下载与安全预览规格 |
 
 ## 维护约定
 
