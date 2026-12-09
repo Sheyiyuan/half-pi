@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -95,5 +96,15 @@ func TestInitConfigContent(t *testing.T) {
 	}
 	if len(content) < 50 {
 		t.Errorf("配置文件过短: %d 字节", len(content))
+	}
+	for _, want := range []string{
+		`default_model = "deepseek-flash"`,
+		`id = "deepseek-flash"`,
+		`id = "deepseek-v4-pro"`,
+		`max_tokens = 393216`,
+	} {
+		if !strings.Contains(content, want) {
+			t.Errorf("默认配置缺少 %s", want)
+		}
 	}
 }

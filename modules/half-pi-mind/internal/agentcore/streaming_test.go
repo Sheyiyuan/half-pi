@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
@@ -130,4 +131,77 @@ func (p *partialFailureProvider) Chat(context.Context, *llm.LLMRequest) (*llm.LL
 func (p *partialFailureProvider) ChatStream(_ context.Context, _ *llm.LLMRequest, onDelta llm.TextDeltaFunc) (*llm.LLMResponse, error) {
 	_ = onDelta("partial")
 	return nil, p.err
+}
+
+func TestChatFailsOnEmptyLengthTruncatedResponse(t *testing.T) {
+	for _, content := range []string{"", "   \n\t "} {
+		provider := llm.NewScriptedProvider(llm.ScriptedStep{
+			Response: llm.LLMResponse{
+				ReasoningContent: "long reasoning that exhausted max_tokens",
+				Content:          content,
+				FinishReason:     "length",
+				Usage:            llm.Usage{InputTokens: 100, OutputTokens: 8192},
+			},
+		})
+		db, err := store.New(filepath.Join(t.TempDir(), "truncated.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		group, _ := db.UpsertGroup(t.TempDir())
+		if err := db.CreateSession(group.ID, "trunc-session"); err != nil {
+			t.Fatal(err)
+		}
+		core, _ := New(provider, &stubExecutor{})
+		if err := core.SetStore(db, "trunc-session"); err != nil {
+			t.Fatal(err)
+		}
+		completed := false
+		reply, err := core.ChatWithTransport(context.Background(), "solve complex problem", ChatTransport{
+			ResponseCompleted: func(ChatResponse) error {
+				completed = true
+				return nil
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "max_tokens") {
+			t.Fatalf("content=%q: reply=%q err=%v, want max_tokens error", content, reply, err)
+		}
+		if completed {
+			t.Fatalf("content=%q: ResponseCompleted called for failed length truncation", content)
+		}
+		messages, err := db.GetMessages("trunc-session")
+		if err != nil || len(messages) != 1 || messages[0].Role != "user" {
+			t.Fatalf("content=%q: empty assistant message was persisted: %#v, err=%v", content, messages, err)
+		}
+	}
+}
+
+func TestChatKeepsPartialContentOnLengthTruncation(t *testing.T) {
+	provider := llm.NewScriptedProvider(llm.ScriptedStep{
+		Response: llm.LLMResponse{
+			Content:      "partial answer",
+			FinishReason: "length",
+		},
+	})
+	db, err := store.New(filepath.Join(t.TempDir(), "partial-length.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	group, _ := db.UpsertGroup(t.TempDir())
+	if err := db.CreateSession(group.ID, "partial-length-session"); err != nil {
+		t.Fatal(err)
+	}
+	core, _ := New(provider, &stubExecutor{})
+	if err := core.SetStore(db, "partial-length-session"); err != nil {
+		t.Fatal(err)
+	}
+	reply, err := core.Chat(context.Background(), "hello")
+	if err != nil || reply != "partial answer" {
+		t.Fatalf("reply = %q, err = %v", reply, err)
+	}
+	messages, err := db.GetMessages("partial-length-session")
+	if err != nil || len(messages) != 2 || messages[1].Content != "partial answer" {
+		t.Fatalf("messages = %#v, err = %v", messages, err)
+	}
 }

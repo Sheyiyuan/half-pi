@@ -249,6 +249,14 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		})
 		c.recordUsageAnchor(ctx, preflight, resp.Usage)
 		c.recordChatUsage(ctx, resp.Usage, transport.UsageRecorded)
+		if resp.FinishReason == "length" && strings.TrimSpace(resp.Content) == "" && len(resp.ToolCalls) == 0 {
+			err = fmt.Errorf("model output hit max_tokens limit before producing an answer (increase max_tokens or lower reasoning_effort)")
+			c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelFailed, corelifecycle.RedactedEvent{
+				Outcome: corelifecycle.OutcomeFailed, ReasonCode: "max_tokens_exhausted",
+				ProviderID: providerID, ModelID: modelID,
+			})
+			return "", err
+		}
 		content, reasoningView, deliveryErr := c.prepareAssistantDelivery(ctx, modelMeta, resp.Content, thinking.String())
 		if deliveryErr != nil {
 			err = deliveryErr

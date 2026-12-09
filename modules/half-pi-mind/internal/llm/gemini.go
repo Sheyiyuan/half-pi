@@ -190,6 +190,9 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 			return nil
 		}
 		gotCandidate = true
+		if chunk.Candidates[0].FinishReason != "" {
+			result.FinishReason = normalizeFinishReason(chunk.Candidates[0].FinishReason)
+		}
 		for _, part := range chunk.Candidates[0].Content.Parts {
 			if part.Thought {
 				reasoning.WriteString(part.Text)
@@ -362,7 +365,9 @@ func (p *geminiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 	}
 
 	candidate := resp.Candidates[0]
-	result := &LLMResponse{}
+	result := &LLMResponse{
+		FinishReason: normalizeFinishReason(candidate.FinishReason),
+	}
 
 	for _, part := range candidate.Content.Parts {
 		if part.Thought {

@@ -62,7 +62,8 @@ type openaiResponse struct {
 }
 
 type openaiChoice struct {
-	Message openaiResponseMessage `json:"message"`
+	Message      openaiResponseMessage `json:"message"`
+	FinishReason string                `json:"finish_reason,omitempty"`
 }
 
 type openaiResponseMessage struct {
@@ -98,7 +99,8 @@ type openaiStreamResponse struct {
 }
 
 type openaiStreamChoice struct {
-	Delta openaiStreamDelta `json:"delta"`
+	Delta        openaiStreamDelta `json:"delta"`
+	FinishReason string            `json:"finish_reason,omitempty"`
 }
 
 type openaiStreamDelta struct {
@@ -218,6 +220,9 @@ func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 			result.Usage = openaiUsageToUsage(chunk.Usage)
 		}
 		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				result.FinishReason = normalizeFinishReason(choice.FinishReason)
+			}
 			thought := cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning)
 			if err := emitDelta(callbacks.OnThinking, thought); err != nil {
 				return err
@@ -290,7 +295,7 @@ func (p *openaiProvider) buildRequestBody(req *LLMRequest) *openaiRequestBody {
 	body := &openaiRequestBody{
 		Model:       p.Model,
 		Temperature: req.Temperature,
-		MaxTokens:   req.MaxTokens,
+		MaxTokens:   max(req.MaxTokens, 0),
 	}
 	effort := req.ReasoningEffort
 	if p.deepseek {
@@ -383,6 +388,7 @@ func (p *openaiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 	result := &LLMResponse{
 		Content:          choice.Message.Content,
 		ReasoningContent: cmp.Or(choice.Message.ReasoningContent, choice.Message.Reasoning),
+		FinishReason:     normalizeFinishReason(choice.FinishReason),
 	}
 
 	// 映射工具调用

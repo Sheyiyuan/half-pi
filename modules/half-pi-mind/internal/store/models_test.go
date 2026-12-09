@@ -187,3 +187,62 @@ func TestLegacyModelOptionsMigrationRunsOnce(t *testing.T) {
 		t.Fatalf("migration overwrote deliberate edits: %#v, %v", persisted, err)
 	}
 }
+
+func TestLegacyDeepSeekMaxTokensMigration(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "deepseek-max-tokens.db")
+	db, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+
+	providers := []LLMProvider{
+		{Name: "deepseek", Adapter: "deepseek", BaseURL: "https://api.deepseek.com"},
+		{Name: "openai", Adapter: "openai", BaseURL: "https://api.openai.com/v1"},
+	}
+	models := []protocol.FaceModelView{
+		{ID: "ds-v4-flash", Name: "deepseek-flash", Provider: "deepseek", ContextWindow: 1000000, MaxTokens: 8192, IsDefault: true},
+		{ID: "deepseek-flash", Name: "deepseek-flash", Provider: "deepseek", ContextWindow: 1000000, MaxTokens: 65536},
+		{ID: "deepseek-v4-flash", Name: "deepseek-v4-flash", Provider: "deepseek", ContextWindow: 1000000, MaxTokens: 8192},
+		{ID: "deepseek-v4-pro", Name: "deepseek-v4-pro", Provider: "deepseek", ContextWindow: 1000000, MaxTokens: 65536},
+		{ID: "custom-flash", Name: "deepseek-flash", Provider: "deepseek", ContextWindow: 1000000, MaxTokens: 16384},
+		{ID: "zero-flash", Name: "deepseek-flash", Provider: "deepseek", ContextWindow: 1000000, MaxTokens: 0},
+		{ID: "deepseek-chat", Name: "deepseek-chat", Provider: "deepseek", ContextWindow: 131072, MaxTokens: 8192},
+		{ID: "openai-flash", Name: "deepseek-flash", Provider: "openai", ContextWindow: 1000000, MaxTokens: 8192},
+	}
+	if err := db.SeedLLMModels(ctx, providers, models); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db = reopened
+
+	// Re-run migration explicitly to verify idempotency.
+	if err := db.migrateLLMModelOptions(); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[string]int{
+		"ds-v4-flash":       393216,
+		"deepseek-flash":    393216,
+		"deepseek-v4-flash": 393216,
+		"deepseek-v4-pro":   393216,
+		"custom-flash":      16384,
+		"zero-flash":        0,
+		"deepseek-chat":     8192,
+		"openai-flash":      8192,
+	}
+	for id, wantMax := range want {
+		model, _, err := db.ResolveLLMModel(ctx, id)
+		if err != nil || model.MaxTokens != wantMax {
+			t.Errorf("%s max_tokens = %d (err=%v), want %d", id, model.MaxTokens, err, wantMax)
+		}
+	}
+}

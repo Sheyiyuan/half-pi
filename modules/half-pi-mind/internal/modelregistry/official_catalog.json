@@ -41,7 +41,7 @@
       "display_name": "DeepSeek V4.1 Flash",
       "provider": "deepseek",
       "context_window": 1000000,
-      "max_tokens": 65536,
+      "max_tokens": 393216,
       "context_window_options": [
         65536,
         131072,
@@ -65,7 +65,7 @@
       "display_name": "DeepSeek V4 Pro",
       "provider": "deepseek",
       "context_window": 1000000,
-      "max_tokens": 65536,
+      "max_tokens": 393216,
       "context_window_options": [
         65536,
         131072,

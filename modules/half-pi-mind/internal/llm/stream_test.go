@@ -190,6 +190,111 @@ func TestChatWithStreamingSyncFallback(t *testing.T) {
 	}
 }
 
+func TestProviderFinishReasonLengthParsedInSyncAndStream(t *testing.T) {
+	cases := []struct {
+		name     string
+		adapter  string
+		path     string
+		syncBody string
+		sseLines []string
+	}{
+		{
+			name:     "openai",
+			adapter:  "openai",
+			path:     "/chat/completions",
+			syncBody: `{"choices":[{"message":{"reasoning_content":"deep thoughts","content":""},"finish_reason":"length"}]}`,
+			sseLines: []string{
+				`sse:{"choices":[{"delta":{"reasoning_content":"deep thoughts"},"finish_reason":null}]}`,
+				`sse:{"choices":[{"delta":{},"finish_reason":"length"}]}`,
+				`sse:{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":8192}}`,
+				`sse:[DONE]`,
+			},
+		},
+		{
+			name:     "deepseek",
+			adapter:  "deepseek",
+			path:     "/chat/completions",
+			syncBody: `{"choices":[{"message":{"reasoning_content":"思考","content":""},"finish_reason":"length"}]}`,
+			sseLines: []string{
+				`sse:{"choices":[{"delta":{"reasoning_content":"思考"}}]}`,
+				`sse:{"choices":[{"delta":{"content":""},"finish_reason":"length"}]}`,
+				`sse:[DONE]`,
+			},
+		},
+		{
+			name:     "anthropic",
+			adapter:  "anthropic",
+			path:     "/v1/messages",
+			syncBody: `{"type":"message","role":"assistant","stop_reason":"max_tokens","content":[{"type":"thinking","thinking":"plan","signature":"sig"}]}`,
+			sseLines: []string{
+				`sse:{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}`,
+				`sse:{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}`,
+				`sse:{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}`,
+				`sse:{"type":"message_delta","delta":{"stop_reason":"max_tokens"},"usage":{"output_tokens":8192}}`,
+				`sse:{"type":"message_stop"}`,
+			},
+		},
+		{
+			name:     "gemini",
+			adapter:  "gemini",
+			path:     "/models/model:generateContent",
+			syncBody: `{"candidates":[{"content":{"parts":[{"text":"plan","thought":true}]},"finishReason":"MAX_TOKENS"}]}`,
+			sseLines: []string{
+				`sse:{"candidates":[{"content":{"parts":[{"text":"plan","thought":true}]}}]}`,
+				`sse:{"candidates":[{"content":{"parts":[]},"finishReason":"MAX_TOKENS"}]}`,
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			syncSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					t.Errorf("sync path = %q, want %q", r.URL.Path, tc.path)
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.syncBody)
+			}))
+			defer syncSrv.Close()
+
+			provider, err := New(tc.adapter, syncSrv.URL, "secret", "model")
+			if err != nil {
+				t.Fatal(err)
+			}
+			syncResp, err := provider.Chat(context.Background(), &LLMRequest{})
+			if err != nil {
+				t.Fatalf("sync Chat failed: %v", err)
+			}
+			if syncResp.FinishReason != "length" {
+				t.Fatalf("sync FinishReason = %q, want %q", syncResp.FinishReason, "length")
+			}
+
+			streamPath := tc.path
+			if tc.adapter == "gemini" {
+				streamPath = "/models/model:streamGenerateContent"
+			}
+			sseSrv := streamServer(t, streamPath, func(t *testing.T, _ string) string {
+				return strings.Join(tc.sseLines, "\n")
+			})
+			defer sseSrv.Close()
+
+			streamProvider, err := New(tc.adapter, sseSrv.URL, "secret", "model")
+			if err != nil {
+				t.Fatal(err)
+			}
+			streamResp, err := ChatWithCallbacks(context.Background(), streamProvider, &LLMRequest{}, StreamCallbacks{})
+			if err != nil {
+				t.Fatalf("stream Chat failed: %v", err)
+			}
+			if streamResp.FinishReason != "length" {
+				t.Fatalf("stream FinishReason = %q, want %q", streamResp.FinishReason, "length")
+			}
+		})
+	}
+}
+
 type syncOnlyProvider struct {
 	response LLMResponse
 }

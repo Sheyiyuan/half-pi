@@ -60,10 +60,11 @@ type anthropicTool struct {
 // ── Anthropic 响应体结构 ──
 
 type anthropicResponse struct {
-	Type    string           `json:"type"`
-	Role    string           `json:"role"`
-	Content []anthropicBlock `json:"content"`
-	Usage   *anthropicUsage  `json:"usage,omitempty"`
+	Type       string           `json:"type"`
+	Role       string           `json:"role"`
+	Content    []anthropicBlock `json:"content"`
+	StopReason string           `json:"stop_reason,omitempty"`
+	Usage      *anthropicUsage  `json:"usage,omitempty"`
 }
 
 type anthropicUsage struct {
@@ -92,6 +93,7 @@ type anthropicStreamDelta struct {
 	Type        string `json:"type"`
 	Text        string `json:"text,omitempty"`
 	PartialJSON string `json:"partial_json,omitempty"`
+	StopReason  string `json:"stop_reason,omitempty"`
 }
 
 // ── Provider ──
@@ -257,6 +259,9 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 				}
 			}
 		case "message_delta":
+			if event.Delta != nil && event.Delta.StopReason != "" {
+				result.FinishReason = normalizeFinishReason(event.Delta.StopReason)
+			}
 			if event.Usage != nil {
 				usage.mergeDelta(*event.Usage)
 			}
@@ -444,7 +449,9 @@ func (p *anthropicProvider) parseResponse(bodyData []byte) (*LLMResponse, error)
 		return nil, fmt.Errorf("failed to parse response JSON: %w", err)
 	}
 
-	result := &LLMResponse{}
+	result := &LLMResponse{
+		FinishReason: normalizeFinishReason(resp.StopReason),
+	}
 
 	for _, block := range resp.Content {
 		switch block.Type {

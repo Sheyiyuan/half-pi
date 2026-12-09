@@ -103,7 +103,7 @@ log_dir = ""
 
 [llm]
 default_provider = "deepseek"
-default_model = "ds-v4-flash"
+default_model = "deepseek-flash"
 
 [security.review]
 enabled = false
@@ -168,7 +168,7 @@ api_key = ""
   # name     传给 API 的实际模型名，省略时等于 id
   # provider 使用的 Provider name
 [[llm.models]]
-id = "ds-v4-flash"
+id = "deepseek-flash"
 name = "deepseek-flash"
 provider = "deepseek"
 capabilities = []
@@ -177,7 +177,22 @@ reasoning_levels = ["none", "low", "high", "max"]
 default_reasoning_effort = "high"
 context_window = 1000000
 context_window_options = [65536, 131072, 262144, 512000, 1000000]
-max_tokens = 65536
+max_tokens = 393216
+temperature = 0.3
+input_price_per_1k = 0.0
+output_price_per_1k = 0.0
+
+[[llm.models]]
+id = "deepseek-v4-pro"
+name = "deepseek-v4-pro"
+provider = "deepseek"
+capabilities = []
+supports_reasoning = true
+reasoning_levels = ["none", "low", "high", "max"]
+default_reasoning_effort = "high"
+context_window = 1000000
+context_window_options = [65536, 131072, 262144, 512000, 1000000]
+max_tokens = 393216
 temperature = 0.3
 input_price_per_1k = 0.0
 output_price_per_1k = 0.0

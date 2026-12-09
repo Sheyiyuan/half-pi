@@ -33,6 +33,13 @@ func (s *Store) migrateLLMModelOptions() error {
 			OR lower(name) IN ('deepseek-flash', 'deepseek-v4-flash', 'ds-v4-flash'))`); err != nil {
 		return fmt.Errorf("repair DeepSeek Flash context window: %w", err)
 	}
+	if _, err := tx.ExecContext(ctx, `UPDATE llm_models SET max_tokens = 393216
+		WHERE max_tokens IN (8192, 65536)
+		AND provider IN (SELECT name FROM llm_providers WHERE lower(adapter) = 'deepseek')
+		AND (lower(id) IN ('ds-v4-flash', 'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro')
+			OR lower(name) IN ('ds-v4-flash', 'deepseek-flash', 'deepseek-v4-flash', 'deepseek-v4-pro'))`); err != nil {
+		return fmt.Errorf("repair DeepSeek max_tokens: %w", err)
+	}
 	if addedEffort || addedContext {
 		if err := backfillLLMModelOptions(ctx, tx, addedEffort); err != nil {
 			return err

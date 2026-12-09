@@ -3,7 +3,10 @@
 // 每个适配器负责与对应厂商的 API 格式互转。
 package llm
 
-import "context"
+import (
+	"context"
+	"strings"
+)
 
 // Role 表示对话中的参与者角色。
 type Role string
@@ -72,6 +75,7 @@ type LLMResponse struct {
 	ReasoningBlocks    []ReasoningBlock `json:"-"`
 	Content            string
 	ToolCalls          []ToolCall
+	FinishReason       string
 	Usage              Usage
 }
 
@@ -185,5 +189,17 @@ func thinkingBudget(effort string) int {
 		return 64000
 	default:
 		return 0
+	}
+}
+
+func normalizeFinishReason(reason string) string {
+	normalized := strings.ToLower(strings.TrimSpace(reason))
+	switch normalized {
+	case "":
+		return ""
+	case "length", "max_tokens":
+		return "length"
+	default:
+		return normalized
 	}
 }

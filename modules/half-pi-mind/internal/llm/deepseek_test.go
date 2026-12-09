@@ -29,3 +29,27 @@ func TestDefaultToolRequestsKeepNativeThinking(t *testing.T) {
 		})
 	}
 }
+
+func TestDeepSeekOmitsZeroMaxTokens(t *testing.T) {
+	provider, err := New("deepseek", "https://api.deepseek.com", "", "deepseek-flash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, effort := range []string{"", "high"} {
+		body := provider.(*openaiProvider).buildRequestBody(&LLMRequest{
+			ReasoningEffort: effort,
+			MaxTokens:       0,
+		})
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			t.Fatal(err)
+		}
+		if fields["max_tokens"] != nil || fields["max_completion_tokens"] != nil {
+			t.Fatalf("effort %q serialized max_tokens unexpectedly: %s", effort, data)
+		}
+	}
+}

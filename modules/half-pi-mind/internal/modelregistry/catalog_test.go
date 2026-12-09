@@ -20,8 +20,12 @@ func TestOfficialCatalogEmbeddedAndHotOverride(t *testing.T) {
 		t.Fatalf("unexpected preset catalog: %s, %d providers, %d models", embedded.UpdatedAt, len(embedded.Providers), len(embedded.Models))
 	}
 	index := slices.IndexFunc(embedded.Models, func(m protocol.FaceOfficialModelPreset) bool { return m.ID == "deepseek-flash" })
-	if index < 0 || embedded.Models[index].ContextWindow != 1000000 || embedded.Models[index].MaxTokens != 65536 {
+	if index < 0 || embedded.Models[index].ContextWindow != 1000000 || embedded.Models[index].MaxTokens != 393216 {
 		t.Fatal("incorrect embedded DeepSeek Flash limits")
+	}
+	proIndex := slices.IndexFunc(embedded.Models, func(m protocol.FaceOfficialModelPreset) bool { return m.ID == "deepseek-v4-pro" })
+	if proIndex < 0 || embedded.Models[proIndex].ContextWindow != 1000000 || embedded.Models[proIndex].MaxTokens != 393216 {
+		t.Fatal("incorrect embedded DeepSeek V4 Pro limits")
 	}
 	path := filepath.Join(t.TempDir(), "model_catalog.json")
 	for i := range 2 {
