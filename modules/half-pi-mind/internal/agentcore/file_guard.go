@@ -180,6 +180,7 @@ func bindFileInvocation(name string, raw json.RawMessage) func(executor.Invocati
 		_ = json.Unmarshal(raw, &before)
 		_ = json.Unmarshal(transformed.Args, &after)
 		if filePathArgument(raw) != filePathArgument(transformed.Args) ||
+			!bytes.Equal(before["workspace_instructions"], after["workspace_instructions"]) ||
 			!bytes.Equal(before["expected_sha256"], after["expected_sha256"]) ||
 			!bytes.Equal(before["require_not_exists"], after["require_not_exists"]) {
 			return fmt.Errorf("工具变换不能改变已绑定的文件路径或写入守卫")

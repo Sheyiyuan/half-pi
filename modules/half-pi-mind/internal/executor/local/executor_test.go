@@ -17,7 +17,7 @@ import (
 func TestLocalExecutorsIsolateRemoteBridges(t *testing.T) {
 	first := New(&RemoteBridge{ActiveHand: func() string { return "hand-a" }})
 	second := New(&RemoteBridge{ActiveHand: func() string { return "hand-b" }})
-	args := json.RawMessage(`{}`)
+	args := json.RawMessage(`{"action":"select"}`)
 	var wg sync.WaitGroup
 	results := make(chan string, 2)
 	for _, exec := range []*LocalExecutor{first, second} {
@@ -26,7 +26,7 @@ func TestLocalExecutorsIsolateRemoteBridges(t *testing.T) {
 			defer wg.Done()
 			runtime := coreexec.NewToolRuntime(allowToolAuthorizer{}, corelifecycle.NewRegistry())
 			ctx := exec.PrepareToolContext(context.Background())
-			result := runtime.Execute(ctx, coreexec.Invocation{Tool: "select_hand", Args: args})
+			result := runtime.Execute(ctx, coreexec.Invocation{Tool: "hand", Args: args})
 			results <- result.Output
 		}(exec)
 	}

@@ -15,7 +15,7 @@ func TestScriptedProviderFromFileChecksRequests(t *testing.T) {
   "steps": [
     {
       "expect": {"last_role": "user", "last_content": "hello"},
-      "response": {"tool_calls": [{"id": "call-1", "name": "list_hands", "args": {}}]}
+      "response": {"tool_calls": [{"id": "call-1", "name": "hand", "args": {"action":"list"}}]}
     },
     {
       "expect": {"last_role": "tool", "last_tool_id": "call-1"},
@@ -31,7 +31,7 @@ func TestScriptedProviderFromFileChecksRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, err := provider.Chat(context.Background(), &LLMRequest{Messages: []Message{{Role: RoleUser, Content: "hello"}}})
-	if err != nil || len(first.ToolCalls) != 1 || first.ToolCalls[0].Args != "{}" {
+	if err != nil || len(first.ToolCalls) != 1 || first.ToolCalls[0].Name != "hand" || first.ToolCalls[0].Args != `{"action":"list"}` {
 		t.Fatalf("first response = %+v, %v", first, err)
 	}
 	second, err := provider.Chat(context.Background(), &LLMRequest{Messages: []Message{{Role: RoleTool, ToolID: "call-1"}}})

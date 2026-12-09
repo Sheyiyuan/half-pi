@@ -8,11 +8,26 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
+
+func enableLocalToolsInConfig(t *testing.T, fixture processFixture) {
+	t.Helper()
+	configPath := filepath.Join(fixture.home, ".half-pi", "config.toml")
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatalf("read Mind config: %v", err)
+	}
+	updated := strings.Replace(string(raw), "enabled = true\n", "enabled = true\nallow_local_tools = true\n", 1)
+	if updated == string(raw) {
+		t.Fatalf("could not inject allow_local_tools into Mind config")
+	}
+	writeFile(t, configPath, updated, 0600)
+}
 
 func TestChatReceiptRestartE2E(t *testing.T) {
 	t.Parallel()
@@ -37,11 +52,12 @@ func testChatReceiptRestart(t *testing.T, binaries testBinaries, state protocol.
 		markerFile = "receipt-marker.txt"
 	)
 	fixture := prepareProcessFixture(t, t.TempDir())
+	enableLocalToolsInConfig(t, fixture)
 	fixtureJSON, err := json.Marshal(map[string]any{
 		"version": 1,
 		"steps": []any{
 			scriptStep("user", userText, "", toolResponse("write-marker", "write_file", map[string]any{
-				"path": markerFile, "content": "once",
+				"path": markerFile, "content": "once", "hand_id": "local",
 			})),
 			scriptStep("tool", "", "write-marker", map[string]any{"content": finalText}),
 		},

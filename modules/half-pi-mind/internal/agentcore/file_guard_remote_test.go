@@ -63,6 +63,7 @@ func TestRemoteFileGuardThroughUseHand(t *testing.T) {
 		t.Fatal(err)
 	}
 	bridge.PrepareRemote, bridge.FileGuard = core.PrepareRemoteTool, core
+	core.SetAllowLocalTools(true)
 	approver := &fileGuardApprover{}
 	core.SetApprover(approver)
 
@@ -93,7 +94,7 @@ func TestRemoteFileGuardThroughUseHand(t *testing.T) {
 	if err := os.WriteFile(existing, []byte("existing"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := core.ExecuteTool(ctx, "read_file", fileGuardArgs(t, map[string]any{"path": existing})); !got.Success {
+	if got := core.ExecuteTool(ctx, "read_file", fileGuardArgs(t, map[string]any{"path": existing, "hand_id": "local"})); !got.Success {
 		t.Fatalf("local read = %+v", got)
 	}
 	if got := edit(existing, "existing", "unsafe"); got.Success || !strings.Contains(got.Error, "必须先调用 read_file") || approver.calls != 0 {
@@ -129,6 +130,8 @@ type fileGuardTransport struct {
 	incoming  chan protocol.Envelope
 	workspace string
 	node      string
+	tools     []protocol.ToolInfo
+	calls     chan protocol.RPC
 }
 
 func (f *fileGuardTransport) Ready(string) error { return nil }
@@ -162,10 +165,12 @@ func (f *fileGuardTransport) SendContext(ctx context.Context, env protocol.Envel
 		if err != nil {
 			return err
 		}
-		info := protocol.HandInfoResp{ID: req.ID, WorkDir: f.workspace}
-		for _, name := range []string{"read_file", "edit_file", "write_file"} {
-			tool, _ := executor.FindTool(name)
-			info.Tools = append(info.Tools, protocol.ToolInfo{Name: name, Description: tool.Description, Parameters: tool.SchemaParameters()})
+		info := protocol.HandInfoResp{ID: req.ID, WorkDir: f.workspace, Tools: f.tools}
+		if f.tools == nil {
+			for _, name := range []string{"read_file", "edit_file", "write_file"} {
+				tool, _ := executor.FindTool(name)
+				info.Tools = append(info.Tools, protocol.ToolInfo{Name: name, Description: tool.Description, Parameters: tool.SchemaParameters()})
+			}
 		}
 		return reply(protocol.TypeHandInfoResp, info)
 	case protocol.TypeRPC:
@@ -182,6 +187,20 @@ func (f *fileGuardTransport) SendContext(ctx context.Context, env protocol.Envel
 		}
 		if err := reply(protocol.TypeRPCAccepted, protocol.RPCAccepted{RunID: rpc.RunID, StartedAt: time.Now().UnixMilli()}); err != nil {
 			return err
+		}
+		if f.calls != nil {
+			select {
+			case f.calls <- rpc:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			if rpc.Tool == "exec_cmd" || rpc.Tool == "exec_ps" {
+				result := protocol.RPCResult{RunID: rpc.RunID, Success: true, Output: "legacy command"}
+				if rpc.Background != nil {
+					result.TaskID, result.TaskStatus = rpc.Background.TaskID, protocol.TaskRunning
+				}
+				return reply(protocol.TypeRPCResult, result)
+			}
 		}
 		runtime := executor.NewToolRuntime(fileGuardTestAuthorizer{}, nil)
 		result := runtime.Execute(ctx, executor.Invocation{Tool: rpc.Tool, Args: raw})

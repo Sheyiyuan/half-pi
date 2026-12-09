@@ -672,6 +672,7 @@ type ApprovalRequest struct {
 	ConversationID    string                     `json:"conversation_id"`
 	RequestID         string                     `json:"request_id,omitempty"`
 	RunID             string                     `json:"run_id,omitempty"`
+	TargetNode        string                     `json:"target_node,omitempty"`
 	Tool              string                     `json:"tool"`
 	Reason            string                     `json:"reason"`
 	ArgsDigest        string                     `json:"args_digest"`

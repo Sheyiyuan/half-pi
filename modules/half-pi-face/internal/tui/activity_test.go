@@ -17,7 +17,7 @@ func TestApprovalModalDefaultsToDenyAndLocksWhileResolving(t *testing.T) {
 	model.activeID = "conversation-1"
 	conversation := newConversation(model.activeID)
 	conversation.Approvals["approval-1"] = protocol.ApprovalSummary{
-		ApprovalID: "approval-1", ConversationID: model.activeID, Tool: "exec_command",
+		ApprovalID: "approval-1", ConversationID: model.activeID, Tool: "exec_command", RunID: "run-1", TargetNode: "frozen-hand",
 		Reason: "sensitive", ArgsDigest: "digest", ExpiresAt: time.Now().Add(time.Minute),
 	}
 	model.conversations[model.activeID] = conversation
@@ -25,6 +25,9 @@ func TestApprovalModalDefaultsToDenyAndLocksWhileResolving(t *testing.T) {
 	model.chooseApprovalModal()
 	if model.modal == nil || model.modal.Choice != 0 {
 		t.Fatalf("approval modal = %+v", model.modal)
+	}
+	if !strings.Contains(model.renderApprovalModal(), "Hand: frozen-hand") {
+		t.Fatal("approval modal omitted the frozen target Hand")
 	}
 	_, cmd := model.handleModalKey("enter")
 	runCommand(t, cmd)

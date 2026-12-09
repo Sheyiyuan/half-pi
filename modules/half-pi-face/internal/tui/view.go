@@ -276,7 +276,7 @@ func (m *Model) renderActivityDetail(id string) string {
 		return m.renderWorkDetail(conversation, id)
 	case tabApprovals:
 		approval := conversation.Approvals[id]
-		return fmt.Sprintf("%sTool: %s\nReason: %s\nExpires: %s", renderApprovalBinding(approval.Delegation),
+		return fmt.Sprintf("%sTool: %s\nReason: %s\nExpires: %s", renderApprovalBinding(approval),
 			approval.Tool, approval.Reason, approval.ExpiresAt.Local().Format(time.DateTime))
 	case tabRuns:
 		output := conversation.RunOutput[id]
@@ -365,13 +365,17 @@ func (m *Model) renderApprovalModal() string {
 		arguments = strings.Join(renderToolArgs(approval.Args), "\n")
 	}
 	return fmt.Sprintf("%sTool: %s\nReason: %s\nArguments: %s\nDigest: %s\nExpires: %s\n\n%s%s",
-		renderApprovalBinding(approval.Delegation), approval.Tool, approval.Reason, arguments, sanitizeRemoteText(approval.ArgsDigest),
+		renderApprovalBinding(approval), approval.Tool, approval.Reason, arguments, sanitizeRemoteText(approval.ArgsDigest),
 		approval.ExpiresAt.Local().Format(time.DateTime), strings.Join(choices, "   "), state)
 }
 
-func renderApprovalBinding(binding *protocol.DelegationApprovalBinding) string {
+func renderApprovalBinding(approval protocol.ApprovalRequest) string {
+	binding := approval.Delegation
 	if binding == nil {
-		return ""
+		if approval.TargetNode == "" {
+			return ""
+		}
+		return fmt.Sprintf("Hand: %s\n", sanitizeRemoteText(approval.TargetNode))
 	}
 	return fmt.Sprintf("Delegation: %s\nHand: %s · Step %d · Policy %s\n", sanitizeRemoteText(binding.DelegationID),
 		sanitizeRemoteText(binding.HandID), binding.Step, sanitizeRemoteText(binding.PolicyVersion))

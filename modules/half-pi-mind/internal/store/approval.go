@@ -38,10 +38,10 @@ func insertApproval(ctx context.Context, writer interface {
 }, record approval.AuditRecord) error {
 	request := record.Request
 	_, err := writer.ExecContext(ctx, `INSERT INTO approval_audits
-		(approval_id, conversation_id, request_id, run_id, trace_id, span_id, parent_span_id,
+		(approval_id, conversation_id, request_id, run_id, target_node, trace_id, span_id, parent_span_id,
 		 group_id, principal_id, lifecycle_source, node_id, tool, reason, args_digest, status, created_at, expires_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		request.ApprovalID, request.ConversationID, request.RequestID, request.RunID,
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		request.ApprovalID, request.ConversationID, request.RequestID, request.RunID, request.TargetNode,
 		record.Meta.TraceID, record.Meta.SpanID, record.Meta.ParentSpanID, record.Meta.GroupID,
 		record.Meta.PrincipalID, record.Meta.Source, record.Meta.NodeID,
 		request.Tool, request.Reason, request.ArgsDigest, approval.StatusPending,
@@ -156,7 +156,7 @@ func finishApprovalTx(ctx context.Context, tx *sql.Tx, approvalID string, status
 
 // LookupApproval 返回指定审批审计记录。
 func (s *Store) LookupApproval(approvalID string) (approval.AuditRecord, bool, error) {
-	row := s.db.QueryRow(`SELECT a.approval_id, conversation_id, request_id, run_id,
+	row := s.db.QueryRow(`SELECT a.approval_id, conversation_id, request_id, run_id, target_node,
 		trace_id, span_id, parent_span_id, group_id, principal_id, lifecycle_source, node_id,
 		tool, reason, args_digest,
 		status, decision, actor_id, actor_label, source, resolution_reason, created_at, expires_at, resolved_at,
@@ -176,19 +176,19 @@ type approvalScanner interface{ Scan(...any) error }
 
 func scanApproval(row approvalScanner) (approval.AuditRecord, error) {
 	var (
-		record                           approval.AuditRecord
-		approvalID, conversationID       string
-		requestID, runID, tool, reason   string
-		traceID, spanID, parentSpanID    string
-		groupID, principalID, nodeID     string
-		lifecycleSource                  string
-		argsDigest, status, decision     string
-		actorID, actorLabel, source      string
-		resolutionReason                 string
-		createdAt, expiresAt, resolvedAt int64
+		record                                     approval.AuditRecord
+		approvalID, conversationID                 string
+		requestID, runID, targetNode, tool, reason string
+		traceID, spanID, parentSpanID              string
+		groupID, principalID, nodeID               string
+		lifecycleSource                            string
+		argsDigest, status, decision               string
+		actorID, actorLabel, source                string
+		resolutionReason                           string
+		createdAt, expiresAt, resolvedAt           int64
 	)
 	if err := row.Scan(
-		&approvalID, &conversationID, &requestID, &runID,
+		&approvalID, &conversationID, &requestID, &runID, &targetNode,
 		&traceID, &spanID, &parentSpanID, &groupID, &principalID, &lifecycleSource, &nodeID,
 		&tool, &reason, &argsDigest,
 		&status, &decision, &actorID, &actorLabel, &source, &resolutionReason,
@@ -198,7 +198,7 @@ func scanApproval(row approvalScanner) (approval.AuditRecord, error) {
 	}
 	record.Request = protocol.ApprovalRequest{
 		ApprovalID: approvalID, ConversationID: conversationID, RequestID: requestID,
-		RunID: runID, Tool: tool, Reason: reason, ArgsDigest: argsDigest,
+		RunID: runID, TargetNode: targetNode, Tool: tool, Reason: reason, ArgsDigest: argsDigest,
 		ExpiresAt: time.UnixMilli(expiresAt).UTC(),
 	}
 	record.Meta.SchemaVersion = 1

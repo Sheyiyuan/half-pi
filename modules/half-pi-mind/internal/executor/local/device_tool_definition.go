@@ -32,9 +32,18 @@ func remoteToolDefinition(bridge *RemoteBridge, tool string, advertised *protoco
 		return executor.Tool{}, false, remoteexec.ErrDeviceContractChanged
 	}
 	if known {
-		localSchema, _ := json.Marshal(local.SchemaParameters())
+		schema := local.SchemaParameters()
+		localSchema, _ := json.Marshal(schema)
 		if bytes.Equal(localSchema, encoded) {
 			return local, true, nil
+		}
+		// 旧 Hand 的普通 read_file 与新增辅助读取前的契约兼容。
+		if tool == "read_file" {
+			delete(schema["properties"].(map[string]any), "workspace_instructions")
+			legacySchema, _ := json.Marshal(schema)
+			if bytes.Equal(legacySchema, encoded) {
+				return local, true, nil
+			}
 		}
 	}
 	// 没有本地投影声明的远端字段需要用户审阅。

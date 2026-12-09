@@ -138,7 +138,7 @@ func (b *Broker) Confirm(ctx context.Context, request Request) Resolution {
 	now := b.now()
 	faceRequest := protocol.ApprovalRequest{
 		ApprovalID: protocol.MustNewMsgID(), ConversationID: request.ConversationID,
-		RequestID: request.RequestID, RunID: request.RunID, Tool: request.Tool,
+		RequestID: request.RequestID, RunID: request.RunID, TargetNode: request.TargetNode, Tool: request.Tool,
 		Reason: request.Reason, ArgsDigest: request.ArgsDigest, Args: request.Args,
 		ProjectionVersion: request.ProjectionVersion, ScanWarnings: append([]string(nil), request.ScanWarnings...),
 		ExpiresAt: now.Add(b.ttl),

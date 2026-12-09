@@ -216,7 +216,7 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	}
 	unsubscribeDelegations := db.SubscribeDelegations(delegationScheduler.NotifyState)
 	defer unsubscribeDelegations()
-	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService)
+	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService, replMode)
 	if err != nil {
 		return fmt.Errorf("initialize conversation runtime: %w", err)
 	}

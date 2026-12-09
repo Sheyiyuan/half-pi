@@ -27,8 +27,10 @@ type chatReportSelectionKey struct{}
 type frozenReportTurnKey struct{}
 
 type frozenReportTurn struct {
-	mode  string
-	block string
+	mode              string
+	block             string
+	runtimeSnapshot   RuntimeContextSnapshot
+	environmentBlocks string
 }
 
 type chatReportSelection struct {
@@ -312,11 +314,11 @@ func (c *Core) freezeUserContext(ctx context.Context, meta corelifecycle.Meta, i
 	if err != nil {
 		return ctx, llm.Message{}, fmt.Errorf("load context blocks: %w", err)
 	}
-	mode := c.SecurityMode()
+	snapshot := c.runtimeContextSnapshot(ctx)
 	message := llm.Message{Role: llm.RoleUser, Content: input, RequestID: requestID}
-	appendModelContextBlock(&message.ContextBlocks, runtimeContextBlock(mode, history))
+	message.ContextBlocks = environmentContextBlocks(snapshot, history)
+	turn := frozenReportTurn{mode: snapshot.SecurityMode, runtimeSnapshot: snapshot, environmentBlocks: message.ContextBlocks}
 	appendModelContextBlock(&message.ContextBlocks, explicitReferencePrompt(ctx))
-	turn := frozenReportTurn{mode: mode}
 	if _, selected := ctx.Value(chatReportSelectionKey{}).(chatReportSelection); selected {
 		// 用实际 Transformer 和请求预算决定冻结内容，含本轮用户消息及其引用。
 		_, projected, err := c.assembleModelRequest(ctx, meta, append(history, message), c.lifecycleRegistry())

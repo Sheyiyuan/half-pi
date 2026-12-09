@@ -241,7 +241,7 @@ func TestToolOutputInlineBudget(t *testing.T) {
 	for _, size := range []int{5 << 10, 32 << 10} {
 		budget := &toolOutputBudget{inlineBytes: toolBatchInlineLimit, extraTokens: toolBatchInlineLimit}
 		raw := strings.Repeat("a", size)
-		content, evidence := budget.project(t.Context(), llm.ToolCall{Name: "get_hand_info"},
+		content, evidence := budget.project(t.Context(), llm.ToolCall{Name: "hand"},
 			&executor.ToolResult{Success: true, Output: raw})
 		if content != raw || evidence != nil {
 			t.Fatalf("inline output of %d bytes projected to %d, evidence=%v", size, len(content), evidence != nil)

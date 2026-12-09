@@ -64,6 +64,25 @@ func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error
 	return messages, rows.Err()
 }
 
+// ReanchorPendingUserContext 在首次模型派发前为最新用户消息更新压缩后的环境块。
+func (s *Store) ReanchorPendingUserContext(ctx context.Context, sessionID string, seq int, requestID, previous, blocks string) error {
+	update, err := s.db.ExecContext(ctx, `UPDATE messages SET context_blocks = ?
+		WHERE session_id = ? AND seq = ? AND role = 'user' AND request_id = ? AND context_blocks = ?
+		AND seq = (SELECT history_generation FROM session_runtime WHERE session_id = ?)`,
+		blocks, sessionID, seq, requestID, previous, sessionID)
+	if err != nil {
+		return fmt.Errorf("更新用户消息环境块: %w", err)
+	}
+	count, err := update.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("确认环境块更新: %w", err)
+	}
+	if count != 1 {
+		return fmt.Errorf("用户消息环境块更新发生冲突")
+	}
+	return nil
+}
+
 // AppendMessages 在 expectedLastSeq 未变化时原子追加一个连续消息批次。
 func (s *Store) AppendMessages(sessionID string, expectedLastSeq int, messages []Message) error {
 	_, err := s.appendMessages(sessionID, expectedLastSeq, messages, "", LifecycleEvent{}, nil)

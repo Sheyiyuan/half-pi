@@ -37,9 +37,23 @@ func toolsToDefs(tools []executor.Tool) []llm.ToolDef {
 	var defs []llm.ToolDef
 	for _, tool := range tools {
 		schema := tool.SchemaParameters()
-		if props, ok := schema["properties"].(map[string]any); ok && !tool.OwnsConfirm && tool.Name != delegation.ToolName {
-			props["confirm"] = map[string]any{
-				"type": "boolean", "description": "设为 true 会在执行前请求用户确认，用于有风险的操作",
+		if props, ok := schema["properties"].(map[string]any); ok {
+			if !tool.OwnsConfirm && tool.Name != delegation.ToolName {
+				props["confirm"] = map[string]any{
+					"type": "boolean", "description": "设为 true 会在执行前请求用户确认，用于有风险的操作",
+				}
+			}
+			if tool.Name == "read_file" {
+				delete(props, "workspace_instructions")
+			}
+			if tool.Annotations.WorkspaceBound {
+				props["hand_id"] = map[string]any{
+					"type": "string", "description": "目标 Hand ID；省略时使用当前会话默认 Hand",
+				}
+			}
+			if tool.Name == "exec_command" && tool.Annotations.WorkspaceBound {
+				props["durable"] = map[string]any{"type": "boolean", "description": "作为 Hand 持久化后台任务启动，强制确认"}
+				props["task_timeout_ms"] = map[string]any{"type": "integer", "description": "持久后台任务最长运行毫秒数"}
 			}
 		}
 		defs = append(defs, llm.ToolDef{Name: tool.Name, Description: tool.Description, Parameters: schema})
@@ -131,6 +145,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			err = compactErr
 			return "", err
 		} else if changed {
+			if step == 0 {
+				if anchorErr := c.reanchorUserContext(ctx); anchorErr != nil {
+					err = anchorErr
+					return "", err
+				}
+			}
 			preflight, prepareErr = c.preflightModelRequest(ctx, modelMeta)
 			if prepareErr != nil {
 				err = prepareErr
@@ -429,7 +449,7 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message, registry *corelifecycle.LifecycleRegistry) (*llm.LLMRequest, modelReportContext, error) {
 	runtime, _, _ := c.modelConfig(ctx)
 	tools := toolsToDefs(c.Catalog().Tools())
-	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: visibleModelTools(ctx, tools)}
+	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: c.visibleModelTools(ctx, tools)}
 	historyReports, historyDigest := c.projectHistoricalReports(ctx, req.Messages)
 	llm.MaterializeContextBlocks(req.Messages)
 	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
@@ -469,7 +489,7 @@ func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta
 	if req.Tools, err = cloneToolDefs(req.Tools); err != nil {
 		return nil, modelReportContext{}, err
 	}
-	req.Tools = visibleModelTools(ctx, req.Tools)
+	req.Tools = c.visibleModelTools(ctx, req.Tools)
 	reportContext := c.projectModelReports(ctx, req, runtime.InputBudget())
 	reportContext.history, reportContext.historyDigest = historyReports, historyDigest
 	if err := validateModelRequest(req); err != nil {
@@ -478,12 +498,39 @@ func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta
 	return req, reportContext, nil
 }
 
-func visibleModelTools(ctx context.Context, defs []llm.ToolDef) []llm.ToolDef {
-	if delegation.HasGrant(ctx) {
-		return defs
-	}
-	// 模型请求 Transformer 同样不能给没有宿主授权的 Chat 暴露委派工具。
-	return slices.DeleteFunc(defs, func(def llm.ToolDef) bool { return def.Name == delegation.ToolName })
+// SetExposeUseHand 配置是否向模型公开自定义 Hand 工具调用入口。
+func (c *Core) SetExposeUseHand(expose bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.exposeUseHand = expose
+}
+
+// SetEnableWebTools 配置是否向模型公开 Mind 的网络工具。
+func (c *Core) SetEnableWebTools(enable bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.enableWebTools = enable
+}
+
+func (c *Core) visibleModelTools(ctx context.Context, defs []llm.ToolDef) []llm.ToolDef {
+	c.stateMu.RLock()
+	exposeUseHand, enableWebTools := c.exposeUseHand, c.enableWebTools
+	c.stateMu.RUnlock()
+	hasGrant := delegation.HasGrant(ctx)
+	return slices.DeleteFunc(defs, func(def llm.ToolDef) bool {
+		switch def.Name {
+		case "use_hand":
+			return !exposeUseHand
+		case "exec_cmd", "exec_ps":
+			return true
+		case "web_search", "web_fetch":
+			return !enableWebTools
+		case delegation.ToolName:
+			return !hasGrant
+		default:
+			return false
+		}
+	})
 }
 
 func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Meta) (modelPreflight, error) {

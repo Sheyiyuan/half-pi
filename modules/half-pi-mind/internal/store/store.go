@@ -264,6 +264,7 @@ func (s *Store) migrate() error {
 			conversation_id TEXT NOT NULL,
 			request_id TEXT NOT NULL DEFAULT '',
 			run_id TEXT NOT NULL DEFAULT '',
+			target_node TEXT NOT NULL DEFAULT '',
 			trace_id TEXT NOT NULL DEFAULT '',
 			span_id TEXT NOT NULL DEFAULT '',
 			parent_span_id TEXT NOT NULL DEFAULT '',
@@ -533,7 +534,7 @@ func (s *Store) migrate() error {
 	if err := s.addColumnIfNotExists("security_decisions", "risk_labels", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return fmt.Errorf("migrate security decision risk labels: %w", err)
 	}
-	for _, column := range []string{"trace_id", "span_id", "parent_span_id", "group_id", "principal_id", "lifecycle_source", "node_id"} {
+	for _, column := range []string{"trace_id", "span_id", "parent_span_id", "group_id", "principal_id", "lifecycle_source", "node_id", "target_node"} {
 		if err := s.addColumnIfNotExists("approval_audits", column, "TEXT NOT NULL DEFAULT ''"); err != nil {
 			return fmt.Errorf("migrate approval lifecycle %s: %w", column, err)
 		}

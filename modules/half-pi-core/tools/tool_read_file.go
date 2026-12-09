@@ -31,6 +31,7 @@ func init() {
 				{Name: "offset", Type: "number", Description: "起始行号，从 1 开始"},
 				{Name: "limit", Type: "number", Description: "读取行数，默认 200，最多 2000"},
 				{Name: "char_offset", Type: "number", Description: "起始行的字符偏移，从 0 开始"},
+				{Name: "workspace_instructions", Type: "boolean", Description: "仅从工作区根目录读取有界的原始 AGENTS.md", Review: executor.ReviewInclude},
 			},
 			Required: []string{"path"},
 		},
@@ -40,16 +41,23 @@ func init() {
 
 func readFileExecute(ctx context.Context, args json.RawMessage) *executor.ToolResult {
 	var p struct {
-		Path       string  `json:"path"`
-		Offset     float64 `json:"offset"`
-		Limit      float64 `json:"limit"`
-		CharOffset float64 `json:"char_offset"`
+		Path                  string  `json:"path"`
+		Offset                float64 `json:"offset"`
+		Limit                 float64 `json:"limit"`
+		CharOffset            float64 `json:"char_offset"`
+		WorkspaceInstructions bool    `json:"workspace_instructions"`
 	}
 	if err := json.Unmarshal(args, &p); err != nil {
 		return &executor.ToolResult{Error: fmt.Sprintf("读取参数失败: %v", err)}
 	}
 	if p.Path == "" {
 		return &executor.ToolResult{Error: "path cannot be empty"}
+	}
+	if p.WorkspaceInstructions {
+		if p.Path != workspaceInstructionsName {
+			return &executor.ToolResult{Error: "workspace_instructions 仅支持 AGENTS.md"}
+		}
+		return &executor.ToolResult{Success: true, Output: ReadWorkspaceInstructions(".")}
 	}
 	path := canonicalFilePath(p.Path)
 	info, err := os.Stat(path)

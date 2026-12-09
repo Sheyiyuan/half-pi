@@ -9,9 +9,11 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
@@ -249,4 +251,107 @@ func seedPromptReport(t *testing.T, db *store.Store, sessionID, subject string) 
 	}
 	t.Fatalf("no report for %s", subject)
 	return ""
+}
+
+func TestWorkspaceContextAndModelToolsAreIncremental(t *testing.T) {
+	db, sessionID := newContextTestStore(t)
+	provider := &captureProvider{}
+	core, err := New(provider, local.New())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetStore(db, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	env := RuntimeContextSnapshot{
+		ActiveHandID: "dev<&", HandStatus: "online", OS: "linux", Arch: "amd64", WorkDir: `/a/"b"`,
+		CustomTools: []string{"z_custom", "a_custom"}, WorkspaceInstructions: "read <before> editing",
+	}
+	core.SetRuntimeContextProvider(func(context.Context) RuntimeContextSnapshot { return env })
+	var baseline *llm.LLMRequest
+	for _, test := range []struct {
+		turn               string
+		change             func()
+		runtime, workspace bool
+	}{
+		{"first", nil, true, true},
+		{"unchanged", nil, false, false},
+		{"new instructions", func() { env.WorkspaceInstructions = strings.Repeat("界", 6000) }, false, true},
+		{"switch Hand", func() { env.ActiveHandID = "second" }, true, true},
+		{"offline", func() { env.HandStatus, env.WorkspaceInstructions = "offline", "" }, true, true},
+		{"still offline", nil, false, false},
+		{"new mode", func() {
+			if err := core.SetMode("strict"); err != nil {
+				t.Fatal(err)
+			}
+		}, true, false},
+	} {
+		if test.change != nil {
+			test.change()
+		}
+		if _, err := core.Chat(t.Context(), test.turn); err != nil {
+			t.Fatal(err)
+		}
+		last := reportUserContent(provider.request)
+		if strings.Contains(last, "<runtime_context>") != test.runtime || strings.Contains(last, "<workspace_instructions ") != test.workspace {
+			t.Fatalf("%s tail did not match runtime=%v workspace=%v", test.turn, test.runtime, test.workspace)
+		}
+		if baseline == nil {
+			baseline = provider.request
+			for _, want := range []string{
+				`id="dev&lt;&amp;"`, `workdir="/a/&#34;b&#34;"`, "<custom_tools>a_custom, z_custom</custom_tools>", "read &lt;before&gt; editing",
+			} {
+				if !strings.Contains(last, want) {
+					t.Errorf("first turn missing %q: %q", want, last)
+				}
+			}
+		}
+		if baseline.System != provider.request.System || !reflect.DeepEqual(baseline.Tools, provider.request.Tools) {
+			t.Fatalf("%s changed the static model request", test.turn)
+		}
+		if test.turn == "new instructions" {
+			snapshot := core.runtimeContextSnapshot(t.Context())
+			if len(snapshot.WorkspaceInstructions) > 16<<10 || !utf8.ValidString(snapshot.WorkspaceInstructions) ||
+				!strings.Contains(snapshot.WorkspaceInstructions, "已截断") {
+				t.Fatal("workspace instructions were not bounded on a UTF-8 boundary")
+			}
+		}
+	}
+
+	checkTools := func(exposed bool) {
+		t.Helper()
+		names := make(map[string]llm.ToolDef)
+		for _, tool := range provider.request.Tools {
+			names[tool.Name] = tool
+		}
+		for _, name := range []string{"use_hand", "web_fetch", "web_search"} {
+			if _, ok := names[name]; ok != exposed {
+				t.Errorf("tool %s visible=%v, want %v", name, ok, exposed)
+			}
+			if _, available := core.Catalog().Find(name); !available {
+				t.Errorf("tool %s missing from execution catalog", name)
+			}
+		}
+		for _, name := range []string{"exec_command", "read_file", "write_file", "edit_file", "grep", "list_files"} {
+			props := names[name].Parameters.(map[string]any)["properties"].(map[string]any)
+			if props["hand_id"] == nil {
+				t.Errorf("%s model schema missing hand_id", name)
+			}
+			tool, _ := core.Catalog().Find(name)
+			if tool.SchemaParameters()["properties"].(map[string]any)["hand_id"] != nil {
+				t.Errorf("%s underlying schema mutated", name)
+			}
+		}
+		props := names["exec_command"].Parameters.(map[string]any)["properties"].(map[string]any)
+		if props["durable"] == nil || props["task_timeout_ms"] == nil {
+			t.Errorf("exec_command model schema missing durable options")
+		}
+	}
+	checkTools(false)
+	core.SetExposeUseHand(true)
+	core.SetEnableWebTools(true)
+	if _, err := core.Chat(t.Context(), "configured tools"); err != nil {
+		t.Fatal(err)
+	}
+	checkTools(true)
 }

@@ -50,6 +50,9 @@ type Config struct {
 	Authority                *remoteexec.Authority
 	Tasks                    *remoteexec.TaskService
 	MaxToolSteps             int
+	AllowLocalTools          bool
+	REPLMode                 bool
+	EnableWebTools           bool
 	DisableToolOutputCapture bool
 	DisableReportContext     bool
 }
@@ -245,6 +248,8 @@ func (m *Manager) ExecuteDraftAuxiliary(ctx context.Context, name string, args j
 	core.SetReviewer(m.config.Reviewer)
 	core.SetSkills(m.config.Skills)
 	core.SetApprover(m.config.Approvals)
+	core.SetAllowLocalTools(m.config.AllowLocalTools)
+	core.SetRequireExplicitLocal(!m.config.REPLMode)
 	bridge.ActiveHand = core.ActiveHand
 	bridge.SessionID = core.SessionID
 	bridge.Mode = core.SecurityMode
@@ -367,6 +372,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	}
 	core.Bus = m.config.Bus
 	core.MaxToolSteps = m.config.MaxToolSteps
+	core.SetEnableWebTools(m.config.EnableWebTools)
 	core.SetModelIdentity(m.config.ProviderID, m.config.ModelID)
 	core.SetModelRegistry(m.config.Models)
 	core.SetContextEvidenceControls(m.config.DisableToolOutputCapture, m.config.DisableReportContext)
@@ -382,6 +388,8 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	core.SetReviewer(m.config.Reviewer)
 	core.SetSkills(m.config.Skills)
 	core.SetApprover(m.config.Approvals)
+	core.SetAllowLocalTools(m.config.AllowLocalTools)
+	core.SetRequireExplicitLocal(!m.config.REPLMode)
 	core.SubscribeSessionChanges(func() { m.notify(id) })
 	core.SetDefaultSoulPath(m.config.SoulPath)
 	if err := core.SetStore(m.config.Store, id); err != nil {
@@ -394,6 +402,15 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	bridge.PrepareRemote = core.PrepareRemoteTool
 	bridge.FileGuard = core
 	bridge.FindLocalTool = func(name string) (coreexec.Tool, bool) { return core.Catalog().Find(name) }
+	group, err := m.config.Store.GetGroup(m.config.GroupID)
+	if err != nil {
+		return nil, fmt.Errorf("读取会话工作区: %w", err)
+	}
+	var workDir string
+	if group != nil {
+		workDir = group.WorkDir
+	}
+	core.SetRuntimeContextProvider(runtimeContextProvider(bridge, m.config.REPLMode && m.config.AllowLocalTools, workDir))
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	actor := &Actor{
 		core: core, bridge: bridge, compactor: m.compactor, runtime: m.runtime,

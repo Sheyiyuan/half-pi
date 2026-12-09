@@ -37,7 +37,8 @@ func WithRemoteBridge(ctx context.Context, bridge *RemoteBridge) context.Context
 	return context.WithValue(ctx, remoteBridgeKey{}, bridge)
 }
 
-func remoteBridgeFromContext(ctx context.Context) *RemoteBridge {
+// RemoteBridgeFromContext 返回当前调用绑定的远程执行桥。
+func RemoteBridgeFromContext(ctx context.Context) *RemoteBridge {
 	bridge, _ := ctx.Value(remoteBridgeKey{}).(*RemoteBridge)
 	return bridge
 }

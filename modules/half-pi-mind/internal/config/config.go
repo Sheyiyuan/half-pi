@@ -107,6 +107,8 @@ type ServerConfig struct {
 	TLSCertFile              string   `toml:"tls_cert_file" json:"tls_cert_file"`
 	TLSKeyFile               string   `toml:"tls_key_file" json:"tls_key_file"`
 	Enabled                  bool     `toml:"enabled" json:"enabled"`
+	AllowLocalTools          *bool    `toml:"allow_local_tools" json:"allow_local_tools,omitempty"`
+	EnableWebTools           bool     `toml:"enable_web_tools" json:"enable_web_tools"`
 	CORSAllowedOrigins       []string `toml:"cors_allowed_origins" json:"cors_allowed_origins"`
 	WebDir                   string   `toml:"web_dir" json:"web_dir"`
 	ReconcileTasks           bool     `toml:"reconcile_tasks" json:"reconcile_tasks"`

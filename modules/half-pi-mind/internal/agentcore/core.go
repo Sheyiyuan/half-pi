@@ -42,6 +42,11 @@ type Core struct {
 	MaxToolSteps             int    // Chat 的工具步骤上限，0 表示不限。
 	Mode                     string // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
 	approver                 Approver
+	allowLocalTools          *bool
+	requireExplicitLocal     bool
+	exposeUseHand            bool
+	enableWebTools           bool
+	runtimeContextProvider   func(context.Context) RuntimeContextSnapshot
 	activeHand               string // 当前会话的默认 Hand ID
 	groupID                  string
 	chatMu                   sync.Mutex
@@ -435,7 +440,7 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 	}
 	c.stateMu.RLock()
 	runtime := c.toolRuntime
-	sessionID, groupID := c.sessionID, c.groupID
+	sessionID, groupID, allowLocal, requireExplicitLocal := c.sessionID, c.groupID, c.allowLocalTools, c.requireExplicitLocal
 	c.stateMu.RUnlock()
 	if meta.TraceID == "" {
 		meta = corelifecycle.NewMeta(corelifecycle.SourceMind).
@@ -443,6 +448,13 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 			WithGroup(groupID).
 			WithRequest(requestctx.RequestID(ctx)).
 			WithNode("mind")
+	}
+	if tool, ok := c.Catalog().Find(name); ok && tool.Annotations.WorkspaceBound {
+		var result *executor.ToolResult
+		args, result = routeWorkspaceTool(ctx, meta, name, args, forceApproval, purpose, allowLocal, requireExplicitLocal)
+		if result != nil {
+			return result
+		}
 	}
 	recordObservation := c.FileObservationRecorder()
 	args, err := c.PrepareFileWriteGuard(localFileNode, name, args)

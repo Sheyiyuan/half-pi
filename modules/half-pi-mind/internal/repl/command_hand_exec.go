@@ -20,13 +20,13 @@ func (r *Repl) handleHandSelect(handID string) {
 		r.emit(events.LevelWarn, events.TypeSystem, "usage: /hand select <id>")
 		return
 	}
-	args, _ := json.Marshal(map[string]any{"hand_id": handID})
-	result := r.core.ExecuteTool(withREPLToolVisibility(context.Background()), "select_hand", args)
+	args, _ := json.Marshal(map[string]any{"action": "select", "hand_id": handID})
+	result := r.core.ExecuteTool(withREPLToolVisibility(context.Background()), "hand", args)
 	r.printToolResult(result)
 }
 
 func (r *Repl) handleHandOnline() {
-	r.printToolResult(r.core.ExecuteTool(withREPLToolVisibility(context.Background()), "list_hands", json.RawMessage(`{}`)))
+	r.printToolResult(r.core.ExecuteTool(withREPLToolVisibility(context.Background()), "hand", json.RawMessage(`{"action":"list"}`)))
 }
 
 func (r *Repl) handleHandInfo(handID string) {
@@ -34,8 +34,8 @@ func (r *Repl) handleHandInfo(handID string) {
 		r.emit(events.LevelWarn, events.TypeSystem, "usage: /hand info <id>")
 		return
 	}
-	args, _ := json.Marshal(map[string]any{"hand_id": handID})
-	r.printToolResult(r.core.ExecuteTool(withREPLToolVisibility(context.Background()), "get_hand_info", args))
+	args, _ := json.Marshal(map[string]any{"action": "info", "hand_id": handID})
+	r.printToolResult(r.core.ExecuteTool(withREPLToolVisibility(context.Background()), "hand", args))
 }
 
 func (r *Repl) handleHandExec(input string) {
@@ -122,8 +122,8 @@ func (r *Repl) handleHandTask(input string) {
 			return
 		}
 	case "status":
-		payload, _ = json.Marshal(map[string]any{"task_id": rest})
-		tool = "get_hand_task"
+		payload, _ = json.Marshal(map[string]any{"action": "task_list", "task_id": rest})
+		tool = "hand"
 	case "log":
 		fields := strings.Fields(rest)
 		if len(fields) < 1 || len(fields) > 3 {
@@ -142,15 +142,15 @@ func (r *Repl) handleHandTask(input string) {
 			r.emit(events.LevelWarn, events.TypeSystem, "offset and limit must be integers")
 			return
 		}
-		payload, _ = json.Marshal(map[string]any{"task_id": fields[0], "offset": offset, "limit": limit})
-		tool = "read_hand_task_log"
+		payload, _ = json.Marshal(map[string]any{"action": "task_log", "task_id": fields[0], "offset": offset, "limit": limit})
+		tool = "hand"
 	case "cancel":
 		if rest == "" {
 			r.emit(events.LevelWarn, events.TypeSystem, "usage: /hand task cancel <task_id>")
 			return
 		}
-		payload, _ = json.Marshal(map[string]any{"task_id": rest})
-		tool = "cancel_hand_task"
+		payload, _ = json.Marshal(map[string]any{"action": "task_cancel", "task_id": rest})
+		tool = "hand"
 	default:
 		r.emit(events.LevelWarn, events.TypeSystem, "usage: /hand task start|status|log|cancel")
 		return

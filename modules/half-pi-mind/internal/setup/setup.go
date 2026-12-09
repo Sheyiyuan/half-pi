@@ -86,6 +86,8 @@ tls_key_file = ""
 reconcile_tasks = true
 disable_tool_output_capture = false
 disable_report_context = false
+# allow_local_tools = true # 省略时 REPL 默认启用，服务模式默认禁用
+enable_web_tools = false
 
 [delegation]
 enabled = false

@@ -35,9 +35,13 @@ func commandTool(name, fixedShell string) executor.Tool {
 		})
 	}
 	check := func(args json.RawMessage, checkPolicy func(string) (security.Decision, string)) (executor.Decision, string) {
-		p, err := parseCommandArgs(args, fixedShell)
-		if err != nil {
-			return executor.DecisionDeny, err.Error()
+		// shell 和 cwd 由实际执行节点校验，Mind 的平台与目录可能不同。
+		var p commandArgs
+		if err := json.Unmarshal(args, &p); err != nil {
+			return executor.DecisionDeny, fmt.Sprintf("failed to parse args: %v", err)
+		}
+		if p.Command == "" {
+			return executor.DecisionDeny, "command cannot be empty"
 		}
 		decision, reason := checkPolicy(p.Command)
 		switch decision {

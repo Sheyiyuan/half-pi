@@ -2,7 +2,9 @@ package agentcore
 
 import (
 	"cmp"
+	"context"
 	_ "embed"
+	"encoding/xml"
 	"io"
 	"os"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 )
 
@@ -134,20 +137,133 @@ func readSoul(path string, limit int64) string {
 	return strings.TrimSpace(string(data))
 }
 
-const runtimeContextPrefix = "<runtime_context>\n<security_mode>"
+// RuntimeContextSnapshot 描述用户轮次开始时的安全模式和默认工作环境。
+type RuntimeContextSnapshot struct {
+	SecurityMode                string
+	ActiveHandID                string
+	HandStatus                  string
+	OS                          string
+	Arch                        string
+	WorkDir                     string
+	CustomTools                 []string
+	WorkspaceInstructions       string
+	WorkspaceInstructionsDigest string
+}
 
-func runtimeContextBlock(mode string, history []llm.Message) string {
-	block := runtimeContextPrefix + mode + "</security_mode>\n</runtime_context>"
+// SetRuntimeContextProvider 设置读取每轮工作环境的回调。
+func (c *Core) SetRuntimeContextProvider(provider func(context.Context) RuntimeContextSnapshot) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.runtimeContextProvider = provider
+}
+
+func (c *Core) runtimeContextSnapshot(ctx context.Context) RuntimeContextSnapshot {
+	c.stateMu.RLock()
+	mode, activeHand, provider := c.Mode, c.activeHand, c.runtimeContextProvider
+	c.stateMu.RUnlock()
+	snapshot := RuntimeContextSnapshot{ActiveHandID: activeHand}
+	if provider != nil {
+		snapshot = provider(ctx)
+	}
+	snapshot.SecurityMode = mode
+	if snapshot.HandStatus == "" {
+		snapshot.HandStatus = "none"
+		if snapshot.ActiveHandID != "" {
+			snapshot.HandStatus = "offline"
+		}
+	}
+	snapshot.WorkspaceInstructions = tools.BoundWorkspaceInstructions(snapshot.WorkspaceInstructions)
+	snapshot.WorkspaceInstructionsDigest = corelifecycle.HashString(snapshot.WorkspaceInstructions)
+	return snapshot
+}
+
+func environmentContextBlocks(snapshot RuntimeContextSnapshot, history []llm.Message) string {
+	blocks := runtimeContextBlock(snapshot, history)
+	appendModelContextBlock(&blocks, workspaceInstructionsBlock(snapshot, history))
+	return blocks
+}
+
+const runtimeContextPrefix = "<runtime_context>\n<security_mode>"
+const workspaceInstructionsPrefix = `<workspace_instructions source="AGENTS.md"`
+
+func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message) string {
+	var block strings.Builder
+	block.WriteString(runtimeContextPrefix)
+	writeXMLValue(&block, snapshot.SecurityMode)
+	block.WriteString("</security_mode>\n<active_hand")
+	writeXMLAttr(&block, "id", snapshot.ActiveHandID)
+	writeXMLAttr(&block, "status", snapshot.HandStatus)
+	for _, attr := range []struct{ name, value string }{
+		{"os", snapshot.OS}, {"arch", snapshot.Arch}, {"workdir", snapshot.WorkDir},
+	} {
+		if attr.value != "" {
+			writeXMLAttr(&block, attr.name, attr.value)
+		}
+	}
+	block.WriteString(">\n")
+	if len(snapshot.CustomTools) != 0 {
+		names := slices.Clone(snapshot.CustomTools)
+		slices.Sort(names)
+		block.WriteString("<custom_tools>")
+		writeXMLValue(&block, strings.Join(slices.Compact(names), ", "))
+		block.WriteString("</custom_tools>\n")
+	}
+	block.WriteString("</active_hand>\n</runtime_context>")
+	if block.String() == lastContextBlock(history, runtimeContextPrefix, "</runtime_context>") {
+		return ""
+	}
+	return block.String()
+}
+
+func workspaceInstructionsBlock(snapshot RuntimeContextSnapshot, history []llm.Message) string {
+	last := lastContextBlock(history, workspaceInstructionsPrefix, "</workspace_instructions>")
+	if snapshot.WorkspaceInstructions == "" && last == "" {
+		return ""
+	}
+	var block strings.Builder
+	block.WriteString(workspaceInstructionsPrefix)
+	writeXMLAttr(&block, "hand_id", snapshot.ActiveHandID)
+	writeXMLAttr(&block, "digest", snapshot.WorkspaceInstructionsDigest)
+	block.WriteByte('>')
+	lastHeader, _, _ := strings.Cut(last, "\n")
+	if block.String() == lastHeader {
+		return ""
+	}
+	block.WriteByte('\n')
+	writeXMLValue(&block, snapshot.WorkspaceInstructions)
+	block.WriteString("\n</workspace_instructions>")
+	return block.String()
+}
+
+func lastContextBlock(history []llm.Message, prefix, suffix string) string {
 	for i := len(history) - 1; i >= 0; i-- {
 		message := history[i]
-		if message.Role != llm.RoleUser || !strings.HasPrefix(message.ContextBlocks, runtimeContextPrefix) {
+		if message.Role != llm.RoleUser {
 			continue
 		}
-		last, _, _ := strings.Cut(message.ContextBlocks, "\n\n")
-		if last == block {
-			return ""
+		block := message.ContextBlocks
+		if !strings.HasPrefix(block, prefix) {
+			_, tail, found := strings.Cut(block, "\n\n"+prefix)
+			if !found {
+				continue
+			}
+			block = prefix + tail
 		}
-		break
+		if body, _, ok := strings.Cut(block, suffix); ok {
+			return body + suffix
+		}
 	}
-	return block
+	return ""
+}
+
+func writeXMLAttr(block *strings.Builder, name, value string) {
+	block.WriteByte(' ')
+	block.WriteString(name)
+	block.WriteString(`="`)
+	writeXMLValue(block, value)
+	block.WriteByte('"')
+}
+
+func writeXMLValue(block *strings.Builder, value string) {
+	_ = xml.EscapeText(block, []byte(value))
 }
