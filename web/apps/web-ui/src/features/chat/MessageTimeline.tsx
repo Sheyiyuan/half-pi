@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import { ArrowDown, CircleAlert } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { FaceFeature, type Draft, type FaceSDKState } from "@half-pi/face-web-sdk";
@@ -28,6 +29,8 @@ function restoreAnchor(element: HTMLDivElement, anchor: Anchor): boolean {
   element.scrollTop += message.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.offset;
   return true;
 }
+
+const userMessageClass = "user-message min-w-0 rounded-e-md border-s-2 border-hp-accent bg-hp-accent-soft px-3 py-2";
 
 export function MessageTimeline({ state, onError, mobile = false, onRun }: {
   state: FaceSDKState; onError: (code: string) => void; mobile?: boolean; onRun?: (runId: string) => void;
@@ -152,19 +155,19 @@ export function MessageTimeline({ state, onError, mobile = false, onRun }: {
   const failureMessage = failure && (displayText(reason?.message ?? "").trim() ||
     errorMessage(reason?.code ?? (timeline.lastChatStatus === "timed_out" ? "timeout" : "internal_error")));
 
-  return <div className="timeline-frame">
-    <div ref={pane} className="timeline-scroll" role="region" aria-label="消息历史" tabIndex={0} data-scroll-anchor
+  return <div className="relative min-h-0 min-w-0 flex-1">
+    <div ref={pane} className="h-full overflow-auto overscroll-contain [overflow-anchor:none] [scrollbar-width:thin]" role="region" aria-label="消息历史" tabIndex={0} data-scroll-anchor
       onScroll={event => scrolled(event.currentTarget)}>
-      <div ref={content} className="chat-width timeline-content">
-        {more && <div className="history-control">
-          <button type="button" className="button quiet" onClick={() => void loadEarlier()} disabled={loading || !ready(state)}>
+      <div ref={content} className="chat-width flex min-h-full flex-col gap-[18px] py-6 max-md:py-4">
+        {more && <div className="flex justify-center">
+          <Button variant="quiet" size="sm" onClick={() => void loadEarlier()} disabled={loading || !ready(state)}>
             {loading ? "正在加载…" : "加载更早消息"}
-          </button>
+          </Button>
         </div>}
-        {moreTools && <div className="history-control">
-          <button type="button" className="button quiet" onClick={() => void loadEarlierTools()} disabled={loadingTools || !ready(state)}>
+        {moreTools && <div className="flex justify-center">
+          <Button variant="quiet" size="sm" onClick={() => void loadEarlierTools()} disabled={loadingTools || !ready(state)}>
             {loadingTools ? "正在加载…" : "加载更早工具记录"}
-          </button>
+          </Button>
         </div>}
         {canReadOutputs && <ToolOutputCatalog conversationId={id} mobile={mobile}
           onOpenChange={detailChanged} scrollContainer={pane} />}
@@ -175,14 +178,14 @@ export function MessageTimeline({ state, onError, mobile = false, onRun }: {
         </div> : !timeline && canRead ? <p className="timeline-empty">正在等待对话同步…</p> : null}
         {timeline && <CommittedTimeline messages={timeline.messages} tools={timeline.toolHistory} conversationId={id} mobile={mobile}
           pane={pane} onRun={onRun} onDetailChange={detailChanged} />}
-        {showPending && <article className="message user-message"><span className="message-author">你</span>
-          <p className="plain-message">{displayText(pending.content)}</p>
+        {showPending && <article className={userMessageClass}><span className="message-author">你</span>
+          <p className="whitespace-pre-wrap">{displayText(pending.content)}</p>
         </article>}
         {timeline && <ToolList timeline={timeline} conversationId={id} mobile={mobile} pane={pane} onRun={onRun} onDetailChange={detailChanged} />}
         {stream && liveResponses.map(response => {
           if (!response.thinking && !response.content) return null;
           const timing = stream.thinkingTiming?.[response.response_index];
-          return <article className="message assistant-message" key={`${stream.requestId}:${response.response_index}`}>
+          return <article className="message assistant-message min-w-0" key={`${stream.requestId}:${response.response_index}`}>
             <span className="message-author">助手</span>
             {response.thinking && <ThinkingBlock content={response.thinking} streaming={!response.content && !response.complete}
               startedAt={timing?.startedAt} endedAt={timing?.endedAt} />}
@@ -190,24 +193,24 @@ export function MessageTimeline({ state, onError, mobile = false, onRun }: {
           </article>;
         })}
         {stream && !committedResponses && !liveResponses.some(response => response.thinking || response.content) &&
-          <p className="stream-wait">正在等待回复…</p>}
-        {stream?.gap && <p className="stream-wait">正在补齐回复片段…</p>}
-        {approvalCount > 0 && <section className="inline-approvals" aria-label="待处理审批">
+          <p className="text-[13px] text-hp-text-muted">正在等待回复…</p>}
+        {stream?.gap && <p className="text-[13px] text-hp-text-muted">正在补齐回复片段…</p>}
+        {approvalCount > 0 && <section className="grid min-w-0 gap-2.5" aria-label="待处理审批">
           {approvals.map((approval, index) => <ApprovalCard key={approval.approval_id} approvalId={approval.approval_id}
             conversationId={id} autoFocusHeading={index === 0} />)}
         </section>}
-        {failureMessage && <div className="chat-failure" role="alert">
+        {failureMessage && <div className="flex min-w-0 items-start gap-2 rounded-md border border-hp-danger bg-hp-danger-soft px-3 py-2 text-hp-danger" role="alert">
           <CircleAlert size={16} aria-hidden="true" /><p><strong>本轮对话已中止：</strong>{failureMessage}</p>
         </div>}
       </div>
     </div>
-    <span className="visually-hidden" aria-live="polite" aria-atomic="true">{failure ? "" : status}</span>
-    {!following && <button type="button" className="button latest-button" onClick={() => {
+    <span className="sr-only" aria-live="polite" aria-atomic="true">{failure ? "" : status}</span>
+    {!following && <Button variant="default" size="sm" className="absolute end-[max(24px,calc((100%-760px)/2))] bottom-2 rounded-full bg-popover shadow-sm max-md:end-4" onClick={() => {
       pinned.current = true;
       remembered.current = undefined;
       setFollowing(true);
       if (pane.current) pane.current.scrollTop = pane.current.scrollHeight;
-    }}>返回最新<ArrowDown size={15} /></button>}
+    }}>返回最新<ArrowDown size={15} /></Button>}
   </div>;
 }
 
@@ -247,7 +250,7 @@ const CommittedTimeline = memo(function CommittedTimeline({ messages, tools, pan
   return <>{messages.map(message => {
     const rows = toolRows(Date.parse(message.created_at));
     const visible = message.role === "user" || message.role === "assistant";
-    return (visible || rows.length > 0) && <div key={message.seq} className="message-group">
+    return (visible || rows.length > 0) && <div key={message.seq} className="grid min-w-0 gap-3">
       {rows}
       {visible && <CommittedMessage message={message} />}
     </div>;
@@ -256,12 +259,12 @@ const CommittedTimeline = memo(function CommittedTimeline({ messages, tools, pan
 
 const CommittedMessage = memo(function CommittedMessage({ message }: { message: Message }) {
   const user = message.role === "user";
-  return <article className={`message ${user ? "user-message" : "assistant-message"}`} data-message-seq={message.seq}>
+  return <article className={user ? userMessageClass : "message assistant-message min-w-0"} data-message-seq={message.seq}>
     <div className="message-meta"><span className="message-author">{user ? "你" : "助手"}</span>
       <time dateTime={message.created_at}>{new Date(message.created_at).toLocaleTimeString("zh-CN",
         { hour: "2-digit", minute: "2-digit" })}</time></div>
     {message.role === "assistant" && message.reasoning_content && <ThinkingBlock content={message.reasoning_content} streaming={false} />}
-    {user ? <p className="plain-message">{displayText(message.content)}</p> : <SafeMarkdown content={message.content} />}
+    {user ? <p className="whitespace-pre-wrap">{displayText(message.content)}</p> : <SafeMarkdown content={message.content} />}
   </article>;
 });
 

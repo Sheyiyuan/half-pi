@@ -2,13 +2,25 @@ import { useId, useRef, useState, type FormEvent } from "react";
 import type {
   FaceModelUpsert, FaceProviderAdapter, FaceProviderUpsert, FaceReasoningEffort, FaceReasoningLevel, FaceSDKState,
 } from "@half-pi/face-web-sdk";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { displayText } from "../../sdk/presentation";
 import { formatContextK, parseContextTier, reasoningLabels, reasoningLevels } from "./modelPresentation";
-
 import { modelPresets, providerPresets } from "./modelPresets";
 
 type Catalog = NonNullable<FaceSDKState["modelCatalog"]>;
 const adapters = Object.keys(providerPresets) as FaceProviderAdapter[];
+const customPreset = "__custom__";
+const autoEffort = "__auto__";
+const formClass = "min-w-0 rounded-lg border border-border bg-card p-3 shadow-xs";
+const gridClass = "my-3 grid grid-cols-2 gap-x-3 gap-y-2.5 max-sm:grid-cols-1";
+const fieldClass = "grid min-w-0 content-start gap-1 text-sm";
+const wideFieldClass = `${fieldClass} col-span-full`;
+const toggleClass = "flex items-center gap-2 text-sm";
+const triggerClass = "w-full [&>span:first-child]:truncate";
 
 interface FormProps<T> {
   disabled: boolean;
@@ -19,14 +31,17 @@ interface FormProps<T> {
 export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps<Omit<FaceProviderUpsert, "request_id">> & {
   provider?: Catalog["providers"][number];
 }) {
-  const [adapter, setAdapter] = useState<FaceProviderAdapter | "">(provider?.adapter === "scripted" ? "" : provider?.adapter ?? "deepseek");
+  const [initialAdapter] = useState(provider?.adapter ?? "deepseek");
+  const [adapter, setAdapter] = useState<FaceProviderAdapter | "">(initialAdapter === "scripted" ? "" : initialAdapter);
   const [baseURL, setBaseURL] = useState(provider?.base_url ?? providerPresets.deepseek.baseURL);
   const [name, setName] = useState(provider?.name ?? "");
   const [clearKey, setClearKey] = useState(false);
   const [hasKeyInput, setHasKeyInput] = useState(false);
   const keyInput = useRef<HTMLInputElement>(null);
-  const helpId = useId();
-  const missingKey = provider?.api_key_set && provider.base_url !== baseURL.trim() && !hasKeyInput && !clearKey;
+  const fieldId = useId();
+  const helpId = `${fieldId}-key-help`;
+  const needsKey = provider?.api_key_set && provider.base_url !== baseURL.trim() && !clearKey;
+  const missingKey = needsKey && !hasKeyInput;
 
   function eraseKey() {
     if (keyInput.current) keyInput.current.value = "";
@@ -35,9 +50,9 @@ export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || !adapter || missingKey) return;
     const apiKey = clearKey ? undefined : keyInput.current?.value || undefined;
     eraseKey();
+    if (disabled || !adapter || (needsKey && !apiKey)) return;
     void onSave({
       name: name.trim(), adapter, base_url: baseURL.trim(),
       ...(apiKey ? { api_key: apiKey } : {}),
@@ -45,47 +60,59 @@ export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps
     });
   }
 
-  return <form className="model-edit-form" aria-label={provider ? "编辑提供商" : "添加提供商"} onSubmit={submit}>
-    <fieldset disabled={disabled}>
-      <legend>{provider ? "编辑提供商" : "添加提供商"}</legend>
-      {!provider && <div className="model-record-actions">
-        {adapters.map(value => <button key={value} type="button" className="button quiet" onClick={() => {
+  // Scripted providers start with a placeholder and keep Radix's selection uncontrolled.
+  const adapterValue = initialAdapter === "scripted" ? undefined : adapter || undefined;
+
+  return <form className={formClass} aria-label={provider ? "编辑提供商" : "添加提供商"} onSubmit={submit}>
+    <fieldset className="min-w-0" disabled={disabled}>
+      <legend className="font-semibold">{provider ? "编辑提供商" : "添加提供商"}</legend>
+      {!provider && <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {adapters.map(value => <Button key={value} variant="quiet" size="sm" onClick={() => {
           setName(value);
           setAdapter(value);
           setBaseURL(providerPresets[value].baseURL);
-        }}>{providerPresets[value].label}</button>)}
+        }}>{providerPresets[value].label}</Button>)}
       </div>}
-      <div className="model-form-grid">
-        <label>提供商名称
-          <input name="name" value={name} onChange={event => setName(event.currentTarget.value)} readOnly={Boolean(provider)} required />
-        </label>
-        <label>适配器
-          <select value={adapter} required onChange={event => {
-            const next = event.currentTarget.value as FaceProviderAdapter;
+      <div className={gridClass}>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-name`}>提供商名称</label>
+          <Input id={`${fieldId}-name`} name="name" value={name} onChange={event => setName(event.currentTarget.value)}
+            readOnly={Boolean(provider)} required />
+        </div>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-adapter`}>适配器</label>
+          <Select value={adapterValue} required disabled={disabled} onValueChange={value => {
+            const next = value as FaceProviderAdapter;
             if (!provider && (!baseURL || baseURL === providerPresets[adapter || "deepseek"].baseURL)) setBaseURL(providerPresets[next].baseURL);
             setAdapter(next);
           }}>
-            {!adapter && <option value="" disabled>选择适配器</option>}
-            {adapters.map(value => <option key={value} value={value}>{value}</option>)}
-          </select>
-        </label>
-        <label className="model-form-wide">API 地址
-          <input type="text" inputMode="url" value={baseURL} onChange={event => setBaseURL(event.currentTarget.value)} required />
-        </label>
-        <label className="model-form-wide">API 密钥
-          <input type="password" autoComplete="new-password" ref={keyInput} disabled={clearKey} aria-describedby={helpId}
-            onChange={event => setHasKeyInput(event.currentTarget.value.length > 0)} />
-        </label>
-        <div id={helpId} className="model-field-help model-form-wide">
-          <span>密钥仅单向写入 Mind，保存后不可回读</span>
-          {missingKey && <p className="model-key-hint" role="status">更改提供商地址时需重新填写或清除密钥</p>}
+            <SelectTrigger id={`${fieldId}-adapter`} className={triggerClass}><SelectValue placeholder="选择适配器" /></SelectTrigger>
+            <SelectContent>
+              {adapters.map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
-        {provider?.api_key_set && <label className="model-check model-form-wide">
-          <input type="checkbox" checked={clearKey} onChange={event => {
-            if (event.currentTarget.checked) eraseKey();
-            setClearKey(event.currentTarget.checked);
-          }} />清除已保存密钥
-        </label>}
+        <div className={wideFieldClass}>
+          <label htmlFor={`${fieldId}-url`}>API 地址</label>
+          <Input id={`${fieldId}-url`} type="text" inputMode="url" value={baseURL}
+            onChange={event => setBaseURL(event.currentTarget.value)} required />
+        </div>
+        <div className={wideFieldClass}>
+          <label htmlFor={`${fieldId}-key`}>API 密钥</label>
+          <Input id={`${fieldId}-key`} type="password" autoComplete="new-password" ref={keyInput} disabled={disabled || clearKey}
+            aria-describedby={helpId} onChange={event => setHasKeyInput(event.currentTarget.value.length > 0)} />
+          <div id={helpId} className="text-xs text-muted-foreground">
+            <span>密钥仅单向写入 Mind，保存后不可回读</span>
+            {missingKey && <p className="text-hp-warning" role="status">更改提供商地址时需重新填写或清除密钥</p>}
+          </div>
+        </div>
+        {provider?.api_key_set && <div className={`${toggleClass} col-span-full`}>
+          <Switch id={`${fieldId}-clear-key`} checked={clearKey} disabled={disabled} onCheckedChange={checked => {
+            if (checked) eraseKey();
+            setClearKey(checked);
+          }} />
+          <label htmlFor={`${fieldId}-clear-key`}>清除已保存密钥</label>
+        </div>}
       </div>
       <FormActions disabled={!adapter || Boolean(missingKey)} onCancel={onCancel} />
     </fieldset>
@@ -106,7 +133,9 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
   const [supportsReasoning, setSupportsReasoning] = useState(model?.supports_reasoning ?? false);
   const [levels, setLevels] = useState<readonly FaceReasoningLevel[]>(model?.reasoning_levels ?? []);
   const [defaultEffort, setDefaultEffort] = useState<FaceReasoningEffort>(model?.default_reasoning_effort ?? "");
-  const tierHelpId = useId();
+  const [makeDefault, setMakeDefault] = useState(false);
+  const fieldId = useId();
+  const tierHelpId = `${fieldId}-tier-help`;
 
   const adapter = providers.find(provider => provider.name === providerName)?.adapter;
   const presets = adapter && adapter !== "scripted" ? modelPresets[adapter] : [];
@@ -135,12 +164,12 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
   function toggleLevel(level: FaceReasoningLevel, checked: boolean) {
     const next = checked ? [...levels, level] : levels.filter(item => item !== level);
     setLevels(next);
-    if (defaultEffort && next.length && !next.includes(defaultEffort)) setDefaultEffort("");
+    if (defaultEffort && !next.includes(defaultEffort)) setDefaultEffort("");
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (disabled || tierError) return;
+    if (disabled || !providerName || tierError) return;
     const fields = new FormData(event.currentTarget);
     void onSave({
       id: id.trim(), name: name.trim(), provider: providerName,
@@ -150,59 +179,95 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
       supports_reasoning: supportsReasoning,
       reasoning_levels: supportsReasoning ? [...levels] : undefined,
       default_reasoning_effort: supportsReasoning ? defaultEffort : undefined,
-      set_default: fields.has("set_default"),
+      set_default: makeDefault,
     });
   }
 
-  return <form className="model-edit-form" aria-label={model ? "编辑模型" : "添加模型"} onSubmit={submit}>
-    <fieldset disabled={disabled}>
-      <legend>{model ? "编辑模型" : "添加模型"}</legend>
-      <div className="model-form-grid">
-        <label>提供商<select name="provider" value={providerName} required onChange={event => {
-          setProviderName(event.currentTarget.value);
-          setPresetId("");
-        }}>
-          {providers.map(provider => <option key={provider.name} value={provider.name}>{displayText(provider.name)}</option>)}
-        </select></label>
-        {!model && <label>从预设填充
-          <select value={presetId} onChange={event => fillPreset(event.currentTarget.value)}>
-            <option value="">自定义模型（手动填写）</option>
-            {presets.map(preset => <option key={preset.id} value={preset.id}>{preset.id}</option>)}
-          </select>
-        </label>}
-        <label>模型 ID<input name="id" value={id} onChange={event => setId(event.currentTarget.value)} readOnly={Boolean(model)} required /></label>
-        <label>模型名称<input name="name" value={name} onChange={event => setName(event.currentTarget.value)} required /></label>
-        <label>上下文大小<input type="number" name="context_window" min={0} step={1} value={window}
-          onChange={event => setWindow(event.currentTarget.value)} placeholder="0" /></label>
-        <label>最大输出 Token<input type="number" name="max_tokens" min={0} step={1} value={maxTokens}
-          onChange={event => setMaxTokens(event.currentTarget.value)} placeholder="0" /></label>
-        <label className="model-form-wide">可选上下文档位
-          <input placeholder="64K, 128K, 256K, 384K" value={tierInput} onChange={event => setTierInput(event.currentTarget.value)}
-            aria-invalid={Boolean(tierError)} aria-describedby={tierHelpId} />
-        </label>
-        <div id={tierHelpId} className="model-badges model-form-wide" aria-live="polite">
-          {tierError ? <span className="model-badge" data-tone="error">{tierError}</span> :
-            validTiers.map(size => <span className="model-badge" key={size}>{formatContextK(size)}</span>)}
+  return <form className={formClass} aria-label={model ? "编辑模型" : "添加模型"} onSubmit={submit}>
+    <fieldset className="min-w-0" disabled={disabled}>
+      <legend className="font-semibold">{model ? "编辑模型" : "添加模型"}</legend>
+      <div className={gridClass}>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-provider`}>提供商</label>
+          <Select name="provider" value={providerName} required disabled={disabled} onValueChange={value => {
+            setProviderName(value);
+            setPresetId("");
+          }}>
+            <SelectTrigger id={`${fieldId}-provider`} className={triggerClass}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              {providers.map(provider => <SelectItem key={provider.name} value={provider.name}>{displayText(provider.name)}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
-        <label>温度<input type="number" name="temperature" min={0} step="any" defaultValue={model?.temperature} placeholder="0" /></label>
-        <label className="model-check">
-          <input type="checkbox" checked={supportsReasoning} onChange={event => setSupportsReasoning(event.currentTarget.checked)} />支持思考
-        </label>
-        <label className="model-check"><input name="set_default" type="checkbox" />设为默认模型</label>
+        {!model && <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-preset`}>从预设填充</label>
+          <Select value={presetId || customPreset} disabled={disabled} onValueChange={value => fillPreset(value === customPreset ? "" : value)}>
+            <SelectTrigger id={`${fieldId}-preset`} className={triggerClass}><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={customPreset}>自定义模型（手动填写）</SelectItem>
+              {presets.map(preset => <SelectItem key={preset.id} value={preset.id}>{preset.id}</SelectItem>)}
+            </SelectContent>
+          </Select>
+        </div>}
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-model-id`}>模型 ID</label>
+          <Input id={`${fieldId}-model-id`} name="id" value={id} onChange={event => setId(event.currentTarget.value)} readOnly={Boolean(model)} required />
+        </div>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-name`}>模型名称</label>
+          <Input id={`${fieldId}-name`} name="name" value={name} onChange={event => setName(event.currentTarget.value)} required />
+        </div>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-window`}>上下文大小</label>
+          <Input id={`${fieldId}-window`} type="number" name="context_window" min={0} step={1} value={window}
+            onChange={event => setWindow(event.currentTarget.value)} placeholder="0" />
+        </div>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-max-tokens`}>最大输出 Token</label>
+          <Input id={`${fieldId}-max-tokens`} type="number" name="max_tokens" min={0} step={1} value={maxTokens}
+            onChange={event => setMaxTokens(event.currentTarget.value)} placeholder="0" />
+        </div>
+        <div className={wideFieldClass}>
+          <label htmlFor={`${fieldId}-tiers`}>可选上下文档位</label>
+          <Input id={`${fieldId}-tiers`} placeholder="64K, 128K, 256K, 384K" value={tierInput}
+            onChange={event => setTierInput(event.currentTarget.value)} aria-invalid={Boolean(tierError)} aria-describedby={tierHelpId} />
+          <div id={tierHelpId} className="flex flex-wrap items-center gap-1.5" aria-live="polite">
+            {tierError ? <Badge variant="danger" className="max-w-full whitespace-normal">{tierError}</Badge> :
+              validTiers.map(size => <Badge variant="secondary" key={size}>{formatContextK(size)}</Badge>)}
+          </div>
+        </div>
+        <div className={fieldClass}>
+          <label htmlFor={`${fieldId}-temperature`}>温度</label>
+          <Input id={`${fieldId}-temperature`} type="number" name="temperature" min={0} step="any" defaultValue={model?.temperature} placeholder="0" />
+        </div>
+        <div className={toggleClass}>
+          <Switch id={`${fieldId}-reasoning`} checked={supportsReasoning} disabled={disabled} onCheckedChange={setSupportsReasoning} />
+          <label htmlFor={`${fieldId}-reasoning`}>支持思考</label>
+        </div>
+        <div className={toggleClass}>
+          <Switch id={`${fieldId}-default`} checked={makeDefault} disabled={disabled} onCheckedChange={setMakeDefault} />
+          <label htmlFor={`${fieldId}-default`}>设为默认模型</label>
+        </div>
         {supportsReasoning && <>
-          <fieldset className="model-levels model-form-wide">
+          <fieldset className="col-span-full flex min-w-0 flex-wrap gap-x-3 gap-y-1 text-sm">
             <legend>思考强度</legend>
-            {reasoningLevels.map(level => <label key={level} className="model-check">
-              <input type="checkbox" checked={levels.includes(level)}
-                onChange={event => toggleLevel(level, event.currentTarget.checked)} />{reasoningLabels[level]}
-            </label>)}
+            {reasoningLevels.map(level => <div key={level} className={toggleClass}>
+              <Switch id={`${fieldId}-level-${level}`} checked={levels.includes(level)} disabled={disabled}
+                onCheckedChange={checked => toggleLevel(level, checked)} />
+              <label htmlFor={`${fieldId}-level-${level}`}>{reasoningLabels[level]}</label>
+            </div>)}
           </fieldset>
-          <label>默认思考强度
-            <select value={defaultEffort} onChange={event => setDefaultEffort(event.currentTarget.value as FaceReasoningEffort)}>
-              <option value="">模型自动</option>
-              {(levels.length ? levels : reasoningLevels).map(level => <option key={level} value={level}>{reasoningLabels[level]}</option>)}
-            </select>
-          </label>
+          <div className={fieldClass}>
+            <label htmlFor={`${fieldId}-effort`}>默认思考强度</label>
+            <Select value={defaultEffort || autoEffort} disabled={disabled}
+              onValueChange={value => setDefaultEffort(value === autoEffort ? "" : value as FaceReasoningLevel)}>
+              <SelectTrigger id={`${fieldId}-effort`} className={triggerClass}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={autoEffort}>模型自动</SelectItem>
+                {(levels.length ? levels : reasoningLevels).map(level => <SelectItem key={level} value={level}>{reasoningLabels[level]}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </div>
         </>}
       </div>
       <FormActions onCancel={onCancel} disabled={Boolean(tierError)} />
@@ -211,8 +276,8 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
 }
 
 function FormActions({ onCancel, disabled }: { onCancel: () => void; disabled?: boolean }) {
-  return <div className="model-record-actions">
-    <button type="submit" className="button primary" disabled={disabled}>保存</button>
-    <button type="button" className="button quiet" onClick={onCancel}>取消</button>
+  return <div className="flex flex-wrap items-center gap-1.5">
+    <Button type="submit" variant="primary" disabled={disabled}>保存</Button>
+    <Button variant="quiet" onClick={onCancel}>取消</Button>
   </div>;
 }

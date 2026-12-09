@@ -1,3 +1,5 @@
+import { ToolCallCardFrame } from "@/components/agent/ToolCallCard";
+import { Button } from "@/components/ui/button";
 import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { DetailOverlay, useDetailAnchor } from "../../layouts/DetailOverlay";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
@@ -36,31 +38,31 @@ export function ToolOutputCatalog({ conversationId, mobile, onOpenChange, scroll
     });
   }
   function close() { setExpanded(false); }
-  const contents = <div className="detail-stack retained-output">
-    <div className="evidence-actions">
-      <button type="button" className="button" disabled={read.busy || !available} onClick={() => {
+  const contents = <ToolCallCardFrame>
+    <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" disabled={read.busy || !available} onClick={() => {
         distinct.current.clear();
         void page();
-      }}>刷新输出目录</button>
-      {cursor !== undefined && <button type="button" className="button" disabled={read.busy || !available}
-        onClick={() => void page(cursor)}>加载更早保留输出</button>}
+      }}>刷新输出目录</Button>
+      {cursor !== undefined && <Button size="sm" disabled={read.busy || !available}
+        onClick={() => void page(cursor)}>加载更早保留输出</Button>}
     </div>
-    {read.issue && <p className="form-error" role="status">{read.issue}</p>}
-    {loaded && !outputs?.length && <p className="panel-empty">暂无可见的保留输出。</p>}
-    {outputs?.map(output => <div key={output.output_id} className="evidence-section">
-      <button type="button" className="button quiet" aria-expanded={selected === output.output_id}
+    {read.issue && <p className="text-sm text-destructive" role="status">{read.issue}</p>}
+    {loaded && !outputs?.length && <p className="text-sm text-hp-text-muted">暂无可见的保留输出。</p>}
+    {outputs?.map(output => <div key={output.output_id} className="grid min-w-0 gap-2">
+      <Button variant="quiet" size="sm" className="justify-self-center" aria-expanded={selected === output.output_id}
         onClick={() => setSelected(selected === output.output_id ? undefined : output.output_id)}>
-        消息 {output.message_seq} · <span className="numeric">{output.total_bytes} B</span>
-      </button>
+        消息 {output.message_seq} · <span className="tabular-nums">{output.total_bytes} B</span>
+      </Button>
       {selected === output.output_id && <ToolOutputPager conversationId={conversationId} output={output} />}
     </div>)}
-  </div>;
-  return <div className="tool-output-catalog">
-    <button type="button" className="button quiet" aria-expanded={expanded} disabled={!available && !expanded} onClick={() => {
+  </ToolCallCardFrame>;
+  return <div className="grid min-w-0 gap-1.5">
+    <Button variant="quiet" size="sm" className="justify-self-center" aria-expanded={expanded} disabled={!available && !expanded} onClick={() => {
       if (expanded) { close(); return; }
       setExpanded(true);
       if (!loaded) void page();
-    }}>保留工具输出</button>
+    }}>保留工具输出</Button>
     {expanded && (mobile ? <DetailOverlay title="保留工具输出" onBack={close}>{contents}</DetailOverlay> : contents)}
   </div>;
 }

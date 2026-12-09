@@ -55,7 +55,7 @@ test("Hand picker 保留已确认设备和草稿，busy 后可重试，Esc 归�
   expect(screen.getByRole("textbox", { name: "消息" })).toHaveValue("构建草稿");
   await user.click(switcher);
   expect(pill).toHaveAccessibleName(/设备 hand-b/);
-  act(() => { picker.dispatchEvent(new Event("cancel", { cancelable: true })); });
+  await user.keyboard("{Escape}");
   expect(pill).toHaveFocus();
 });
 

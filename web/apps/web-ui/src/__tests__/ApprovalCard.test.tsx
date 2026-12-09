@@ -1,7 +1,8 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { FaceFeature, FaceCommandError, type FaceResult } from "@half-pi/face-web-sdk";
 import { expect, test, vi } from "vitest";
+import { App } from "../App";
 import { ApprovalCard } from "../features/approvals/ApprovalCard";
 import { PendingView } from "../features/activity/ActivityPanel";
 import { SDKProvider } from "../sdk/SDKProvider";
@@ -47,6 +48,34 @@ test("手机待处理直接打开审批，焦点安全、按一次锁定并由 M
   expect(allow).not.toBeInTheDocument();
   await user.click(within(sheet).getByRole("button", { name: "关闭审批详情" }));
   expect(pane.scrollTop).toBe(58);
+});
+
+test("手机活动抽屉内的审批层单独处理 Escape 并恢复焦点", async () => {
+  const width = window.innerWidth;
+  window.innerWidth = 390;
+  const user = userEvent.setup();
+  const { sdk } = sdkFixture({ ...phaseOnline, capabilities: scopes, approvals: cards, approvalConversationIds: ["conv-1"] });
+  const resolve = vi.spyOn(sdk.approvals, "resolve");
+  try {
+    render(<App sdk={sdk} />);
+    await user.click(screen.getByRole("button", { name: /^发布检查/ }));
+    const openActivity = screen.getByRole("button", { name: "活动 1 项待审批" });
+    await user.click(openActivity);
+    const drawer = screen.getByRole("dialog", { name: "会话活动" });
+    const row = within(drawer).getByRole("button", { name: /exec_command.*待单次审批/ });
+    await user.click(row);
+    const sheet = screen.getByRole("dialog", { name: "审批详情" });
+    expect(within(sheet).getByRole("heading", { name: "待单次审批" })).toHaveFocus();
+    await user.keyboard("{Enter}{Escape}");
+    expect(resolve).not.toHaveBeenCalled();
+    expect(sheet).not.toBeInTheDocument();
+    expect(drawer).toBeInTheDocument();
+    await waitFor(() => expect(row).toHaveFocus());
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(openActivity).toHaveFocus());
+  } finally {
+    window.innerWidth = width;
+  }
 });
 
 test("透明投影呈现四类字段，校验元数据默认折叠，摘要模式保留摘要信息", () => {

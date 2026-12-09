@@ -1,5 +1,5 @@
-import { ClipboardList, MessageSquare, Monitor, Settings2 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { WorkbenchDock, type MobileTab } from "@/components/agent/WorkbenchDock";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { FaceCommandError, FaceFeature, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { ActivityPanel, PendingView } from "../features/activity/ActivityPanel";
 import { HandPickerSheet } from "../features/activity/HandPickerSheet";
@@ -15,10 +15,7 @@ import { ConversationNav } from "../features/conversations/ConversationNav";
 import { useFaceState, useSDK } from "../sdk/SDKProvider";
 import { can, displayText, errorCode, pendingApprovals, ready, supports } from "../sdk/presentation";
 import { replaceConversationLocation } from "../sdk/conversationLocation";
-import { FocusTrap } from "./FocusTrap";
 import { useViewportLayout } from "./useViewportLayout";
-
-type MobileTab = "conversations" | "pending" | "hands";
 
 export function Workbench({ requested }: { requested: RefObject<string | undefined> }) {
   const sdk = useSDK();
@@ -123,16 +120,17 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
     setMobileChat(false);
   }
 
-  const style = {
-    "--hp-viewport-height": `${viewport.height}px`,
-    "--hp-viewport-top": `${viewport.keyboard ? viewport.top : 0}px`,
-  } as CSSProperties;
   const openModels = (modelId?: string) => setModelsDialog({ modelId });
   const nav = <ConversationNav mobile={mobile} scroll={listScroll} onOpen={open} onNew={startDraft} onError={setIssue} onModels={hasModels && !mobile ? openModels : undefined} />;
-  return <div className="workbench" data-layout={viewport.layout} data-keyboard={viewport.keyboard} style={style}>
-    <div className="workbench-body" data-sidebar={!mobile && sidebar} data-activity={docked}>
-      {!mobile && sidebar && nav}
-      <main className="workspace">
+  return <WorkbenchDock {...viewport} sidebar={!mobile && sidebar ? nav : undefined}
+    mobileTab={mobileTab} onMobileTab={switchTab} pendingCount={pendingCount}
+    onModels={hasModels ? () => openModels() : undefined} onCloseActivity={closeActivity}
+    activity={activity && <ActivityPanel key={`${selectedId}:${activityJump?.revision ?? 0}`} conversationId={selectedId}
+      mobile={mobile} initialTarget={initialTarget} onClose={closeActivity} onOpenConversation={conversationId => {
+        if (!docked) closeActivity();
+        open(conversationId);
+      }} />}
+    workspace={<>
         {inChat && <WorkspaceHeader key={`header:${id}`} mobile={mobile} sidebar={sidebar} activity={activity} onBack={back}
           onSidebar={() => setSidebar(value => !value)} onActivity={() => { if (activity) closeActivity(); else setActivity(true); }}
           handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor} />}
@@ -147,36 +145,11 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
             mobileTab === "pending" ? <PendingView onOpen={open} /> : <HandsView />}
         <div hidden={!inChat}><ConnectedComposer state={state} mobile={mobile} visible={inChat} onError={setIssue}
           onOpenModels={openModels} /></div>
-      </main>
-      {docked && <ActivityPanel key={`${selectedId}:${activityJump?.revision ?? 0}`} conversationId={selectedId} initialTarget={initialTarget}
-        onClose={closeActivity} onOpenConversation={open} />}
-    </div>
-    {mobile && !viewport.keyboard && <nav className="bottom-nav" data-models={hasModels} aria-label="工作台导航">
-      <button type="button" aria-current={mobileTab === "conversations" ? "page" : undefined} onClick={() => switchTab("conversations")}>
-        <MessageSquare size={19} />对话
-      </button>
-      <button type="button" aria-current={mobileTab === "pending" ? "page" : undefined} onClick={() => switchTab("pending")}>
-        <span className="bottom-icon"><ClipboardList size={19} />
-          {pendingCount > 0 && <span className="count-badge">{pendingCount}</span>}</span>待处理
-      </button>
-      <button type="button" aria-current={mobileTab === "hands" ? "page" : undefined} onClick={() => switchTab("hands")}>
-        <Monitor size={19} />设备
-      </button>
-      {hasModels && <button type="button" aria-haspopup="dialog" onClick={() => openModels()}>
-        <Settings2 size={19} aria-hidden="true" />模型配置
-      </button>}
-    </nav>}
+    </>}>
     {modelsDialog && hasModels && <ModelSettingsView key={modelsDialog.modelId} initialEditModelId={modelsDialog.modelId}
       onClose={() => setModelsDialog(undefined)} />}
-    {activity && !docked && <FocusTrap label="会话活动" className="activity-drawer" onClose={closeActivity}>
-      <ActivityPanel key={`${selectedId}:${activityJump?.revision ?? 0}`} conversationId={selectedId} mobile={mobile}
-        initialTarget={initialTarget} onClose={closeActivity} onOpenConversation={conversationId => {
-          closeActivity();
-          open(conversationId);
-        }} />
-    </FocusTrap>}
     {handAnchor && mayViewHands && <HandPickerSheet mobile={mobile} anchor={handAnchor} onClose={() => setHandAnchor(null)} />}
-  </div>;
+  </WorkbenchDock>;
 }
 
 function ConnectedComposer({ state, mobile, visible, onError, onOpenModels }: {

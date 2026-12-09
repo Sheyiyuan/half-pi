@@ -1,7 +1,11 @@
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { CircleAlert, RefreshCw, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { errorCode, errorMessage } from "../../sdk/presentation";
+
+const banner = "flex min-w-0 items-center gap-2 border-b border-border px-3.5 py-1 text-[13px] max-md:gap-1.5 max-md:px-2 max-md:text-xs [&>svg]:shrink-0 [&>span]:min-w-0 [&>span]:flex-1";
 
 export function StatusBanners({ issue, dismissIssue }: { issue?: string; dismissIssue: () => void }) {
   const state = useFaceState();
@@ -35,37 +39,37 @@ export function StatusBanners({ issue, dismissIssue }: { issue?: string; dismiss
     finally { setClaiming(false); }
   }
 
-  return <div className="banners" aria-live="polite">
-    {standby && <div className="banner warning">
+  return <div className="shrink-0" aria-live="polite">
+    {standby && <div className={cn(banner, "bg-hp-warning-soft text-hp-warning")}>
       <CircleAlert size={16} aria-hidden="true" />
       <span>另一个标签页正在使用当前会话</span>
-      <button type="button" className="button quiet" onClick={() => void claim()} disabled={claiming}>
+      <Button variant="quiet" size="sm" className="text-xs whitespace-normal" onClick={() => void claim()} disabled={claiming}>
         {claiming ? "正在接管…" : "在此标签页接管"}
-      </button>
+      </Button>
     </div>}
-    {occupied && <div className="banner warning">
+    {occupied && <div className={cn(banner, "bg-hp-warning-soft text-hp-warning")}>
       <CircleAlert size={16} aria-hidden="true" />
       <span>{errorMessage("client_occupied")}</span>
-      <button type="button" className="button quiet" onClick={() => void claim()} disabled={claiming}>
+      <Button variant="quiet" size="sm" className="text-xs whitespace-normal" onClick={() => void claim()} disabled={claiming}>
         {claiming ? "正在连接…" : "重新连接"}
-      </button>
+      </Button>
     </div>}
-    {reconnecting && <div className="banner warning">
+    {reconnecting && <div className={cn(banner, "bg-hp-warning-soft text-hp-warning")}>
       <RefreshCw size={16} aria-hidden="true" />
       <span>正在重新连接 Mind。草稿和可读内容已保留。
-        <span className="sync-time">上次同步 {state.lastSyncedAt === undefined ? "尚未同步" :
+        <span className="ms-2 inline-block tabular-nums">上次同步 {state.lastSyncedAt === undefined ? "尚未同步" :
           <time dateTime={new Date(state.lastSyncedAt).toISOString()}>{new Date(state.lastSyncedAt).toLocaleTimeString("zh-CN")}</time>}
         </span>
       </span>
     </div>}
-    {code && <div className="banner notice">
+    {code && <div className={cn(banner, "bg-hp-accent-soft text-foreground")}>
       <CircleAlert size={16} aria-hidden="true" /><span>{errorMessage(code)}</span>
-      <button type="button" className="icon-button" aria-label="关闭通知" onClick={() => {
+      <Button variant="quiet" size="icon" aria-label="关闭通知" onClick={() => {
         dismissIssue();
         setDismissed(notice);
         setClaimError(undefined);
         setScopeChanged(false);
-      }}><X size={16} /></button>
+      }}><X size={16} /></Button>
     </div>}
   </div>;
 }

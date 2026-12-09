@@ -1,5 +1,7 @@
-import { useLayoutEffect, type ReactNode, type Ref } from "react";
-import { FocusTrap } from "./FocusTrap";
+import { useLayoutEffect, useState, type ReactNode, type Ref } from "react";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetClose, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "@/lib/utils";
 
 export function DetailOverlay({ title, onBack, children, scrollRef }: {
   title: string;
@@ -7,13 +9,21 @@ export function DetailOverlay({ title, onBack, children, scrollRef }: {
   children: ReactNode;
   scrollRef?: Ref<HTMLDivElement>;
 }) {
-  return <FocusTrap label={title} onClose={onBack} className="full-detail">
-    <header className="panel-header detail-header">
-      <button type="button" className="button quiet" data-initial-focus onClick={onBack}>← 返回</button>
-      <h2>{title}</h2>
-    </header>
-    <div ref={scrollRef} className="detail-scroll" data-scroll-anchor tabIndex={-1}>{children}</div>
-  </FocusTrap>;
+  const [container, setContainer] = useState<HTMLDivElement | null>(null);
+  // Keep the sheet in the workbench's viewport scope.
+  return <div ref={setContainer} className="contents">
+    {container && <Sheet open onOpenChange={open => { if (!open) onBack(); }}>
+      <SheetContent side="full" container={container} aria-describedby={undefined}
+        className="top-[var(--hp-viewport-top,0px)] overflow-hidden">
+        <header className={cn("flex min-h-12 shrink-0 items-center gap-2.5 px-3", "border-b border-border")}>
+          <SheetClose asChild><Button variant="quiet" data-initial-focus>← 返回</Button></SheetClose>
+          <SheetTitle className="min-w-0 text-[15px]">{title}</SheetTitle>
+        </header>
+        <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto overscroll-contain p-3 max-md:px-4"
+          data-scroll-anchor tabIndex={-1}>{children}</div>
+      </SheetContent>
+    </Sheet>}
+  </div>;
 }
 
 export function useDetailAnchor(open: boolean, element?: HTMLElement | null) {

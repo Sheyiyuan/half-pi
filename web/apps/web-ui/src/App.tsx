@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState } from "react";
 import type { FaceWebSDK } from "@half-pi/face-web-sdk";
 import { ThemeProvider } from "./components/Theme";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { SlotProvider, type SlotRegistry } from "./extensions/slots";
 import { AuthView } from "./features/auth/AuthView";
 import { Workbench } from "./layouts/Workbench";
@@ -11,9 +12,11 @@ const emptySlots: SlotRegistry = {};
 
 export function App({ sdk, slots = emptySlots }: { sdk?: FaceWebSDK; slots?: SlotRegistry }) {
   return <ThemeProvider>
-    <SDKProvider sdk={sdk}>
-      <SlotProvider registry={slots}><SessionView /></SlotProvider>
-    </SDKProvider>
+    <TooltipProvider delayDuration={350}>
+      <SDKProvider sdk={sdk}>
+        <SlotProvider registry={slots}><SessionView /></SlotProvider>
+      </SDKProvider>
+    </TooltipProvider>
   </ThemeProvider>;
 }
 

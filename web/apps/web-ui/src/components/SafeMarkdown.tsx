@@ -1,3 +1,4 @@
+import { Button } from "@/components/ui/button";
 import DOMPurify from "dompurify";
 import { Copy, Check } from "lucide-react";
 import { Marked } from "marked";
@@ -22,7 +23,7 @@ export const SafeMarkdown = memo(function SafeMarkdown({ content }: { content: s
     ALLOW_ARIA_ATTR: false,
     RETURN_DOM_FRAGMENT: true,
   });
-  return <div className="markdown">{fragment && renderChildren(fragment)}</div>;
+  return <div className="markdown min-w-0">{fragment && renderChildren(fragment)}</div>;
 });
 
 function renderChildren(node: Node): ReactNode[] {
@@ -65,14 +66,14 @@ function CodeBlock({ code, language }: { code: string; language?: string }) {
     }
   }
 
-  return <div className="code-block">
-    <div className="code-toolbar">
-      <span className="code-language">{language ?? "纯文本"}</span>
-      <button type="button" className="button quiet" onClick={() => void copy()} aria-label="复制代码">
+  return <div className="code-block overflow-hidden rounded-md border border-border bg-hp-code">
+    <div className="flex items-center justify-between border-b border-border ps-2.5 pe-1.5">
+      <span className="text-xs text-hp-text-secondary">{language ?? "纯文本"}</span>
+      <Button variant="quiet" size="sm" onClick={() => void copy()} aria-label="复制代码">
         {status === "copied" ? <Check size={14} /> : <Copy size={14} />}
         <span aria-live="polite">{status === "copied" ? "已复制" : status === "failed" ? "复制失败" : "复制"}</span>
-      </button>
+      </Button>
     </div>
-    <pre tabIndex={0}><code>{code}</code></pre>
+    <pre tabIndex={0} className="max-w-full overflow-auto p-2.5 text-[13px] whitespace-pre"><code>{code}</code></pre>
   </div>;
 }

@@ -4,6 +4,7 @@
     "jsx": "react-jsx",
     "types": ["vite/client", "vitest/globals"],
     "paths": {
+      "@/*": ["./src/*"],
       "@half-pi/face-web-sdk": ["../../packages/face-web-sdk/src/index.ts"]
     }
   },

@@ -1,3 +1,5 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Monitor, X } from "lucide-react";
 import { useState } from "react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
@@ -31,9 +33,9 @@ export function HandsView({ onClose, picker = false, onBrowse }: {
     setInspected(id);
     await details.run(() => sdk.hands.get(id));
   }
-  return <section className="activity-panel mobile-page" aria-label={picker ? "快速切换设备" : "设备"}>
+  return <section className="activity-panel" aria-label={picker ? "快速切换设备" : "设备"}>
     <header className="panel-header"><h2 tabIndex={-1} data-initial-focus><Monitor size={19} />{picker ? "切换设备" : "设备"}</h2>
-      {onClose && <button type="button" className="icon-button" onClick={onClose} aria-label="关闭设备"><X size={18} /></button>}
+      {onClose && <Button variant="quiet" size="icon" onClick={onClose} aria-label="关闭设备"><X size={18} /></Button>}
     </header>
     <div className="panel-body">
       {picker && <p className="evidence-caption">当前对话设备：{selected ? displayText(selected) : "未选择"}</p>}
@@ -52,24 +54,23 @@ export function HandsView({ onClose, picker = false, onBrowse }: {
           };
           const identity = <>
             <strong>{displayText(id)}</strong>
-            <span className="item-status"><i className="status-dot" data-tone={online ? "success" : "warning"} />
-              {online ? "在线" : "离线"}</span>
+            <Badge variant={online ? "success" : "warning"}>{online ? "在线" : "离线"}</Badge>
             <span className="item-detail">{id === selected && "当前对话设备"}
               {id === selected && hand && " · "}{hand && displayText(`${hand.os} / ${hand.arch}`)}
             </span>
           </>;
           const switchLabel = `切换到 ${displayText(id)}`;
           if (picker && selectable) return <li key={id}>
-            <button type="button" className="activity-row" aria-label={switchLabel}
-              disabled={!ready(state) || switching} onClick={selectDevice}>{identity}</button>
+            <Button variant="quiet" className="activity-row" aria-label={switchLabel}
+              disabled={!ready(state) || switching} onClick={selectDevice}>{identity}</Button>
           </li>;
           return <li key={id}>{identity}
-            {selectable && <button type="button" className="button" aria-label={switchLabel}
-              disabled={!ready(state) || switching} onClick={selectDevice}>切换到此设备</button>}
-            {!picker && online && <button type="button" className="button quiet" aria-expanded={inspected === id}
+            {selectable && <Button size="sm" className="justify-self-start whitespace-normal" aria-label={switchLabel}
+              disabled={!ready(state) || switching} onClick={selectDevice}>切换到此设备</Button>}
+            {!picker && online && <Button variant="quiet" size="sm" aria-expanded={inspected === id}
               disabled={!ready(state) || details.busy} onClick={() => void inspect(id)}>
               {inspected === id ? "收起能力" : "查看能力"}
-            </button>}
+            </Button>}
             {!picker && online && inspected === id && <div className="hand-details">
               {details.busy && <p role="status">正在读取设备能力…</p>}
               {details.issue && <p className="form-error" role="status">{details.issue}</p>}
@@ -85,7 +86,7 @@ export function HandsView({ onClose, picker = false, onBrowse }: {
             </div>}
           </li>;
         })}</ul>}
-      {onBrowse && <button type="button" className="button quiet browse-hands" onClick={onBrowse}>查看全部设备</button>}
+      {onBrowse && <Button variant="quiet" size="sm" className="mt-2" onClick={onBrowse}>查看全部设备</Button>}
     </div>
   </section>;
 }

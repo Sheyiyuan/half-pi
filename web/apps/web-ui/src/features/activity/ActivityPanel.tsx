@@ -1,5 +1,8 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ClipboardList, X } from "lucide-react";
-import { useEffect, useId, useState, type KeyboardEvent } from "react";
+import { useEffect, useState } from "react";
 import { type FaceSDKState } from "@half-pi/face-web-sdk";
 import { Slot } from "../../extensions/slots";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
@@ -25,41 +28,29 @@ export function ActivityPanel({ conversationId, mobile = false, onClose, onOpenC
   const state = useFaceState();
   const [requested, setRequested] = useState<DetailKind>(initialTarget?.kind ?? "approval");
   const navigation = useActivityInspector(initialTarget);
-  const uid = useId();
   const visible = tabs.filter(({ id }) => showActivity(state, id));
   const tab = visible.find(item => item.id === requested) ?? visible[0];
   const count = pendingApprovals(state, conversationId).length;
 
-  function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const next = { ArrowLeft: (index + visible.length - 1) % visible.length,
-      ArrowRight: (index + 1) % visible.length, Home: 0, End: visible.length - 1 }[event.key];
-    if (next === undefined) return;
-    const item = visible[next];
-    if (!item) return;
-    event.preventDefault();
-    setRequested(item.id);
-    document.getElementById(uid + item.id)?.focus();
-  }
-
-  return <section className={`activity-panel ${mobile ? "mobile-page" : ""}`} aria-label="活动">
+  return <section className="activity-panel" aria-label="活动">
     <header className="panel-header"><h2>活动</h2>
-      <button type="button" className="icon-button" aria-label="关闭活动" data-initial-focus onClick={onClose}><X size={18} /></button>
+      <Button variant="quiet" size="icon" aria-label="关闭活动" data-initial-focus onClick={onClose}><X size={18} aria-hidden="true" /></Button>
     </header>
     <div className="activity-index" hidden={Boolean(navigation.active && !mobile)}>
-      {tab ? <>
-        <div className="activity-tabs" role="tablist" aria-label="活动分类">
-          {visible.map(({ id, label }, index) => <button key={id} type="button" role="tab" id={uid + id}
-            aria-selected={id === tab.id} aria-controls={uid + "panel"} tabIndex={id === tab.id ? 0 : -1}
-            onKeyDown={event => navigate(event, index)} onClick={() => setRequested(id)}>
-            {label}{id === "approval" && count > 0 && <span className="count-badge">{count}</span>}
-          </button>)}
-        </div>
+      {tab ? <Tabs value={tab.id} onValueChange={value => setRequested(value as DetailKind)}
+        className="flex min-h-0 flex-1 flex-col">
+        <TabsList aria-label="活动分类" className="shrink-0 px-2">
+          {visible.map(({ id, label }) => <TabsTrigger key={id} value={id} className="gap-1 px-1.5 text-[13px]">
+            {label}{id === "approval" && count > 0 && <Badge variant="warning">{count}</Badge>}
+          </TabsTrigger>)}
+        </TabsList>
         <Slot name="activity-tabs" context={{ conversationId }} />
-        <div role="tabpanel" id={uid + "panel"} aria-labelledby={uid + tab.id} className="panel-body" tabIndex={0} data-scroll-anchor>
-          {conversationId ? <ActivityList key={conversationId + tab.id} id={conversationId} tab={tab.id} mobile={mobile} onOpen={navigation.open} />
-            : <p className="panel-empty">打开已有对话后查看活动。</p>}
-        </div>
-      </> : <p className="panel-empty">当前身份没有可查看的活动。</p>}
+        {visible.map(({ id }) => <TabsContent key={id} value={id} className="panel-body" data-scroll-anchor>
+          {tab.id === id && (conversationId
+            ? <ActivityList key={conversationId} id={conversationId} tab={id} mobile={mobile} onOpen={navigation.open} />
+            : <p className="panel-empty">打开已有对话后查看活动。</p>)}
+        </TabsContent>)}
+      </Tabs> : <p className="panel-empty">当前身份没有可查看的活动。</p>}
     </div>
     <ActivityInspector navigation={navigation} mobile={mobile} onOpenConversation={onOpenConversation} />
   </section>;
@@ -76,10 +67,10 @@ function ActivityList({ id, tab, mobile, onOpen }: { id: string; tab: DetailKind
     return item?.conversationId === id && run ? [run] : [];
   });
   return runs.length ? <ul className="activity-list">{runs.map(run => <li key={run.run_id}>
-    <button type="button" className="activity-row" onClick={event => onOpen({ kind: "run", id: run.run_id, conversationId: id }, event.currentTarget)}>
-      <strong><code>{displayText(run.tool)}</code></strong><span className="item-status">{outcome(run.status)}</span>
+    <Button variant="quiet" className="activity-row" onClick={event => onOpen({ kind: "run", id: run.run_id, conversationId: id }, event.currentTarget)}>
+      <strong><code>{displayText(run.tool)}</code></strong><Badge variant="secondary">{outcome(run.status)}</Badge>
       <span className="item-detail">{displayText(run.hand_id)} · <span className="numeric">{run.duration_ms} ms</span></span>
-    </button>
+    </Button>
   </li>)}</ul> : <p className="panel-empty">暂无已同步执行。</p>;
 }
 
@@ -102,16 +93,16 @@ function TaskList({ id, onOpen }: { id: string; onOpen: OpenActivity }) {
   return <div className="detail-stack">
     {(issue || operation.issue) && <p className="form-error" role="status">{operation.issue ?? issue}</p>}
     {tasks.length ? <ul className="activity-list">{tasks.map(task => task && <li key={task.task_id}>
-      <button type="button" className="activity-row" onClick={event => onOpen({ kind: "task", id: task.task_id, conversationId: id }, event.currentTarget)}>
-        <strong><code>{displayText(task.tool)}</code></strong><span className="item-status">{taskStatus(task)}</span>
+      <Button variant="quiet" className="activity-row" onClick={event => onOpen({ kind: "task", id: task.task_id, conversationId: id }, event.currentTarget)}>
+        <strong><code>{displayText(task.tool)}</code></strong><Badge variant="secondary">{taskStatus(task)}</Badge>
         <span className="item-detail">{displayText(task.hand_id)} · <time dateTime={task.updated_at}>{relativeTimestamp(task.updated_at)}</time></span>
-      </button>
+      </Button>
     </li>)}</ul> : <p className="panel-empty">暂无已同步任务。</p>}
-    {cursor && <button type="button" className="button" disabled={!available || operation.busy}
+    {cursor && <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || operation.busy}
       onClick={() => void operation.run(async () => {
         const page = await sdk.executions.listTasks(id, { cursor });
         setCursor(page.next_cursor);
-      })}>加载更多任务</button>}
+      })}>加载更多任务</Button>}
   </div>;
 }
 
@@ -121,21 +112,21 @@ function ApprovalList({ state, id, onOpen }: { state: FaceSDKState; id?: string;
     card?.conversationId === id && card.resolution ? [{ resolution: card.resolution, request: card.request }] : []) : [];
   return <div className="detail-stack">
     {approvals.length ? <ul className="activity-list">{approvals.map(approval => <li key={approval.approval_id}>
-      <button type="button" className="activity-row" onClick={event =>
+      <Button variant="quiet" className="activity-row" onClick={event =>
         onOpen({ kind: "approval", id: approval.approval_id, conversationId: approval.conversation_id }, event.currentTarget)}>
         <strong><code>{displayText(approval.tool)}</code></strong>
-        <span className="evidence-badge" data-tone="warning">{approval.delegation ? "委派证据单次审批" : "待单次审批"}</span>
+        <Badge variant="warning">{approval.delegation ? "委派证据单次审批" : "待单次审批"}</Badge>
         <span className="item-detail">{displayText(state.conversations.find(item =>
           item.conversation_id === approval.conversation_id)?.name || "对话")}</span>
-      </button>
+      </Button>
     </li>)}</ul> : <p className="panel-empty">暂无已同步的待审批事项。</p>}
     {id && resolved.length > 0 && <><h3>已裁决审批</h3>
       <ul className="activity-list">{resolved.map(({ resolution, request }) => <li key={resolution.approval_id}>
-        <button type="button" className="activity-row" onClick={event =>
+        <Button variant="quiet" className="activity-row" onClick={event =>
           onOpen({ kind: "approval", id: resolution.approval_id, conversationId: id }, event.currentTarget)}>
           <strong>{displayText(request?.tool ?? resolution.approval_id)}</strong>
-          <span className="item-status">{resolution.decision.startsWith("allow") ? "已允许" : "已拒绝"}</span>
-        </button>
+          <Badge variant="secondary">{resolution.decision.startsWith("allow") ? "已允许" : "已拒绝"}</Badge>
+        </Button>
       </li>)}</ul></>}
   </div>;
 }
@@ -148,10 +139,10 @@ export function PendingView({ onOpen }: { onOpen: (id: string) => void }) {
   const recent = state.approvalConversationIds.length - Number(currentSynced);
   const reports = reportsAllowed(state) ? Object.entries(state.reports).flatMap(([conversationId, feed]) =>
     feed?.items.filter(report => report.needs_action).map(report => ({ conversationId, report })) ?? []) : [];
-  return <section className="mobile-page activity-panel" aria-label="待处理">
+  return <section className="activity-panel" aria-label="待处理">
     <header className="panel-header"><h2><ClipboardList size={19} />待处理</h2>
       {can(state, "face:sessions:read") && state.conversations.length > 0 && <label className="pending-switch">
-        <span className="visually-hidden">切换对话</span>
+        <span className="sr-only">切换对话</span>
         <select disabled={!ready(state)} value=""
           onChange={event => { if (event.target.value) onOpen(event.target.value); }}>
           <option value="">选择最近对话</option>
