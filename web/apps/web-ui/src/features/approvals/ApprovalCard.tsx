@@ -45,7 +45,8 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
   const runId = request?.run_id;
   const canReadRun = can(state, "face:runs:read");
   const projectedHand = !summary ? request?.args?.fields.hand_id : undefined;
-  const hand = request?.delegation?.hand_id ?? (run?.conversationId === conversationId ? (run.change ?? run.summary)?.hand_id : undefined) ??
+  const targetNode = request?.target_node || undefined;
+  const hand = request?.delegation?.hand_id ?? targetNode ?? (run?.conversationId === conversationId ? (run.change ?? run.summary)?.hand_id : undefined) ??
     (projectedHand?.state === "show" && typeof projectedHand.value === "string" ? projectedHand.value : undefined);
 
   const available = ready(state);
@@ -95,7 +96,9 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
     {request && <>
       <dl className="evidence-meta">
         <dt>工具</dt><dd><code>{displayText(request.tool)}</code></dd>
-        {hand && <><dt>目标 Hand</dt><dd>{displayText(hand)}</dd></>}
+        {targetNode
+          ? <><dt>目标设备</dt><dd>{displayText(targetNode)}</dd></>
+          : hand && <><dt>目标 Hand</dt><dd>{displayText(hand)}</dd></>}
         <dt>触发原因</dt><dd>{displayText(request.reason)}</dd>
       </dl>
       {summary ? <p className="evidence-banner">摘要模式：服务端已省略原始参数</p> :

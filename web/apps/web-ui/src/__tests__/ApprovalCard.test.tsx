@@ -123,3 +123,25 @@ test("委派目标、权威过期与另一端裁决使用只读状态", async ()
   expect(screen.getByText("已由另一端裁决")).toBeInTheDocument();
   expect(screen.getByText("裁决者 repl-user")).toBeInTheDocument();
 });
+
+test("展示审批目标设备且不重复显示目标 Hand", () => {
+  const remoteRequest = {
+    ...request,
+    run_id: "run-1",
+    target_node: "macbook-pro",
+    args: {
+      ...projectedArgs(),
+      fields: { ...projectedArgs().fields, hand_id: { state: "show" as const, value: "macbook-pro" } },
+    },
+  };
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: scopes,
+    approvals: { "approval-1": { request: remoteRequest, conversationId: "conv-1", submitting: false } },
+  });
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+  const targetTerm = screen.getByText("目标设备");
+  expect(targetTerm).toBeInTheDocument();
+  expect(targetTerm.nextElementSibling).toHaveTextContent("macbook-pro");
+  expect(screen.queryByText("目标 Hand")).not.toBeInTheDocument();
+});

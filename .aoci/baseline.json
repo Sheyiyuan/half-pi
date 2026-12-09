@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-03T11:23:43Z",
-  "updated_at": "2026-12-09T07:53:34Z",
+  "updated_at": "2026-12-09T08:07:40Z",
   "files": {
     ".dockerignore": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "cbfef072f625894b9d470057f9626727896a79d1aa9b9f3cd09edc50beef2844",
-      "size": 254945,
-      "normalized_sha256": "cbfef072f625894b9d470057f9626727896a79d1aa9b9f3cd09edc50beef2844"
+      "sha256": "13a66b7e03d2f5ba58d00ed53b5dfba8f5b3cf5adbe2a4ac0135b4b8f7f93dea",
+      "size": 255146,
+      "normalized_sha256": "13a66b7e03d2f5ba58d00ed53b5dfba8f5b3cf5adbe2a4ac0135b4b8f7f93dea"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -5493,9 +5493,9 @@
     },
     "web/apps/web-ui/src/__tests__/ApprovalCard.test.tsx": {
       "role": "observe",
-      "sha256": "555aa6ebd845e5f868e5d9aa0fa8ddb5b15693b8083a622f093e3829d1e1ffb5",
-      "size": 7543,
-      "normalized_sha256": "555aa6ebd845e5f868e5d9aa0fa8ddb5b15693b8083a622f093e3829d1e1ffb5"
+      "sha256": "5365b041ed30369ab037a1ed3f54bb34656d1830fd78d502c61a7b225030cee5",
+      "size": 8409,
+      "normalized_sha256": "5365b041ed30369ab037a1ed3f54bb34656d1830fd78d502c61a7b225030cee5"
     },
     "web/apps/web-ui/src/__tests__/AuthView.test.tsx": {
       "role": "observe",
@@ -5787,9 +5787,9 @@
     },
     "web/apps/web-ui/src/features/approvals/ApprovalCard.tsx": {
       "role": "index",
-      "sha256": "5afd6e9948aae11c147c223562545ac0a5800aaa5560149ae23dc6d9cca39b20",
-      "size": 7472,
-      "normalized_sha256": "5afd6e9948aae11c147c223562545ac0a5800aaa5560149ae23dc6d9cca39b20"
+      "sha256": "d89f3548264357bc72e466fdde3f367c2c60078025ef2aab9c3b35e976806566",
+      "size": 7638,
+      "normalized_sha256": "d89f3548264357bc72e466fdde3f367c2c60078025ef2aab9c3b35e976806566"
     },
     "web/apps/web-ui/src/features/auth/AuthView.tsx": {
       "role": "index",
@@ -6069,9 +6069,9 @@
     },
     "web/packages/face-web-sdk/src/__tests__/sdk.test.ts": {
       "role": "observe",
-      "sha256": "0b0ddcc0bc788fc82b8481e902e0d11f9f8660265e5cfc5b3be646f12282c36c",
-      "size": 33281,
-      "normalized_sha256": "0b0ddcc0bc788fc82b8481e902e0d11f9f8660265e5cfc5b3be646f12282c36c"
+      "sha256": "77e99b8412dad9cb054b909aa00d60c4ba200ac324b74609fa97219920f698ec",
+      "size": 34910,
+      "normalized_sha256": "77e99b8412dad9cb054b909aa00d60c4ba200ac324b74609fa97219920f698ec"
     },
     "web/packages/face-web-sdk/src/__tests__/transport.test.ts": {
       "role": "observe",
@@ -6135,9 +6135,9 @@
     },
     "web/packages/face-web-sdk/src/protocol/semantics.ts": {
       "role": "index",
-      "sha256": "bdc0e61cea95433dd71611d41fa9ae65e6684682d2f1b85f5bac9df14826d098",
-      "size": 28642,
-      "normalized_sha256": "bdc0e61cea95433dd71611d41fa9ae65e6684682d2f1b85f5bac9df14826d098"
+      "sha256": "01ca3242bf18379715e0cf0aae7eafe0f6eeb7f17bf6e03aa492e007624006ad",
+      "size": 28728,
+      "normalized_sha256": "01ca3242bf18379715e0cf0aae7eafe0f6eeb7f17bf6e03aa492e007624006ad"
     },
     "web/packages/face-web-sdk/src/protocol/validators.ts": {
       "role": "index",
@@ -6147,9 +6147,9 @@
     },
     "web/packages/face-web-sdk/src/protocol/wire.ts": {
       "role": "index",
-      "sha256": "b8511aa9dbd97dcee2d550ec7ca978f79f92916641960fc357b6b7d852605626",
-      "size": 52895,
-      "normalized_sha256": "b8511aa9dbd97dcee2d550ec7ca978f79f92916641960fc357b6b7d852605626"
+      "sha256": "195ba85afaed198fff7deb936f07b98f18ba5d5d0a7a3171ca1ac8be6b8adea1",
+      "size": 52925,
+      "normalized_sha256": "195ba85afaed198fff7deb936f07b98f18ba5d5d0a7a3171ca1ac8be6b8adea1"
     },
     "web/packages/face-web-sdk/src/stores/actions.ts": {
       "role": "index",

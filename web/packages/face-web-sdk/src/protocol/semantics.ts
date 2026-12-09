@@ -97,6 +97,7 @@ function validArgsProjection(v: ArgsProjection, merged = false): boolean {
 
 function validApproval(v: p.ApprovalRequest): boolean {
   return !!v.reason.trim() && utf8Bytes(v.reason) <= 1024 && (!!v.args || !v.projection_version) && validArgsProjection(v) &&
+    (!v.target_node || (hasID(v.target_node, 512) && !!v.run_id && !v.delegation)) &&
     (!v.delegation || (hasID(v.request_id) && digest(v.args_digest) && validBinding(v.delegation)));
 }
 

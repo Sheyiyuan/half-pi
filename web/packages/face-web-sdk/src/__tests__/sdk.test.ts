@@ -108,6 +108,39 @@ describe("Face protocol validation", () => {
     expect(sanitizeControlChars("x\x1b[31m\x00\x7f\x9b\n\r\t")).toBe("x[31m\n\r\t");
   });
 
+  it("validates approval target_node on approval.requested events and snapshots", () => {
+    const baseEvent = {
+      type: "approval.requested", event_seq: 1, conversation_id: "conv", request_id: "chat-id",
+      timestamp: time, message: "Approval requested", level: "info", source: "mind",
+    };
+    const validWithTarget = { ...approval, run_id: "run-1", target_node: "hand-a" };
+    expect(validateServerMessage("face.event", { ...baseEvent, data: validWithTarget })).toBe(true);
+    expect(validateServerMessage("face.snapshot", {
+      request_id: "snap-1", snapshot: { ...snapshots, pending_approvals: [validWithTarget] },
+    })).toBe(true);
+    // Rejects target_node without run_id.
+    expect(validateServerMessage("face.event", {
+      ...baseEvent, data: { ...approval, target_node: "hand-a" },
+    })).toBe(false);
+    // Rejects target_node combined with delegation.
+    expect(validateServerMessage("face.event", {
+      ...baseEvent, data: {
+        ...validWithTarget,
+        delegation: { delegation_id: "del-1", hand_id: "hand-a", step: 1, policy_version: "v1" },
+      },
+    })).toBe(false);
+    // Rejects blank, control-character, or oversized target_node.
+    expect(validateServerMessage("face.event", {
+      ...baseEvent, data: { ...validWithTarget, target_node: "   " },
+    })).toBe(false);
+    expect(validateServerMessage("face.event", {
+      ...baseEvent, data: { ...validWithTarget, target_node: "hand\x00a" },
+    })).toBe(false);
+    expect(validateServerMessage("face.event", {
+      ...baseEvent, data: { ...validWithTarget, target_node: "h".repeat(513) },
+    })).toBe(false);
+  });
+
   it("isolates malformed nested results and never stores raw diagnostics", async () => {
     const { sdk, transport } = await auth();
     transport.overrides.set("face.hand.list", call => {

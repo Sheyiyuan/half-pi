@@ -674,6 +674,7 @@ export const ApprovalRequest = object({
   conversation_id: nonempty,
   request_id: optional(str),
   run_id: optional(str),
+  target_node: optional(str),
   tool: nonempty,
   reason: str,
   args_digest: nonempty,
