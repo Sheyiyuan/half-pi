@@ -1,5 +1,8 @@
 import { Activity, ArrowLeft, Monitor, PanelLeft, Pencil } from "lucide-react";
 import { useState } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { RenameForm } from "../conversations/ConversationNav";
 import { Slot } from "../../extensions/slots";
 import { useFaceState } from "../../sdk/SDKProvider";
@@ -23,29 +26,32 @@ export function WorkspaceHeader({ mobile, sidebar, activity, onBack, onSidebar, 
   const handStatus = activeHand ? online ? "在线" : "离线" : "未选择";
   const count = pendingApprovals(state, id).length;
   const editing = canRename && renaming;
-  return <header className="workspace-header" data-editing={editing}>
-    <button type="button" className="icon-button header-nav" onClick={mobile ? onBack : onSidebar}
+  return <header className="group flex min-w-0 flex-[0_0_52px] items-center gap-2 border-b border-border bg-card px-3 text-card-foreground max-md:flex-[0_0_48px] max-md:gap-0.5 max-md:px-1"
+    data-editing={editing}>
+    <Button variant="ghost" size="icon" onClick={mobile ? onBack : onSidebar}
       aria-label={mobile ? "返回最近对话" : sidebar ? "收起侧栏" : "展开侧栏"}
       aria-expanded={mobile ? undefined : sidebar}>
-      {mobile ? <ArrowLeft size={19} /> : <PanelLeft size={19} />}
-    </button>
-    <div className="workspace-heading">
+      {mobile ? <ArrowLeft size={19} aria-hidden /> : <PanelLeft size={19} aria-hidden />}
+    </Button>
+    <div className="flex min-w-0 flex-1 items-center gap-1 max-md:gap-0">
       {editing ? <RenameForm id={id} name={name} onClose={() => setRenaming(false)} /> : <>
-        <h1 title={name}>{name}</h1>
-        {canRename && <button type="button" className="icon-button heading-rename" disabled={!ready(state)}
-          aria-label="编辑对话标题" onClick={() => setRenaming(true)}><Pencil size={14} /></button>}
+        <h1 className="truncate text-[15px] font-semibold" title={name}>{name}</h1>
+        {canRename && <Button variant="ghost" size="icon-sm" disabled={!ready(state)}
+          aria-label="编辑对话标题" onClick={() => setRenaming(true)}><Pencil size={14} aria-hidden /></Button>}
       </>}
       <Slot name="conversation-header-role" context={{ conversationId: id, isDraft: isDraftNew }} />
     </div>
-    {hasHands && <button type="button" className="button hand-pill" aria-haspopup="dialog" aria-expanded={handPickerOpen}
+    {hasHands && <Button className="max-w-[30%] shrink text-hp-text-secondary max-md:gap-1 max-md:px-1.5 max-md:text-xs max-md:group-data-[editing=true]:hidden"
+      aria-haspopup="dialog" aria-expanded={handPickerOpen}
       onClick={event => onHands(event.currentTarget)}
       title={`设备 ${handLabel} · ${handStatus}`} aria-label={`设备 ${handLabel} · ${handStatus}`}>
-      <Monitor size={16} aria-hidden="true" /><span className="hand-name">{handLabel}</span>
-      {activeHand && <i className="status-dot" data-tone={online ? "success" : "warning"} />}
-    </button>}
-    <button type="button" className="button activity-toggle" aria-expanded={activity} onClick={onActivity}>
+      <Monitor size={16} className="max-md:hidden" aria-hidden="true" /><span className="truncate">{handLabel}</span>
+      {activeHand && <span aria-hidden className={cn("size-[7px] shrink-0 rounded-full", online ? "bg-hp-success" : "bg-hp-warning")} />}
+    </Button>}
+    <Button className="max-md:gap-1 max-md:px-1.5 max-md:text-xs max-md:group-data-[editing=true]:hidden"
+      aria-expanded={activity} onClick={onActivity}>
       <Activity size={17} aria-hidden="true" /><span>活动</span>
-      {count > 0 && <span className="count-badge" aria-label={`${count} 项待审批`}>{count}</span>}
-    </button>
+      {count > 0 && <Badge variant="warning" aria-label={`${count} 项待审批`}>{count}</Badge>}
+    </Button>
   </header>;
 }

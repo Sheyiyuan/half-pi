@@ -1,5 +1,6 @@
 import { Moon, Sun } from "lucide-react";
 import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from "react";
+import { Button } from "@/components/ui/button";
 
 const key = "half-pi.theme";
 type Theme = "light" | "dark";
@@ -31,10 +32,10 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   return <ThemeContext.Provider value={toggle}>{children}</ThemeContext.Provider>;
 }
 
-export function ThemeButton() {
+export function ThemeButton({ className }: { className?: string } = {}) {
   const toggle = useContext(ThemeContext);
-  return <button type="button" onClick={toggle} className="icon-button theme-button" aria-label="切换主题" title="切换主题">
-    <Moon className="theme-moon" aria-hidden="true" />
-    <Sun className="theme-sun" aria-hidden="true" />
-  </button>;
+  return <Button variant="ghost" size="icon" onClick={toggle} className={className} aria-label="切换主题" title="切换主题">
+    <Moon size={17} className="[display:var(--hp-theme-moon)]" aria-hidden="true" />
+    <Sun size={17} className="[display:var(--hp-theme-sun)]" aria-hidden="true" />
+  </Button>;
 }

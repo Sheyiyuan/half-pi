@@ -64,7 +64,7 @@ export function ActivityInspector({ navigation, mobile, onOpenConversation }: {
     if (restored) restored.focus({ preventScroll: true });
     else if (prior && pane) pane.focus({ preventScroll: true });
     else if (target?.kind !== "approval") {
-      const button = backButton.current ?? detail.current?.closest("dialog")?.querySelector<HTMLElement>("[data-initial-focus]");
+      const button = backButton.current ?? detail.current?.closest("[role=dialog]")?.querySelector<HTMLElement>("[data-initial-focus]");
       button?.focus({ preventScroll: true });
     }
   }, [target, restore]);

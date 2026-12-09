@@ -92,21 +92,15 @@
   .diff-line[data-kind="del"] { background: var(--hp-diff-del-bg); color: var(--hp-diff-del-text); }
   .button.danger-button { color: var(--hp-danger); border-color: var(--hp-danger); }
   .detail-scroll { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
-  .full-detail {
-    inset: 0; margin: 0; width: 100%; height: 100dvh; height: var(--hp-viewport-height, 100dvh);
-    max-width: 100%; max-height: none; padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); border: 0;
-  }
-  .bottom-sheet, .center-dialog, .hand-popover { width: min(440px, calc(100% - 24px)); max-height: 85dvh; border-radius: 9px; }
+  .bottom-sheet, .center-dialog { width: min(440px, calc(100% - 24px)); max-height: 85dvh; border-radius: 9px; }
   .bottom-sheet {
     inset: auto 0 0; margin: 0; width: 100%; max-width: 100%; border-radius: 12px 12px 0 0;
     max-height: min(85dvh, var(--hp-viewport-height, 100dvh));
     padding-bottom: env(safe-area-inset-bottom);
   }
   .modal-form { padding: 16px; overflow: auto; }
-  .hand-popover { inset: 58px 12px auto auto; margin: 0; width: min(360px, calc(100% - 24px)); }
-  .hand-popover::backdrop { background: transparent; }
-  .hand-popover .dialog-content, .bottom-sheet .dialog-content { max-height: inherit; overflow: auto; }
-  .hand-popover .panel-body, .bottom-sheet .panel-body, .bottom-sheet .detail-scroll { flex: 0 1 auto; }
+  .bottom-sheet .dialog-content { max-height: inherit; overflow: auto; }
+  .bottom-sheet .panel-body, .bottom-sheet .detail-scroll { flex: 0 1 auto; }
   .center-dialog .modal-form { max-height: calc(85dvh - 4px); }
   @media (max-width: 767px) {
     .field-label select, .pending-switch select, .approval-card, .detail-stack, .safe-output { font-size: 16px; }

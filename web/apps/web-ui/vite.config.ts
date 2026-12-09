@@ -15,7 +15,14 @@ export default defineConfig(({ command, mode }) => {
     build: {
       outDir: "dist",
       emptyOutDir: true,
-      rollupOptions: { output: { manualChunks: { markdown: ["marked", "dompurify"] } } },
+      rollupOptions: {
+        output: {
+          manualChunks: {
+            react: ["react", "react-dom/client"],
+            markdown: ["marked", "dompurify"],
+          },
+        },
+      },
     },
     resolve: {
       alias: {
