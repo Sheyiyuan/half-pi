@@ -862,6 +862,21 @@ Face 重复发送相同 request_id 和 payload
 - 消息存储改为 append-only，增加 request binding 和稳定 seq 分页。
 - 真实进程 E2E 覆盖双 Face、发起端断线、工具循环、run progress、stream.get 和 messages。
 
+### F6：Face 模型管理与 Thinking 协议（`models.v1` / `chat_thinking.v1`）
+
+2026-12-08 已完成。
+
+- **能力与权限**：新增 opt-in 特性 `models.v1`、`chat_thinking.v1`，以及管理权限 `face:models:manage` 与冲突错误码 `conflict`。
+- **Write-Only API Key 凭据隔离**：
+  - 新增命令 `face.model.list`、`face.provider.upsert`、`face.provider.delete`、`face.provider.test`、`face.model.upsert`、`face.model.delete`、`face.model.default.set` 与 `face.conversation.settings.set`。
+  - Provider 密钥仅单向写入 Mind SQLite（`llm_providers`），响应视图只公开 `api_key_set` 布尔值，绝不回传明文或前缀；变更 Provider `base_url` 源站时必须重新提供或显式清除已存密钥。
+  - 所有配置变更经 `llm.Catalog` 热生效，无需重启 Mind；Mind 支持在零模型/零密钥状态下启动服务，交由 Face 侧按需配置。
+- **会话级模型与思考参数**：`ConversationSnapshot` 与 `sessions` 持久化 `model_id`、`reasoning_effort`（`"" | "none" | "low" | "medium" | "high" | "xhigh" | "max"`）与 `context_window`（`<= model.context_window`）；`FaceModelView` / `FaceModelUpsert` 同时支持 `default_reasoning_effort` 与自定义 `context_window_options` 档位（主流提供方内置官方预设，自定义模型可自由设定可选档位），供用户在聊天界面按会话动态切换。
+- **Thinking 流式与历史协议（`chat_thinking.v1`）**：
+  - `FaceChatDelta` 新增可选 `kind`（`"" | "text" | "thinking"`），`thinking` 通道拥有独立字节偏移与上限（单条 128 KiB、单 Chat 累计 512 KiB；协商 `chat_thinking.v1` 时 `limits.max_chat_stream_bytes` 扩展至 `2 MiB + 512 KiB`，`max_chat_stream_chunks` 扩展至 `4096`）。
+  - `ChatStreamResponse` 新增可选 `thinking` 支持断线流恢复；`FaceMessage` 新增可选 `reasoning_content`（仅 `assistant` 角色有效，单条 128 KiB），在同轮工具调用回放思考内容、跨新用户轮次自动剥离。
+- **工具循环与输出预算对齐**：取消默认硬编码的 10 步工具上限（`server.max_tool_steps = 0` 表示不限制，辅以连续 4 次相同工具+参数的 Doom-Loop 提示）；模型侧单工具内联上限提升至 `32 KiB`、单批 `128 KiB`、采用 UTF-8 Head+Tail 预览与同轮保留的 `8 KiB` `read_tool_output` 分页；透明 UI 工具输出与模型侧溢出截断完全解耦。
+
 ## Alpha 完成定义
 
 - Web/TUI/Headless 中至少两个 Face 共用同一正式协议。

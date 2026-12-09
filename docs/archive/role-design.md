@@ -1,6 +1,8 @@
-# Half-Pi Role 设计
+# Half-Pi Role 设计（已归档）
 
-> 设计提案 · 职能、助理、长期记忆与多助理群聊
+> 状态：已归档。本文是早期的 Role 综合设计提案，现已拆分并升级为产品规格 [`../role-product.md`](../role-product.md) 与代码设计方案 [`../role-architecture.md`](../role-architecture.md)。本文仅作历史决策追溯，不再作为当前实施入口。
+
+> 原副标题：设计提案 · 职能、助理、长期记忆与多助理群聊
 
 Role 是 Mind 中按工作区管理的运行配置。它声明用途、可见 Skill 和可用的 Hand 能力。**职能承接一次有边界的任务，助理以稳定身份和长期记忆服务用户，并按需委派职能。** 会话保存这一次交互，用户主体和 Hand 各自保留现有的授权职责。 [Face 协议](face-protocol.md#标识符模型) [设备 Worker](device-worker.md)
 

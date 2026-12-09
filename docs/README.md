@@ -11,8 +11,11 @@
 | [`face-protocol.md`](face-protocol.md) | Face 正式协议、身份、鉴权、快照、审批和事件投影 |
 | [`tool-visibility.md`](tool-visibility.md) | Face revision 3 工具透明/摘要模式、展示策略、风险、恢复和客户端契约 |
 | [`face-tui-redesign.md`](face-tui-redesign.md) | Face TUI 已确认的信息架构、ASCII 线框、快捷键和交互契约 |
-| [`web-face-product.md`](web-face-product.md) | WebUI Face 产品设计稿，包含桌面与移动端交互、协议边界和首发验收 |
-| [`role-design.md`](role-design.md) | Role 设计提案，包含职能、助理组合、Hand 权限、长期记忆和多助理群聊 |
+| [`web-face-product.md`](web-face-product.md) | WebUI Face 目标实现效果（产品与体验规格），包含桌面/移动端交互、Web 4 Role 扩展位与验收标准 |
+| [`web-face-architecture.md`](web-face-architecture.md) | WebUI Face 代码设计方案，纯静态 SPA 直连 Mind HTTPS/SSE、框架无关 Web SDK、Mind CORS 与可选静态托管 |
+| [`web-ui-design-system-todo.md`](web-ui-design-system-todo.md) | TODO 提案：WebUI 设计系统与组件底座演进（`--hp-*` 单一 Token 源、借鉴 DSH 视觉规范与 Tailwind v4 / shadcn/ui 融合方案） |
+| [`role-product.md`](role-product.md) | Role 目标实现效果（产品与体验规格），包含读写职能、助理实例、Hermes 式长期记忆与多助理群聊 |
+| [`role-architecture.md`](role-architecture.md) | Role 代码设计方案，包含 SQLite Schema、权限交集、统一读写职能引擎、记忆快照与群聊主持器 |
 | [`ai-face-protocol.md`](ai-face-protocol.md) | AI、Headless Agent 和自动化客户端接入指南 |
 | [`plugin-architecture.md`](plugin-architecture.md) | 尚未实现的插件契约、Goja 宿主、process/WASM 运行时和实施顺序提案 |
 | [`gateway-transport.md`](gateway-transport.md) | 当前 Hand gRPC 和 Face HTTPS/SSE 端点、TLS 配置、部署与回退 |
@@ -26,6 +29,9 @@
 | [`super-agent-phase-d.md`](super-agent-phase-d.md) | Super-agent D 阶段单设备只读委派、调度恢复、Face 查询取消及审批扩展计划 |
 | [`super-agent-phase-e.md`](super-agent-phase-e.md) | Super-agent E 阶段规则报告、显式授权自动分析与本地报告跟随计划 |
 | [`device-worker.md`](device-worker.md) | 讨论稿：顶层 agent / 设备 worker / Hand 三层，设备工具命名空间、快慢路径、审批归属与事件归属 |
+| [`tool-suite-redesign.md`](tool-suite-redesign.md) | 定稿提案：10 原语精简工具套组、先读后写守卫、Codex 风格交互终端、系统提示词去硬编码与 Hand OS 沙箱规划 |
+| [`agent-toolkit-benchmark.md`](agent-toolkit-benchmark.md) | 横评调研：Claude Code、Codex CLI、DSH 与 Antigravity 工具包及系统提示词深度对比与 Half-Pi 体检 |
+| [`agent-runtime-reference.md`](agent-runtime-reference.md) | Agent 运行时工程模式、常见故障与 Half-Pi 落地优先级 |
 
 ## 维护约定
 
