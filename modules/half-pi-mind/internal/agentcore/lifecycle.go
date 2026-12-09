@@ -104,15 +104,21 @@ func durationMillis(start time.Time) int64 {
 func (c *Core) observeSecurityReview(ctx context.Context, phase corelifecycle.Phase, frozen coreexec.FrozenInvocation, verdict mindlifecycle.ReviewVerdict, reviewErr error) error {
 	reasonCode := verdict.ReasonCode
 	outcome := corelifecycle.OutcomeSucceeded
+	var errorHint string
 	if reviewErr != nil {
 		outcome = corelifecycle.OutcomeFailed
 		if reasonCode == "" {
 			reasonCode = "reviewer_failed"
 		}
+		errorHint = mindlifecycle.ClassifyReviewError(reviewErr)
 	}
 	summary := verdict.Summary
-	if summary == "" && reviewErr != nil {
-		summary = fmt.Sprintf("security review failed: %s", reasonCode)
+	if reviewErr != nil {
+		if errorHint != "" {
+			summary = fmt.Sprintf("security review failed: %s (%s)", reasonCode, errorHint)
+		} else {
+			summary = fmt.Sprintf("security review failed: %s", reasonCode)
+		}
 	}
 	c.publishLifecycle(ctx, frozen.Meta, phase, corelifecycle.RedactedEvent{
 		Outcome: outcome, ResourceName: frozen.Tool, InputDigest: frozen.ArgsDigest,

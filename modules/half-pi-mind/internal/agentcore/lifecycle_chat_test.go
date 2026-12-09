@@ -2,12 +2,17 @@ package agentcore
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
+	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
@@ -275,6 +280,56 @@ func TestFaceRequestIdentityEntersLifecycleMeta(t *testing.T) {
 	if len(events) != 1 || events[0].Source != corelifecycle.SourceFace || events[0].PrincipalID != "principal-face" ||
 		events[0].RequestID != "request-face" || events[0].GroupID == "" || events[0].ConversationID != "lifecycle-session" {
 		t.Fatalf("Face lifecycle meta = %+v", events)
+	}
+}
+
+func TestObserveSecurityReviewFailureIncludesBoundedNonSecretHint(t *testing.T) {
+	provider := llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{Content: "unused"}})
+	core, _ := newLifecycleChatCore(t, provider)
+	registry := corelifecycle.NewRegistry()
+	observer := &lifecycleCollector{}
+	if err := registry.RegisterObserver(corelifecycle.Registration{
+		ID: "review-failure-collector", Kind: corelifecycle.KindObserver,
+		Phases: []corelifecycle.Phase{corelifecycle.PhaseSecurityReviewFailed},
+	}, observer); err != nil {
+		t.Fatal(err)
+	}
+	if err := core.SetLifecycleRegistry(registry); err != nil {
+		t.Fatal(err)
+	}
+	frozen := coreexec.FrozenInvocation{
+		Meta:       corelifecycle.NewMeta(corelifecycle.SourceMind).WithConversation("lifecycle-session"),
+		Tool:       "exec_command",
+		Args:       json.RawMessage(`{"command":"echo super-secret-arg"}`),
+		ArgsDigest: corelifecycle.HashString(`{"command":"echo super-secret-arg"}`),
+	}
+	verdict := mindlifecycle.ReviewVerdict{
+		SchemaVersion: 1,
+		Decision:      mindlifecycle.ReviewRequireUser,
+		ReasonCode:    "reviewer_failed",
+		Summary:       "independent security review could not approve this action",
+		PolicyVersion: "v1",
+		ProviderID:    "deepseek",
+		ModelID:       "ds-v4-flash",
+		DurationMS:    1234,
+	}
+	reviewErr := fmt.Errorf("review provider: authorization bearer sk-top-secret-key failed: %w", context.DeadlineExceeded)
+	if err := core.observeSecurityReview(context.Background(), corelifecycle.PhaseSecurityReviewFailed, frozen, verdict, reviewErr); err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.FlushObservers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	events := observer.snapshot()
+	if len(events) != 1 {
+		t.Fatalf("security review failure events = %d, want 1", len(events))
+	}
+	summary := events[0].Summary
+	if summary != "security review failed: reviewer_failed (timeout)" {
+		t.Fatalf("security review failure summary = %q, want %q", summary, "security review failed: reviewer_failed (timeout)")
+	}
+	if strings.Contains(summary, "super-secret-arg") || strings.Contains(summary, "sk-top-secret-key") {
+		t.Fatalf("security review failure summary leaked secret: %q", summary)
 	}
 }
 

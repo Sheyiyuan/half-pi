@@ -102,6 +102,7 @@ func (a *eventBusAdapter) Observe(ctx context.Context, event corelifecycle.Redac
 	}
 
 	var eventType, message string
+	level := events.LevelInfo
 	switch event.Phase {
 	case corelifecycle.PhaseToolFrozen:
 		eventType = events.TypeToolCall
@@ -124,15 +125,67 @@ func (a *eventBusAdapter) Observe(ctx context.Context, event corelifecycle.Redac
 	case corelifecycle.PhaseModelResponseReceived:
 		eventType = events.TypeLLMResponse
 		message = "模型响应已接收"
+	case corelifecycle.PhaseSecurityReviewFailed:
+		eventType = events.TypeSecurity
+		level = events.LevelWarn
+		if event.Summary != "" {
+			message = fmt.Sprintf("安全审核失败: %s (%s)", event.ResourceName, event.Summary)
+		} else {
+			message = fmt.Sprintf("安全审核失败: %s (%s)", event.ResourceName, event.ReasonCode)
+		}
+	case corelifecycle.PhaseSecurityReviewResolved:
+		eventType = events.TypeSecurity
+		message = fmt.Sprintf("安全审核完成: %s (%s)", event.ResourceName, event.ReasonCode)
 	default:
 		return // 不转发未映射的阶段
 	}
 
-	evt := events.New(sessionID, "lifecycle-coordinator", events.LevelInfo, eventType, message)
-	if data := projectToolLogData(ctx, event); data != nil {
+	evt := events.New(sessionID, "lifecycle-coordinator", level, eventType, message)
+	if data := projectEventLogData(ctx, event); data != nil {
 		evt = evt.WithData(data)
 	}
 	a.bus.Publish(evt)
+}
+
+func projectEventLogData(ctx context.Context, event corelifecycle.RedactedEvent) map[string]any {
+	if event.Phase == corelifecycle.PhaseSecurityReviewFailed || event.Phase == corelifecycle.PhaseSecurityReviewResolved {
+		return projectSecurityReviewLogData(event)
+	}
+	return projectToolLogData(ctx, event)
+}
+
+func projectSecurityReviewLogData(event corelifecycle.RedactedEvent) map[string]any {
+	data := map[string]any{
+		"tool": event.ResourceName,
+	}
+	if event.InputDigest != "" {
+		data["args_digest"] = event.InputDigest
+	}
+	if event.Outcome != "" {
+		data["outcome"] = event.Outcome
+	}
+	if event.ReasonCode != "" {
+		data["reason_code"] = event.ReasonCode
+	}
+	if event.ProviderID != "" {
+		data["provider_id"] = event.ProviderID
+	}
+	if event.ModelID != "" {
+		data["model_id"] = event.ModelID
+	}
+	if event.Profile != "" {
+		data["profile"] = event.Profile
+	}
+	if event.PolicyVersion != "" {
+		data["policy_version"] = event.PolicyVersion
+	}
+	if event.DurationMS > 0 {
+		data["duration_ms"] = event.DurationMS
+	}
+	if event.Phase == corelifecycle.PhaseSecurityReviewFailed && event.Summary != "" {
+		data["summary"] = event.Summary
+	}
+	return data
 }
 
 func projectToolLogData(ctx context.Context, event corelifecycle.RedactedEvent) map[string]any {
@@ -197,5 +250,7 @@ func allObservationPhases() []corelifecycle.Phase {
 		corelifecycle.PhaseToolFinished,
 		corelifecycle.PhaseModelRequested,
 		corelifecycle.PhaseModelResponseReceived,
+		corelifecycle.PhaseSecurityReviewFailed,
+		corelifecycle.PhaseSecurityReviewResolved,
 	}
 }

@@ -311,3 +311,43 @@ func TestPolicyMode(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinatorForwardsSecurityReviewFailureToEventBus(t *testing.T) {
+	bus := events.NewEventBus()
+	defer bus.Close()
+	writer := &coordinatorEventWriter{events: make(chan events.Event, 4)}
+	bus.Subscribe(writer)
+	coordinator, err := NewCoordinator(Config{Bus: bus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator.Registry.Publish(context.Background(), corelifecycle.RedactedEvent{
+		Meta:          corelifecycle.NewMeta(corelifecycle.SourceMind).WithConversation("conv-sec"),
+		Phase:         corelifecycle.PhaseSecurityReviewFailed,
+		Outcome:       corelifecycle.OutcomeFailed,
+		ResourceName:  "exec_command",
+		InputDigest:   "sha256:abc",
+		ReasonCode:    "reviewer_failed",
+		Summary:       "security review failed: reviewer_failed (invalid_reason)",
+		ProviderID:    "deepseek",
+		ModelID:       "ds-v4-flash",
+		PolicyVersion: "v1",
+		DurationMS:    1200,
+	})
+	if err := coordinator.Registry.FlushObservers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case event := <-writer.events:
+		if event.Type != events.TypeSecurity || event.Level != events.LevelWarn {
+			t.Fatalf("security review failure event = %+v, want warn/security", event)
+		}
+		data, ok := event.Data.(map[string]any)
+		if !ok || data["reason_code"] != "reviewer_failed" || data["model_id"] != "ds-v4-flash" ||
+			data["summary"] != "security review failed: reviewer_failed (invalid_reason)" {
+			t.Fatalf("security review failure data = %#v", event.Data)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("security review failure event was not published")
+	}
+}
