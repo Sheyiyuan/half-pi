@@ -1,4 +1,4 @@
-.PHONY: all build web-build web-test run-mind run-face run-hand clean test test-release-compat test-super-agent-pilot-docker lint
+.PHONY: all build web-build web-test run-mind run-face run-hand clean test test-release-compat test-super-agent-pilot-docker lint check-model-catalog update-model-catalog
 
 # ── Default ──
 all: build
@@ -43,6 +43,12 @@ test-release-compat:
 
 test-super-agent-pilot-docker:
 	bash scripts/test-super-agent-pilot-docker.sh
+
+check-model-catalog:
+	python3 scripts/update_model_catalog.py --check
+
+update-model-catalog:
+	python3 scripts/update_model_catalog.py --source auto
 
 # ── Lint ──
 lint:
