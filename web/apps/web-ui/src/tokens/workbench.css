@@ -18,8 +18,6 @@
   code, pre { font-family: var(--hp-font-mono); }
   input { border: 1px solid var(--hp-border-strong); background: var(--hp-bg-canvas); border-radius: 6px; min-width: 0; }
   input[type="checkbox"] { margin: revert; }
-  dialog { border: 1px solid var(--hp-border-strong); margin: auto; padding: 0; background: var(--hp-bg-elevated); color: var(--hp-text-primary); }
-  dialog::backdrop { background: rgb(5 10 15 / 45%); }
 
   @media (max-width: 767px) {
     body, input, textarea { font-size: 16px; }
@@ -91,65 +89,9 @@
   .activity-list li { @apply flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-card px-2.5 py-2; }
   .activity-list strong { @apply min-w-0 flex-1 font-semibold; }
   .item-detail { @apply w-full text-xs text-hp-text-secondary; }
-  .dialog-content { min-width: 0; max-height: inherit; height: 100%; display: flex; flex-direction: column; }
   @media (max-width: 767px) {
     .button, .icon-button, .activity-tabs button { min-height: 44px; min-width: 44px; }
     .chat-width { padding-inline: 16px; }
     .markdown a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
-  }
-
-  .model-edit-form select {
-    @apply min-w-0 rounded-md border border-hp-border-strong bg-hp-canvas text-foreground;
-    font: inherit;
-  }
-  .model-settings-dialog { @apply tabular-nums; width: min(740px, calc(100% - 24px)); max-height: calc(100dvh - 24px); border-radius: 12px; }
-  .model-settings-header { flex: none; gap: 5px; }
-  .model-settings-header h2 { min-width: 0; margin-inline-end: auto; overflow-wrap: anywhere; }
-  .model-settings-scroll { min-height: 0; overflow: auto; padding: 12px 16px 16px; }
-  .model-read-only { margin: 0 0 8px; padding: 7px 9px; border-radius: 6px; background: var(--hp-bg-sidebar); color: var(--hp-text-secondary); overflow-wrap: anywhere; }
-  .model-tabs { margin-bottom: 12px; padding-inline: 0; }
-  .model-tab-panel { display: grid; gap: 10px; }
-  .model-tab-actions, .model-record-actions, .model-badges {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 6px;
-  }
-  .model-tab-actions p { color: var(--hp-text-secondary); }
-  .model-records { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-  .model-record, .model-edit-form {
-    min-width: 0; padding: 10px 12px; border: 1px solid var(--hp-border); border-radius: 8px;
-    background: var(--hp-bg-surface); overflow-wrap: anywhere;
-  }
-  .model-record-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
-  .model-record-heading h3 { font-size: 14px; }
-  .model-badge {
-    max-width: 100%; padding: 1px 6px; border-radius: 5px; font-size: 12px;
-    color: var(--hp-text-secondary); background: var(--hp-bg-surface-active); overflow-wrap: anywhere;
-  }
-  .model-badge[data-tone="success"] { color: var(--hp-success); background: var(--hp-success-soft); }
-  .model-badge[data-tone="error"] { color: var(--hp-danger); background: var(--hp-danger-soft); }
-  .model-badge[data-tone="accent"] { color: var(--hp-accent-on-canvas); background: var(--hp-bg-accent-soft); }
-  .model-record-fields {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px;
-    margin: 6px 0; font-size: 12px;
-  }
-  .model-record-fields > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
-  .model-record-fields dt { color: var(--hp-text-muted); }
-  .model-record-fields dd { margin: 0; }
-  .provider-address { margin: 4px 0 8px; color: var(--hp-text-secondary); font-size: 12px; }
-  .model-record-actions .button { min-height: 29px; font-size: 12px; }
-  button.model-delete { color: var(--hp-danger); }
-  .model-edit-form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
-  .model-edit-form legend { padding: 0; font-weight: 650; }
-  .model-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 7px 0 12px; }
-  .model-form-grid > label { display: grid; gap: 3px; min-width: 0; font-size: 13px; }
-  .model-form-wide { grid-column: 1 / -1; }
-  .model-form-grid input:not([type="checkbox"]), .model-form-grid select { width: 100%; padding: 5px 7px; }
-  .model-form-grid .model-check { display: flex; align-items: center; gap: 5px; }
-  .model-field-help { color: var(--hp-text-muted); font-size: 12px; }
-  .model-key-hint { color: var(--hp-warning); }
-  .model-edit-form .model-levels { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; }
-
-  @media (max-width: 600px) {
-    .model-settings-scroll { padding-inline: 10px; }
-    .model-record-actions .button { min-height: 44px; }
   }
 }

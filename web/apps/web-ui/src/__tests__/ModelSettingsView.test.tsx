@@ -24,12 +24,12 @@ function setup(canManage: boolean) {
   };
   const onClose = vi.fn();
   render(<SDKProvider sdk={{ ...sdk, models }}><ModelSettingsView onClose={onClose} /></SDKProvider>);
-  const dialog = screen.getByRole("dialog", { name: "模型与提供商配置" });
-  return { dialog, models, onClose, user: userEvent.setup() };
+  expect(screen.getByRole("dialog", { name: "模型与提供商配置" })).toBeVisible();
+  return { models, onClose, user: userEvent.setup() };
 }
 
 test("shows read-only catalog and handles keyboard tabs and Escape", async () => {
-  const { dialog, models, user, onClose } = setup(false);
+  const { models, user, onClose } = setup(false);
   expect(screen.getByText(/当前身份仅可查看模型目录/)).toBeVisible();
   expect(screen.getByRole("heading", { name: "Reasoner" })).toBeVisible();
   expect(screen.getByText("128K")).toBeVisible();
@@ -43,7 +43,7 @@ test("shows read-only catalog and handles keyboard tabs and Escape", async () =>
   expect(screen.queryByRole("button", { name: "添加提供商" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "刷新模型目录" }));
   expect(models.refresh).toHaveBeenCalledOnce();
-  fireEvent(dialog, new Event("cancel", { cancelable: true }));
+  await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledOnce();
 });
 
@@ -53,7 +53,8 @@ test("submits a write-only provider key and clears stored keys explicitly when c
   await user.click(screen.getByRole("button", { name: "添加提供商" }));
   const form = within(screen.getByRole("form", { name: "添加提供商" }));
   await user.type(form.getByLabelText("提供商名称"), "new");
-  await user.selectOptions(form.getByLabelText("适配器"), "openai");
+  await user.click(form.getByLabelText("适配器"));
+  await user.click(screen.getByRole("option", { name: "openai" }));
   expect(form.getByLabelText("API 地址")).toHaveValue("https://api.openai.com/v1");
   const password = form.getByLabelText("API 密钥");
   expect(password).toHaveAttribute("type", "password");
@@ -128,7 +129,8 @@ test("adds and edits a reasoning model, preserves capabilities and sets default 
   expect(form.queryByLabelText("高")).not.toBeInTheDocument();
   await user.click(form.getByLabelText("支持思考"));
   await user.click(form.getByLabelText("最高"));
-  await user.selectOptions(form.getByLabelText("默认思考强度"), "max");
+  await user.click(form.getByLabelText("默认思考强度"));
+  await user.click(screen.getByRole("option", { name: "最高" }));
   await user.click(form.getByLabelText("设为默认模型"));
   await user.click(form.getByRole("button", { name: "保存" }));
   expect(models.upsertModel).toHaveBeenCalledWith({
@@ -162,25 +164,27 @@ test("applies editable provider and model presets", async () => {
   ] as const) {
     await user.click(providerForm.getByRole("button", { name: label }));
     expect(providerForm.getByLabelText("提供商名称")).toHaveValue(adapter);
-    expect(providerForm.getByLabelText("适配器")).toHaveValue(adapter);
+    expect(providerForm.getByLabelText("适配器").textContent).toBe(adapter);
     expect(providerForm.getByLabelText("API 地址")).toHaveValue(url);
   }
   await user.click(screen.getByRole("tab", { name: "模型" }));
   await user.click(screen.getByRole("button", { name: "添加模型" }));
   const form = within(screen.getByRole("form", { name: "添加模型" }));
-  expect(form.queryByRole("option", { name: "gpt-5.4" })).not.toBeInTheDocument();
-  await user.selectOptions(form.getByLabelText("从预设填充"), "ds-v4-flash");
+  await user.click(form.getByLabelText("从预设填充"));
+  expect(screen.queryByRole("option", { name: "gpt-5.4" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("option", { name: "ds-v4-flash" }));
   expect(form.getByLabelText("模型 ID")).toHaveValue("ds-v4-flash");
   expect(form.getByLabelText("模型名称")).toHaveValue("deepseek-flash");
   expect(form.getByLabelText("上下文大小")).toHaveValue(384000);
   expect(form.getByLabelText("最大输出 Token")).toHaveValue(8192);
   expect(form.getByLabelText("支持思考")).toBeChecked();
   expect(form.getByLabelText("最高")).toBeChecked();
-  expect(form.getByLabelText("默认思考强度")).toHaveValue("high");
+  expect(form.getByLabelText("默认思考强度")).toHaveTextContent(/^高$/);
   expect(form.getByText("384K")).toBeVisible();
   await user.click(form.getByLabelText("高"));
-  expect(form.getByLabelText("默认思考强度")).toHaveValue("");
-  await user.selectOptions(form.getByLabelText("默认思考强度"), "max");
+  expect(form.getByLabelText("默认思考强度")).toHaveTextContent(/^模型自动$/);
+  await user.click(form.getByLabelText("默认思考强度"));
+  await user.click(screen.getByRole("option", { name: "最高" }));
   await user.click(form.getByRole("button", { name: "保存" }));
   expect(models.upsertModel).toHaveBeenCalledWith(expect.objectContaining({
     id: "ds-v4-flash", name: "deepseek-flash", context_window: 384000, max_tokens: 8192,
