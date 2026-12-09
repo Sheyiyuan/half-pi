@@ -11,6 +11,12 @@ import (
 )
 
 var commandPayloads = map[string]any{
+	protocol.TypeFaceProjectList:   protocol.FaceProjectList{},
+	protocol.TypeFaceProjectUpsert: protocol.FaceProjectUpsert{},
+	protocol.TypeFaceProjectDelete: protocol.FaceProjectDelete{},
+	protocol.TypeFaceSettingsGet:   protocol.FaceSettingsGet{},
+	protocol.TypeFaceSettingsSet:   protocol.FaceSettingsSet{},
+
 	protocol.TypeFaceModelList:               protocol.FaceModelList{},
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderUpsert{},
 	protocol.TypeFaceProviderDelete:          protocol.FaceProviderDelete{},
@@ -62,7 +68,13 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceWorkTakeover:            protocol.FaceWorkControl{},
 }
 
-var modelResultPayloads = map[string]any{
+var commandResultPayloads = map[string]any{
+	protocol.TypeFaceProjectList:   protocol.FaceProjectListResult{},
+	protocol.TypeFaceProjectUpsert: protocol.FaceProject{},
+	protocol.TypeFaceProjectDelete: struct{}{},
+	protocol.TypeFaceSettingsGet:   protocol.FaceSettingsResult{},
+	protocol.TypeFaceSettingsSet:   protocol.FaceSettingsResult{},
+
 	protocol.TypeFaceModelList:               protocol.FaceModelListResult{},
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderView{},
 	protocol.TypeFaceProviderDelete:          struct{}{},
@@ -186,9 +198,16 @@ func commandOperation(typ string, dto reflect.Type) object {
 			"503": object{"description": "The stream command queue is full"},
 		},
 	}
-	if payload, ok := modelResultPayloads[typ]; ok {
+	if payload, ok := commandResultPayloads[typ]; ok {
 		operation["x-face-result-data"] = jsonSchema(reflect.TypeOf(payload))
-		operation["x-face-feature"] = protocol.FaceFeatureModels
+		switch typ {
+		case protocol.TypeFaceProjectList, protocol.TypeFaceProjectUpsert, protocol.TypeFaceProjectDelete:
+			operation["x-face-feature"] = protocol.FaceFeatureProjects
+		case protocol.TypeFaceSettingsGet, protocol.TypeFaceSettingsSet:
+			operation["x-face-feature"] = protocol.FaceFeatureSettings
+		default:
+			operation["x-face-feature"] = protocol.FaceFeatureModels
+		}
 	}
 	if typ == protocol.TypeFaceChatStreamGet {
 		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.ChatStreamGetResult]())

@@ -13,19 +13,24 @@ import (
 // ── Anthropic 请求体结构 ──
 
 type anthropicRequestBody struct {
-	Thinking    *anthropicThinking `json:"thinking,omitempty"`
-	Model       string             `json:"model"`
-	MaxTokens   int                `json:"max_tokens"`
-	System      string             `json:"system,omitempty"`
-	Messages    []anthropicMessage `json:"messages"`
-	Tools       []anthropicTool    `json:"tools,omitempty"`
-	Temperature float32            `json:"temperature,omitempty"`
-	Stream      bool               `json:"stream,omitempty"`
+	OutputConfig *anthropicOutputConfig `json:"output_config,omitempty"`
+	Thinking     *anthropicThinking     `json:"thinking,omitempty"`
+	Model        string                 `json:"model"`
+	MaxTokens    int                    `json:"max_tokens"`
+	System       string                 `json:"system,omitempty"`
+	Messages     []anthropicMessage     `json:"messages"`
+	Tools        []anthropicTool        `json:"tools,omitempty"`
+	Temperature  float32                `json:"temperature,omitempty"`
+	Stream       bool                   `json:"stream,omitempty"`
 }
 
 type anthropicThinking struct {
 	Type         string `json:"type"`
-	BudgetTokens int    `json:"budget_tokens"`
+	BudgetTokens int    `json:"budget_tokens,omitempty"`
+}
+
+type anthropicOutputConfig struct {
+	Effort string `json:"effort,omitempty"`
 }
 
 type anthropicMessage struct {
@@ -62,8 +67,10 @@ type anthropicResponse struct {
 }
 
 type anthropicUsage struct {
-	InputTokens  int `json:"input_tokens"`
-	OutputTokens int `json:"output_tokens"`
+	CacheCreationInputTokens int `json:"cache_creation_input_tokens,omitempty"`
+	CacheReadInputTokens     int `json:"cache_read_input_tokens,omitempty"`
+	InputTokens              int `json:"input_tokens"`
+	OutputTokens             int `json:"output_tokens"`
 }
 
 type anthropicStreamEvent struct {
@@ -107,7 +114,7 @@ func NewAnthropic(baseURL, apiKey, model string) Provider {
 // Chat 向 Anthropic API 发送请求并返回解析后的响应。
 func (p *anthropicProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
 	body := p.buildRequestBody(req)
-	if body.Thinking != nil && body.Thinking.BudgetTokens < 1024 {
+	if body.Thinking != nil && body.Thinking.Type == "enabled" && body.Thinking.BudgetTokens < 1024 {
 		return nil, fmt.Errorf("Anthropic thinking requires max_tokens of at least 1025")
 	}
 	jsonBytes, err := json.Marshal(body)
@@ -146,7 +153,7 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 // ChatStreamWithCallbacks 传输可见文本和思考增量。
 func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRequest, callbacks StreamCallbacks) (*LLMResponse, error) {
 	body := p.buildRequestBody(req)
-	if body.Thinking != nil && body.Thinking.BudgetTokens < 1024 {
+	if body.Thinking != nil && body.Thinking.Type == "enabled" && body.Thinking.BudgetTokens < 1024 {
 		return nil, fmt.Errorf("Anthropic thinking requires max_tokens of at least 1025")
 	}
 	body.Stream = true
@@ -176,6 +183,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 	tools := make(map[int]*anthropicStreamToolBuilder)
 	thoughts := make(map[int]*anthropicThoughtBuilder)
 	stopped := false
+	var usage anthropicUsage
 	err = decodeSSE(resp.Body, func(raw sseEvent) error {
 		var event anthropicStreamEvent
 		if err := json.Unmarshal([]byte(raw.Data), &event); err != nil {
@@ -187,8 +195,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 		switch event.Type {
 		case "message_start":
 			if event.Message != nil && event.Message.Usage != nil {
-				result.Usage.InputTokens = event.Message.Usage.InputTokens
-				result.Usage.OutputTokens = event.Message.Usage.OutputTokens
+				usage = *event.Message.Usage
 			}
 		case "content_block_start":
 			if event.ContentBlock == nil {
@@ -251,10 +258,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 			}
 		case "message_delta":
 			if event.Usage != nil {
-				if event.Usage.InputTokens != 0 {
-					result.Usage.InputTokens = event.Usage.InputTokens
-				}
-				result.Usage.OutputTokens = event.Usage.OutputTokens
+				usage.mergeDelta(*event.Usage)
 			}
 		case "message_stop":
 			stopped = true
@@ -306,6 +310,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 		})
 	}
 	result.ReasoningContent, result.ReasoningSignature = reasoning.String(), signature.String()
+	result.Usage = usage.normalized()
 	return result, nil
 }
 
@@ -334,7 +339,16 @@ func (p *anthropicProvider) buildRequestBody(req *LLMRequest) *anthropicRequestB
 		body.MaxTokens = 4096
 	}
 
-	if budget := thinkingBudget(req.ReasoningEffort); budget > 0 {
+	budget := thinkingBudget(req.ReasoningEffort)
+	if isAdaptiveThinkingModel(p.Model) {
+		if budget > 0 || isAlwaysOnThinkingModel(p.Model) {
+			body.Thinking = &anthropicThinking{Type: "adaptive"}
+			body.Temperature = 0
+			if budget > 0 {
+				body.OutputConfig = &anthropicOutputConfig{Effort: req.ReasoningEffort}
+			}
+		}
+	} else if budget > 0 {
 		if req.MaxTokens <= 0 && body.MaxTokens <= budget {
 			body.MaxTokens = budget + 4096
 		}
@@ -462,11 +476,42 @@ func (p *anthropicProvider) parseResponse(bodyData []byte) (*LLMResponse, error)
 	}
 
 	if resp.Usage != nil {
-		result.Usage = Usage{
-			InputTokens:  resp.Usage.InputTokens,
-			OutputTokens: resp.Usage.OutputTokens,
-		}
+		result.Usage = resp.Usage.normalized()
 	}
 
 	return result, nil
+}
+
+func (u anthropicUsage) normalized() Usage {
+	return Usage{
+		InputTokens:     u.InputTokens + u.CacheReadInputTokens + u.CacheCreationInputTokens,
+		CacheReadTokens: u.CacheReadInputTokens, CacheWriteTokens: u.CacheCreationInputTokens, OutputTokens: u.OutputTokens,
+	}
+}
+
+func (u *anthropicUsage) mergeDelta(delta anthropicUsage) {
+	if delta.InputTokens != 0 {
+		u.InputTokens = delta.InputTokens
+	}
+	if delta.CacheReadInputTokens != 0 {
+		u.CacheReadInputTokens = delta.CacheReadInputTokens
+	}
+	if delta.CacheCreationInputTokens != 0 {
+		u.CacheCreationInputTokens = delta.CacheCreationInputTokens
+	}
+	if delta.OutputTokens != 0 {
+		u.OutputTokens = delta.OutputTokens
+	}
+}
+
+func isAlwaysOnThinkingModel(model string) bool {
+	model = strings.ToLower(model)
+	return strings.Contains(model, "claude-opus-5") || strings.Contains(model, "claude-fable-5")
+}
+
+func isAdaptiveThinkingModel(model string) bool {
+	model = strings.ToLower(model)
+	return isAlwaysOnThinkingModel(model) || strings.Contains(model, "claude-sonnet-5") ||
+		strings.Contains(model, "claude-haiku-5") || strings.Contains(model, "claude-opus-4-6") ||
+		strings.Contains(model, "claude-sonnet-4-6")
 }

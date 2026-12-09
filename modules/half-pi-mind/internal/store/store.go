@@ -107,9 +107,34 @@ func (s *Store) migrate() error {
 			soul_path   TEXT NOT NULL DEFAULT '',
 			mode        TEXT NOT NULL DEFAULT 'normal',
 			active_hand TEXT NOT NULL DEFAULT '',
+			project_id  TEXT NOT NULL DEFAULT '',
 			created_at  TEXT NOT NULL DEFAULT (datetime('now')),
 			updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
 			FOREIGN KEY (group_id) REFERENCES session_groups(id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS projects (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			description TEXT NOT NULL DEFAULT '',
+			default_hand_id TEXT NOT NULL DEFAULT '',
+			default_mode TEXT NOT NULL DEFAULT '',
+			default_model_id TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL,
+			updated_at INTEGER NOT NULL
+		)`,
+		`CREATE TABLE IF NOT EXISTS project_workspaces (
+			project_id TEXT NOT NULL,
+			hand_id TEXT NOT NULL,
+			work_dir TEXT NOT NULL,
+			label TEXT NOT NULL DEFAULT '',
+			sort_order INTEGER NOT NULL DEFAULT 0,
+			PRIMARY KEY (project_id, hand_id, work_dir),
+			FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+		)`,
+		`CREATE TABLE IF NOT EXISTS workspace_settings (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
 		)`,
 		`CREATE TABLE IF NOT EXISTS messages (
 			id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -444,6 +469,7 @@ func (s *Store) migrate() error {
 		return fmt.Errorf("migrate message request ID: %w", err)
 	}
 	for _, column := range []struct{ table, name, definition string }{
+		{"sessions", "project_id", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "model_id", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "context_window", "INTEGER NOT NULL DEFAULT 0"},
@@ -451,6 +477,22 @@ func (s *Store) migrate() error {
 	} {
 		if err := s.addColumnIfNotExists(column.table, column.name, column.definition); err != nil {
 			return fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
+		}
+	}
+	for _, column := range []string{
+		"last_input_tokens",
+		"last_cache_read_tokens",
+		"last_cache_write_tokens",
+		"last_output_tokens",
+		"last_context_window",
+		"cum_input_tokens",
+		"cum_cache_read_tokens",
+		"cum_cache_write_tokens",
+		"cum_output_tokens",
+		"usage_turns",
+	} {
+		if err := s.addColumnIfNotExists("session_runtime", column, "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return fmt.Errorf("migrate session usage %s: %w", column, err)
 		}
 	}
 	if err := s.addColumnIfNotExists("messages", "context_blocks", "TEXT NOT NULL DEFAULT ''"); err != nil {

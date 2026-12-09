@@ -12,53 +12,72 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
-func runtimeContextProvider(bridge *local.RemoteBridge, allowLocalFallback bool, workDir string) func(context.Context) agentcore.RuntimeContextSnapshot {
+func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.RemoteBridge, allowLocalFallback bool, workDir string) func(context.Context) agentcore.RuntimeContextSnapshot {
 	return func(ctx context.Context) agentcore.RuntimeContextSnapshot {
-		handID := bridge.ActiveHand()
-		if handID == "" {
-			if !allowLocalFallback || len(bridge.Hub.PeersByType(hub.PeerHand)) > 0 {
-				return agentcore.RuntimeContextSnapshot{HandStatus: "none"}
-			}
-			snapshot := agentcore.RuntimeContextSnapshot{
-				ActiveHandID: "local", HandStatus: "local", OS: runtime.GOOS, Arch: runtime.GOARCH, WorkDir: workDir,
-			}
-			if workDir != "" {
-				snapshot.WorkspaceInstructions = tools.ReadWorkspaceInstructions(workDir)
-			}
+		snapshot := runtimeHandContext(ctx, bridge, allowLocalFallback, workDir)
+		session, err := db.GetSession(sessionID)
+		if err != nil || session == nil || session.ProjectID == "" {
 			return snapshot
 		}
-		snapshot := agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}
-		peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
-		if peer == nil {
+		project, err := db.GetProject(ctx, session.ProjectID)
+		if err != nil || project == nil {
 			return snapshot
 		}
-		snapshot.HandStatus = "online"
-		if peer.Info != nil {
-			snapshot.OS, snapshot.Arch, snapshot.WorkDir = peer.Info.OS, peer.Info.Arch, peer.Info.WorkDir
-		}
-		query, cancel := context.WithTimeout(requestctx.WithAuxiliary(ctx), 2*time.Second)
-		defer cancel()
-		info, err := bridge.Authority.GetHandInfo(query, handID)
-		if err == nil && info.WorkDir == snapshot.WorkDir {
-			snapshot.CustomTools = local.CustomHandToolNames(info.Tools)
-			if advertisesWorkspaceInstructions(info.Tools) {
-				result := local.ExecuteWorkspaceToolOnHand(query, bridge, local.HandCallOptions{
-					Tool: "read_file", HandID: handID, TimeoutMs: 2000, Purpose: "读取工作区 AGENTS.md",
-					Args: map[string]any{"path": "AGENTS.md", "workspace_instructions": true},
-				})
-				if view, ok := result.Data.(local.RemoteRunView); ok && result.Success && view.Status == protocol.RunSucceeded && !view.Truncated {
-					_, snapshot.WorkspaceInstructions, _ = strings.Cut(result.Output, "\n")
-				}
-			}
-		}
-		if bridge.Hub.PeerByType(hub.PeerHand, handID) != peer {
-			// 快照仅采纳同一认证连接返回的工作区和工具。
-			return agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}
+		snapshot.ProjectName = project.Name
+		snapshot.ProjectWorkspaces = make([]agentcore.RuntimeProjectWorkspace, 0, len(project.Workspaces))
+		for _, workspace := range project.Workspaces {
+			snapshot.ProjectWorkspaces = append(snapshot.ProjectWorkspaces, agentcore.RuntimeProjectWorkspace(workspace))
 		}
 		return snapshot
 	}
+}
+
+func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLocalFallback bool, workDir string) agentcore.RuntimeContextSnapshot {
+	handID := bridge.ActiveHand()
+	if handID == "" {
+		if !allowLocalFallback || len(bridge.Hub.PeersByType(hub.PeerHand)) > 0 {
+			return agentcore.RuntimeContextSnapshot{HandStatus: "none"}
+		}
+		snapshot := agentcore.RuntimeContextSnapshot{
+			ActiveHandID: "local", HandStatus: "local", OS: runtime.GOOS, Arch: runtime.GOARCH, WorkDir: workDir,
+		}
+		if workDir != "" {
+			snapshot.WorkspaceInstructions = tools.ReadWorkspaceInstructions(workDir)
+		}
+		return snapshot
+	}
+	snapshot := agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}
+	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
+	if peer == nil {
+		return snapshot
+	}
+	snapshot.HandStatus = "online"
+	if peer.Info != nil {
+		snapshot.OS, snapshot.Arch, snapshot.WorkDir = peer.Info.OS, peer.Info.Arch, peer.Info.WorkDir
+	}
+	query, cancel := context.WithTimeout(requestctx.WithAuxiliary(ctx), 2*time.Second)
+	defer cancel()
+	info, err := bridge.Authority.GetHandInfo(query, handID)
+	if err == nil && info.WorkDir == snapshot.WorkDir {
+		snapshot.CustomTools = local.CustomHandToolNames(info.Tools)
+		if advertisesWorkspaceInstructions(info.Tools) {
+			result := local.ExecuteWorkspaceToolOnHand(query, bridge, local.HandCallOptions{
+				Tool: "read_file", HandID: handID, TimeoutMs: 2000, Purpose: "读取工作区 AGENTS.md",
+				Args: map[string]any{"path": "AGENTS.md", "workspace_instructions": true},
+			})
+			if view, ok := result.Data.(local.RemoteRunView); ok && result.Success && view.Status == protocol.RunSucceeded && !view.Truncated {
+				_, snapshot.WorkspaceInstructions, _ = strings.Cut(result.Output, "\n")
+			}
+		}
+	}
+	if bridge.Hub.PeerByType(hub.PeerHand, handID) != peer {
+		// 快照仅采纳同一认证连接返回的工作区和工具。
+		return agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}
+	}
+	return snapshot
 }
 
 func advertisesWorkspaceInstructions(tools []protocol.ToolInfo) bool {

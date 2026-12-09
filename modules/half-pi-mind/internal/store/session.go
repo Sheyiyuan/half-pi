@@ -1,14 +1,18 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
 // Session 是持久化 conversation 的权威元数据。
 type Session struct {
+	ProjectID       string
 	ModelID         string
 	ReasoningEffort string
 	ContextWindow   int
@@ -35,18 +39,71 @@ func (s *Store) CreateSessionNamed(groupID, id, name string) error {
 
 // CreateSessionWithActiveHand 原子创建 conversation 及其可选 active Hand。
 func (s *Store) CreateSessionWithActiveHand(groupID, id, name, activeHand string) error {
+	return s.CreateSessionWithOptions(CreateSessionOptions{GroupID: groupID, ID: id, Name: name, ActiveHand: activeHand})
+}
+
+// CreateSessionOptions 指定新会话的工作区和初始设置。
+type CreateSessionOptions struct {
+	GroupID    string
+	ID         string
+	Name       string
+	ActiveHand string
+	Mode       string
+	ModelID    string
+	ProjectID  string
+}
+
+// CreateSessionWithOptions 在同一事务解析继承设置并创建会话。
+func (s *Store) CreateSessionWithOptions(options CreateSessionOptions) error {
+	ctx := context.Background()
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("begin create session: %w", err)
 	}
 	defer tx.Rollback()
+	if options.ProjectID != "" {
+		var hand, mode, model string
+		err := tx.QueryRowContext(ctx, `SELECT default_hand_id, default_mode, default_model_id
+			FROM projects WHERE id = ?`, options.ProjectID).Scan(&hand, &mode, &model)
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("%w: project not found", ErrProjectValidation)
+		}
+		if err != nil {
+			return fmt.Errorf("read project defaults: %w", err)
+		}
+		if options.ActiveHand == "" {
+			options.ActiveHand = hand
+		}
+		if options.Mode == "" {
+			options.Mode = mode
+		}
+		if options.ModelID == "" && model != "" {
+			exists, err := modelExists(ctx, tx, model)
+			if err != nil {
+				return err
+			}
+			if exists {
+				options.ModelID = model
+			}
+		}
+	}
+	if options.Mode == "" {
+		options.Mode, err = getWorkspaceDefaultMode(ctx, tx)
+		if err != nil {
+			return err
+		}
+	}
+	if !protocol.ValidFaceSecurityMode(options.Mode) {
+		return fmt.Errorf("invalid session mode %q", options.Mode)
+	}
 	if _, err := tx.Exec(
-		`INSERT INTO sessions (id, group_id, name, active_hand, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`, id, groupID, name, activeHand,
+		`INSERT INTO sessions (id, group_id, name, active_hand, mode, model_id, project_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+		options.ID, options.GroupID, options.Name, options.ActiveHand, options.Mode, options.ModelID, options.ProjectID,
 	); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
-	if _, err := tx.Exec(`INSERT INTO session_runtime (session_id, updated_at) VALUES (?, ?)`, id, time.Now().UTC().UnixMilli()); err != nil {
+	if _, err := tx.Exec(`INSERT INTO session_runtime (session_id, updated_at) VALUES (?, ?)`, options.ID, time.Now().UTC().UnixMilli()); err != nil {
 		return fmt.Errorf("create session runtime: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -131,14 +188,14 @@ func (s *Store) GetMessageCount(sessionID string) (int, error) {
 
 func getSession(db *sql.DB, id string) (*Session, error) {
 	row := db.QueryRow(
-		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, created_at, updated_at
+		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, project_id, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id,
 	)
 	var sess Session
 	var createdAt, updatedAt string
 	err := row.Scan(
 		&sess.ID, &sess.GroupID, &sess.Name, &sess.Description, &sess.SoulPath,
-		&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &createdAt, &updatedAt,
+		&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &sess.ProjectID, &createdAt, &updatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -153,7 +210,7 @@ func getSession(db *sql.DB, id string) (*Session, error) {
 
 func listSessions(db *sql.DB, groupID string) ([]Session, error) {
 	rows, err := db.Query(
-		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, created_at, updated_at
+		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, project_id, created_at, updated_at
 		 FROM sessions WHERE group_id = ? ORDER BY updated_at DESC, id DESC`, groupID,
 	)
 	if err != nil {
@@ -167,7 +224,7 @@ func listSessions(db *sql.DB, groupID string) ([]Session, error) {
 		var createdAt, updatedAt string
 		if err := rows.Scan(
 			&sess.ID, &sess.GroupID, &sess.Name, &sess.Description, &sess.SoulPath,
-			&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &createdAt, &updatedAt,
+			&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &sess.ProjectID, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}

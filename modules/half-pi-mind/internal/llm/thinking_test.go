@@ -195,7 +195,7 @@ func TestGeminiThinkingRequestSettings(t *testing.T) {
 		{"gemini-3-flash", "medium", `{"includeThoughts":true,"thinkingLevel":"MEDIUM"}`},
 		{"gemini-3.1-pro", "medium", `{"includeThoughts":true,"thinkingLevel":"HIGH"}`},
 		{"gemini-3.1-pro", "low", `{"includeThoughts":true,"thinkingLevel":"LOW"}`},
-		{"gemini-4-pro", "none", `{"thinkingLevel":"MINIMAL"}`},
+		{"gemini-4-pro", "none", `{"thinkingLevel":"LOW"}`},
 		{"gemini-4-pro", "max", `{"includeThoughts":true,"thinkingLevel":"XHIGH"}`},
 	} {
 		p := &geminiProvider{Model: tc.model}

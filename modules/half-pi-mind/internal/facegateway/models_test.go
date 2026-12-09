@@ -15,6 +15,8 @@ import (
 )
 
 func TestFaceModelManagementAuthorizationAndWriteOnlyKeys(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
 	const secret = "fixture-never-echo-this"
 	fixture := newGatewayFixture(t, 16)
 	manager := registerTestChatIdentity(t, fixture, "model-admin", protocol.FaceScopeModelsManage)
@@ -68,6 +70,12 @@ func TestFaceModelManagementAuthorizationAndWriteOnlyKeys(t *testing.T) {
 	}{{admin, manager, true}, {observer, reader, false}} {
 		dispatch(tc.state, tc.identity, protocol.TypeFaceModelList, protocol.FaceModelList{RequestID: "list"})
 		catalog := modelCommandResult[protocol.FaceModelListResult](t, tc.state, protocol.FaceOperationModelList, secret)
+		if catalog.Presets == nil || len(catalog.Presets.Providers) < 4 || len(catalog.Presets.Models) < 17 {
+			t.Fatalf("missing official presets: %+v", catalog.Presets)
+		}
+		if err := protocol.ValidateFaceOfficialCatalog(*catalog.Presets); err != nil {
+			t.Fatal(err)
+		}
 		if len(catalog.Providers) != 1 || !catalog.Providers[0].APIKeySet || catalog.CanManage != tc.manage {
 			t.Fatalf("model list = %#v", catalog)
 		}

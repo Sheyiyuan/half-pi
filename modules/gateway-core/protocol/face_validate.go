@@ -18,6 +18,7 @@ func IsFaceCommandType(typ string) bool {
 	switch typ {
 	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest,
 		TypeFaceModelUpsert, TypeFaceModelDelete, TypeFaceModelDefaultSet, TypeFaceConversationSettingsSet,
+		TypeFaceProjectList, TypeFaceProjectUpsert, TypeFaceProjectDelete, TypeFaceSettingsGet, TypeFaceSettingsSet,
 		TypeFaceChat, TypeFaceChatCancel,
 		TypeFaceChatStreamGet, TypeFaceChatReceiptGet, TypeFaceCapabilitiesGet,
 		TypeFaceConversationList, TypeFaceConversationCreate,
@@ -111,11 +112,49 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id")
 		}
+	case TypeFaceProjectList, TypeFaceSettingsGet:
+		var v struct {
+			RequestID string `json:"request_id"`
+		}
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id")
+		}
+	case TypeFaceProjectUpsert:
+		var v FaceProjectUpsert
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id")
+		}
+		if err == nil {
+			err = ValidateFaceProjectUpsert(v)
+		}
+	case TypeFaceProjectDelete:
+		var v FaceProjectDelete
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id")
+		}
+		if err == nil && !validModelLabel(v.ID) {
+			err = fmt.Errorf("invalid project id")
+		}
+	case TypeFaceSettingsSet:
+		var v FaceSettingsSet
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id")
+		}
+		if err == nil && !ValidFaceSecurityMode(v.DefaultMode) {
+			err = fmt.Errorf("invalid default_mode")
+		}
 	case TypeFaceConversationCreate:
 		var v FaceConversationCreate
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id")
+		}
+		if err == nil && !validOptionalLabel(v.ProjectID) {
+			err = fmt.Errorf("invalid project_id")
 		}
 	case TypeFaceConversationSnapshot:
 		var v FaceConversationSnapshot
@@ -726,6 +765,10 @@ func containsControlRune(value string) bool {
 func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error {
 	var err error
 	switch operation {
+	case FaceOperationProjectList, FaceOperationProjectUpsert, FaceOperationProjectDelete:
+		err = validateFaceProjectResult(operation, data)
+	case FaceOperationSettingsGet, FaceOperationSettingsSet:
+		err = validateFaceSettingsResult(data)
 	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest,
 		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet:
 		err = validateFaceModelResult(operation, data)
@@ -975,6 +1018,9 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 func validateConversationSummary(v ConversationSummary) error {
 	if err := requireFields(v.ConversationID, "conversation_id", v.Name, "name", v.Mode, "mode"); err != nil {
 		return err
+	}
+	if !validOptionalLabel(v.ProjectID) {
+		return fmt.Errorf("invalid project_id")
 	}
 	if v.MessageCount < 0 || v.UpdatedAt.IsZero() {
 		return fmt.Errorf("message_count and updated_at are invalid")
@@ -1358,6 +1404,14 @@ func validateRemoteRunSummary(v RemoteRunSummary, activeOnly bool) error {
 }
 
 func validateConversationSnapshot(v ConversationSnapshot) error {
+	if !validOptionalLabel(v.ProjectID) {
+		return fmt.Errorf("invalid project_id")
+	}
+	if v.Usage != nil {
+		if err := validateFaceSessionUsage(*v.Usage); err != nil {
+			return fmt.Errorf("snapshot.usage: %w", err)
+		}
+	}
 	if !ValidFaceReasoningEffort(v.ReasoningEffort) || v.ContextWindow < 0 {
 		return fmt.Errorf("invalid snapshot model settings")
 	}
@@ -1598,6 +1652,21 @@ func validateFaceEvent(v FaceEvent) error {
 	}
 
 	switch v.Type {
+	case FaceEventChatUsage:
+		var data ChatUsageEventData
+		if err := decodeFacePayload(v.Data, &data); err != nil {
+			return fmt.Errorf("data: %w", err)
+		}
+		if err := requireJSONFields(v.Data, "request_id", "turn", "cumulative", "turns"); err != nil {
+			return err
+		}
+		if err := validateEventRequestID(v, data.RequestID); err != nil {
+			return err
+		}
+		if data.ContextWindow < 0 || data.Turns <= 0 {
+			return fmt.Errorf("invalid usage event")
+		}
+		return validateFaceSessionUsage(FaceSessionUsage{LastTurn: data.Turn, Cumulative: data.Cumulative, Turns: data.Turns})
 	case FaceEventChatStarted:
 		var data ChatStartedEventData
 		if err := decodeFacePayload(v.Data, &data); err != nil {
@@ -1985,7 +2054,7 @@ func validateEventRequestID(v FaceEvent, requestID string) error {
 
 func validateFaceEventCorrelation(v FaceEvent) error {
 	switch v.Type {
-	case FaceEventChatStarted, FaceEventChatToolCalled, FaceEventChatToolCompleted,
+	case FaceEventChatUsage, FaceEventChatStarted, FaceEventChatToolCalled, FaceEventChatToolCompleted,
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled:
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
 	case FaceEventApprovalRequested, FaceEventApprovalResolved:
@@ -2072,7 +2141,7 @@ func validFaceScope(scope FaceScope) bool {
 
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
-	case FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
+	case FaceFeatureProjects, FaceFeatureSettings, FaceFeatureChatUsage, FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
@@ -2114,7 +2183,7 @@ func validFaceApprovalDecision(decision FaceApprovalDecision) bool {
 
 func validFaceEventType(typ FaceEventType) bool {
 	switch typ {
-	case FaceEventChatStarted, FaceEventChatToolCalled, FaceEventChatToolCompleted,
+	case FaceEventChatUsage, FaceEventChatStarted, FaceEventChatToolCalled, FaceEventChatToolCompleted,
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled,
 		FaceEventApprovalRequested, FaceEventApprovalResolved, FaceEventRemoteRunChanged,
 		FaceEventHandConnected, FaceEventHandDisconnected, FaceEventConversationChanged,
@@ -2137,6 +2206,8 @@ func validFaceEventLevel(level FaceEventLevel) bool {
 
 func validFaceOperation(operation FaceOperation) bool {
 	switch operation {
+	case FaceOperationProjectList, FaceOperationProjectUpsert, FaceOperationProjectDelete, FaceOperationSettingsGet, FaceOperationSettingsSet:
+		return true
 	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest,
 		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet,
 		FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,

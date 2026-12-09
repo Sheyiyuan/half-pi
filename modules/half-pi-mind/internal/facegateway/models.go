@@ -50,6 +50,8 @@ func (g *Gateway) handleModelCommand(state *connection, identity protocol.FaceId
 		operation = protocol.FaceOperationModelList
 		var catalog protocol.FaceModelListResult
 		catalog, err = g.store.FaceModelCatalog(ctx)
+		presets := modelregistry.LoadOfficialCatalog()
+		catalog.Presets = &presets
 		catalog.CanManage = hasScope(identity, protocol.FaceScopeModelsManage)
 		result = catalog
 	case protocol.TypeFaceProviderUpsert:
@@ -94,8 +96,17 @@ func (g *Gateway) handleModelCommand(state *connection, identity protocol.FaceId
 	case protocol.TypeFaceConversationSettingsSet:
 		operation = protocol.FaceOperationConversationSettingsSet
 		cmd, _ := protocol.DecodePayload[protocol.FaceConversationSettingsSet](&env)
+		projects := g.connectionHasFeature(state, protocol.FaceFeatureProjects)
+		if cmd.ProjectID != nil && !g.requireFeature(state, meta, protocol.FaceFeatureProjects) {
+			return
+		}
 		audit.TargetType, audit.TargetID = "conversation", cmd.ConversationID
-		result, err = g.conversations.SetModelSettings(ctx, cmd, audit)
+		var settings protocol.FaceConversationSettingsResult
+		settings, err = g.conversations.SetModelSettings(ctx, cmd, audit)
+		if !projects {
+			settings.ProjectID = ""
+		}
+		result = settings
 	}
 	if err != nil {
 		code, message := modelCommandError(err)

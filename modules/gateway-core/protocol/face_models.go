@@ -54,10 +54,11 @@ type FaceModelView struct {
 
 // FaceModelListResult 返回模型目录及当前主体是否可管理目录。
 type FaceModelListResult struct {
-	Providers      []FaceProviderView `json:"providers"`
-	Models         []FaceModelView    `json:"models"`
-	DefaultModelID string             `json:"default_model_id"`
-	CanManage      bool               `json:"can_manage"`
+	Presets        *FaceOfficialCatalog `json:"presets,omitempty"`
+	Providers      []FaceProviderView   `json:"providers"`
+	Models         []FaceModelView      `json:"models"`
+	DefaultModelID string               `json:"default_model_id"`
+	CanManage      bool                 `json:"can_manage"`
 }
 
 // FaceProviderUpsert 创建或更新提供商，密钥只允许写入。
@@ -121,6 +122,8 @@ type FaceModelDefaultSet struct {
 
 // FaceConversationSettingsSet 修改指定设置。空字符串和零清除对应覆盖值。
 type FaceConversationSettingsSet struct {
+	Mode            *string `json:"mode,omitempty"`
+	ProjectID       *string `json:"project_id,omitempty"`
 	RequestID       string  `json:"request_id"`
 	ConversationID  string  `json:"conversation_id"`
 	ModelID         *string `json:"model_id,omitempty"`
@@ -130,7 +133,42 @@ type FaceConversationSettingsSet struct {
 
 // FaceConversationSettingsResult 返回会话持久化的覆盖值。
 type FaceConversationSettingsResult struct {
+	Mode            string `json:"mode,omitempty"`
+	ProjectID       string `json:"project_id,omitempty"`
 	ModelID         string `json:"model_id"`
 	ReasoningEffort string `json:"reasoning_effort"`
 	ContextWindow   int    `json:"context_window"`
+}
+
+// FaceOfficialProviderPreset 是官方提供商预设元数据。
+type FaceOfficialProviderPreset struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name"`
+	Adapter     string `json:"adapter"`
+	BaseURL     string `json:"base_url"`
+	EnvKey      string `json:"env_key"`
+	DocURL      string `json:"doc_url,omitempty"`
+}
+
+// FaceOfficialModelPreset 是官方模型预设元数据。
+type FaceOfficialModelPreset struct {
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	DisplayName            string   `json:"display_name"`
+	Provider               string   `json:"provider"`
+	ContextWindow          int      `json:"context_window"`
+	MaxTokens              int      `json:"max_tokens"`
+	ContextWindowOptions   []int    `json:"context_window_options,omitempty"`
+	LongContextThreshold   int      `json:"long_context_threshold,omitempty"`
+	SupportsReasoning      bool     `json:"supports_reasoning"`
+	ReasoningLevels        []string `json:"reasoning_levels,omitempty"`
+	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty"`
+	DocURL                 string   `json:"doc_url,omitempty"`
+}
+
+// FaceOfficialCatalog 是 Mind 提供的官方提供商与模型目录。
+type FaceOfficialCatalog struct {
+	UpdatedAt string                       `json:"updated_at"`
+	Providers []FaceOfficialProviderPreset `json:"providers"`
+	Models    []FaceOfficialModelPreset    `json:"models"`
 }

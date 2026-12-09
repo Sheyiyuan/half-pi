@@ -248,6 +248,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			Sensitive: map[string]any{"content": resp.Content},
 		})
 		c.recordUsageAnchor(ctx, preflight, resp.Usage)
+		c.recordChatUsage(ctx, resp.Usage, transport.UsageRecorded)
 		content, reasoningView, deliveryErr := c.prepareAssistantDelivery(ctx, modelMeta, resp.Content, thinking.String())
 		if deliveryErr != nil {
 			err = deliveryErr

@@ -37,15 +37,10 @@ func validateFaceModelCommand(typ string, data json.RawMessage) error {
 			return err
 		}
 		requestID = v.RequestID
-		switch v.Adapter {
-		case "openai", "deepseek", "anthropic", "gemini":
-		default:
+		if !validFaceProviderAdapter(v.Adapter) {
 			return fmt.Errorf("invalid provider adapter")
 		}
-		endpoint, err := url.Parse(v.BaseURL)
-		if err != nil || len(v.BaseURL) > 2048 || !endpoint.IsAbs() || endpoint.Hostname() == "" ||
-			(endpoint.Scheme != "https" && endpoint.Scheme != "http") || endpoint.User != nil ||
-			endpoint.ForceQuery || endpoint.RawQuery != "" || strings.Contains(v.BaseURL, "#") {
+		if !validFaceProviderBaseURL(v.BaseURL) {
 			return fmt.Errorf("base_url must be an HTTP(S) API base URL without credentials, query or fragment")
 		}
 		if !validModelLabel(v.Name) || len(v.APIKey) > 8192 || containsControlRune(v.APIKey) ||
@@ -110,12 +105,13 @@ func validateFaceModelCommand(typ string, data json.RawMessage) error {
 		if v.ConversationID == "" {
 			return fmt.Errorf("conversation_id is required")
 		}
-		if v.ModelID == nil && v.ReasoningEffort == nil && v.ContextWindow == nil {
+		if v.ModelID == nil && v.ReasoningEffort == nil && v.ContextWindow == nil && v.Mode == nil && v.ProjectID == nil {
 			return fmt.Errorf("at least one setting is required")
 		}
 		if (v.ModelID != nil && *v.ModelID != "" && !validModelLabel(*v.ModelID)) ||
 			(v.ReasoningEffort != nil && !ValidFaceReasoningEffort(*v.ReasoningEffort)) ||
-			(v.ContextWindow != nil && *v.ContextWindow < 0) {
+			(v.ContextWindow != nil && *v.ContextWindow < 0) ||
+			(v.Mode != nil && !ValidFaceSecurityMode(*v.Mode)) || (v.ProjectID != nil && !validOptionalLabel(*v.ProjectID)) {
 			return fmt.Errorf("invalid conversation model settings")
 		}
 	}
@@ -197,6 +193,11 @@ func validateFaceModelResult(operation FaceOperation, data json.RawMessage) erro
 		if v.Providers == nil || v.Models == nil {
 			return fmt.Errorf("model catalog collections are required")
 		}
+		if v.Presets != nil {
+			if err := ValidateFaceOfficialCatalog(*v.Presets); err != nil {
+				return err
+			}
+		}
 		for _, provider := range v.Providers {
 			if err := validateProviderView(provider); err != nil {
 				return err
@@ -259,7 +260,8 @@ func validateFaceModelResult(operation FaceOperation, data json.RawMessage) erro
 		if err := requireJSONFields(data, "model_id", "reasoning_effort", "context_window"); err != nil {
 			return err
 		}
-		if (v.ModelID != "" && !validModelLabel(v.ModelID)) || !ValidFaceReasoningEffort(v.ReasoningEffort) || v.ContextWindow < 0 {
+		if (v.ModelID != "" && !validModelLabel(v.ModelID)) || !ValidFaceReasoningEffort(v.ReasoningEffort) || v.ContextWindow < 0 ||
+			(v.Mode != "" && !ValidFaceSecurityMode(v.Mode)) || !validOptionalLabel(v.ProjectID) {
 			return fmt.Errorf("invalid conversation model settings")
 		}
 	case FaceOperationProviderDelete, FaceOperationModelDelete:
@@ -282,4 +284,47 @@ func validateModelView(data json.RawMessage, v FaceModelView) error {
 	}
 	return validateModelFields(v.ID, v.Name, v.Provider, v.Capabilities, v.ReasoningLevels, v.DefaultReasoningEffort, v.ContextWindowOptions,
 		v.ContextWindow, v.MaxTokens, v.Temperature, v.SupportsReasoning)
+}
+
+func validFaceProviderAdapter(adapter string) bool {
+	switch adapter {
+	case "openai", "deepseek", "anthropic", "gemini":
+		return true
+	default:
+		return false
+	}
+}
+
+func validFaceProviderBaseURL(value string) bool {
+	endpoint, err := url.Parse(value)
+	return err == nil && len(value) <= 2048 && endpoint.IsAbs() && endpoint.Hostname() != "" &&
+		(endpoint.Scheme == "https" || endpoint.Scheme == "http") && endpoint.User == nil &&
+		!endpoint.ForceQuery && endpoint.RawQuery == "" && !strings.Contains(value, "#")
+}
+
+// ValidateFaceOfficialCatalog 校验公开的官方目录元数据。
+func ValidateFaceOfficialCatalog(v FaceOfficialCatalog) error {
+	if strings.TrimSpace(v.UpdatedAt) == "" || v.Providers == nil || v.Models == nil {
+		return fmt.Errorf("official catalog metadata and collections are required")
+	}
+	providers := make(map[string]bool, len(v.Providers))
+	for _, p := range v.Providers {
+		if !validModelLabel(p.Name) || !validModelLabel(p.DisplayName) || !validFaceProviderAdapter(p.Adapter) ||
+			!validFaceProviderBaseURL(p.BaseURL) || !validModelLabel(p.EnvKey) || providers[p.Name] {
+			return fmt.Errorf("invalid official provider preset")
+		}
+		providers[p.Name] = true
+	}
+	models := make(map[string]bool, len(v.Models))
+	for _, m := range v.Models {
+		if !validModelLabel(m.DisplayName) || m.LongContextThreshold < 0 || !providers[m.Provider] || models[m.ID] {
+			return fmt.Errorf("invalid official model preset")
+		}
+		if err := validateModelFields(m.ID, m.Name, m.Provider, nil, m.ReasoningLevels, m.DefaultReasoningEffort,
+			m.ContextWindowOptions, m.ContextWindow, m.MaxTokens, 0, m.SupportsReasoning); err != nil {
+			return fmt.Errorf("official model preset: %w", err)
+		}
+		models[m.ID] = true
+	}
+	return nil
 }

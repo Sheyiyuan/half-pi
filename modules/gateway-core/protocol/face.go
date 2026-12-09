@@ -401,6 +401,7 @@ type FaceConversationList struct {
 
 // FaceConversationCreate 请求创建对话。
 type FaceConversationCreate struct {
+	ProjectID    string `json:"project_id,omitempty"`
 	RequestID    string `json:"request_id"`
 	Name         string `json:"name,omitempty"`
 	ActiveHandID string `json:"active_hand_id,omitempty"`
@@ -640,6 +641,7 @@ type FaceRunProgress struct {
 
 // ConversationSummary 是对话列表中的稳定摘要。
 type ConversationSummary struct {
+	ProjectID      string    `json:"project_id,omitempty"`
 	ConversationID string    `json:"conversation_id"`
 	Name           string    `json:"name"`
 	Mode           string    `json:"mode"`
@@ -733,6 +735,8 @@ type TaskSummary struct {
 
 // ConversationSnapshot 是断线恢复所需的对话权威状态。
 type ConversationSnapshot struct {
+	ProjectID            string                     `json:"project_id,omitempty"`
+	Usage                *FaceSessionUsage          `json:"usage,omitempty"`
 	ModelID              string                     `json:"model_id,omitempty"`
 	ReasoningEffort      string                     `json:"reasoning_effort,omitempty"`
 	ContextWindow        int                        `json:"context_window,omitempty"`

@@ -83,8 +83,9 @@ type geminiCandidate struct {
 }
 
 type geminiUsageMeta struct {
-	PromptTokenCount     int `json:"promptTokenCount"`
-	CandidatesTokenCount int `json:"candidatesTokenCount"`
+	CachedContentTokenCount int `json:"cachedContentTokenCount,omitempty"`
+	PromptTokenCount        int `json:"promptTokenCount"`
+	CandidatesTokenCount    int `json:"candidatesTokenCount"`
 }
 
 const syntheticGeminiToolIDPrefix = "gemini_noid_"
@@ -180,8 +181,9 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 		}
 		if chunk.UsageMetadata != nil {
 			result.Usage = Usage{
-				InputTokens:  chunk.UsageMetadata.PromptTokenCount,
-				OutputTokens: chunk.UsageMetadata.CandidatesTokenCount,
+				InputTokens:     chunk.UsageMetadata.PromptTokenCount,
+				CacheReadTokens: chunk.UsageMetadata.CachedContentTokenCount,
+				OutputTokens:    chunk.UsageMetadata.CandidatesTokenCount,
 			}
 		}
 		if len(chunk.Candidates) == 0 {
@@ -322,44 +324,13 @@ func (p *geminiProvider) buildRequestBody(req *LLMRequest) *geminiRequestBody {
 		body.Tools = []geminiToolDecl{{FunctionDeclarations: decls}}
 	}
 
-	budget := thinkingBudget(req.ReasoningEffort)
-	if req.Temperature != 0 || req.MaxTokens != 0 || budget > 0 || req.ReasoningEffort == "none" {
+	thinking := p.thinkingConfig(req.ReasoningEffort)
+	if req.Temperature != 0 || req.MaxTokens != 0 || thinking != nil {
 		body.GenerationConfig = &geminiGenConfig{
-			Temperature: req.Temperature,
-			MaxTokens:   req.MaxTokens,
+			Temperature: req.Temperature, MaxTokens: req.MaxTokens, ThinkingConfig: thinking,
 		}
 	}
 
-	gemini4 := strings.HasPrefix(p.Model, "gemini-4")
-	gemini3 := strings.HasPrefix(p.Model, "gemini-3")
-	if req.ReasoningEffort == "none" {
-		thinking := &geminiThinkingConfig{}
-		if gemini3 || gemini4 {
-			thinking.ThinkingLevel = "MINIMAL"
-		} else {
-			zero := 0
-			thinking.ThinkingBudget = &zero
-		}
-		body.GenerationConfig.ThinkingConfig = thinking
-	} else if budget > 0 {
-		thinking := &geminiThinkingConfig{IncludeThoughts: true}
-		switch {
-		case gemini4:
-			thinking.ThinkingLevel = strings.ToUpper(req.ReasoningEffort)
-			if req.ReasoningEffort == "max" {
-				thinking.ThinkingLevel = "XHIGH"
-			}
-		case gemini3:
-			thinking.ThinkingLevel = "HIGH"
-			if req.ReasoningEffort == "low" || req.ReasoningEffort == "medium" && strings.Contains(p.Model, "flash") {
-				thinking.ThinkingLevel = strings.ToUpper(req.ReasoningEffort)
-			}
-		default:
-			b := min(budget, 24576)
-			thinking.ThinkingBudget = &b
-		}
-		body.GenerationConfig.ThinkingConfig = thinking
-	}
 	return body
 }
 
@@ -417,8 +388,9 @@ func (p *geminiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 
 	if resp.UsageMetadata != nil {
 		result.Usage = Usage{
-			InputTokens:  resp.UsageMetadata.PromptTokenCount,
-			OutputTokens: resp.UsageMetadata.CandidatesTokenCount,
+			InputTokens:     resp.UsageMetadata.PromptTokenCount,
+			CacheReadTokens: resp.UsageMetadata.CachedContentTokenCount,
+			OutputTokens:    resp.UsageMetadata.CandidatesTokenCount,
 		}
 	}
 
@@ -430,4 +402,47 @@ func (p *geminiProvider) toolCallID(call *geminiFunctionCall, index int) string 
 		return call.ID
 	}
 	return fmt.Sprintf("%s%d_%s", syntheticGeminiToolIDPrefix, index, call.Name)
+}
+
+func (p *geminiProvider) thinkingConfig(effort string) *geminiThinkingConfig {
+	budget := thinkingBudget(effort)
+	model := strings.ToLower(p.Model)
+	gemini4 := strings.HasPrefix(model, "gemini-4")
+	gemini3 := strings.HasPrefix(model, "gemini-3")
+
+	if effort == "none" || effort == "minimal" && (gemini3 || gemini4) {
+		switch {
+		case gemini4:
+			return &geminiThinkingConfig{ThinkingLevel: "LOW"}
+		case gemini3:
+			return &geminiThinkingConfig{ThinkingLevel: "MINIMAL"}
+		default:
+			zero := 0
+			return &geminiThinkingConfig{ThinkingBudget: &zero}
+		}
+	}
+	if budget == 0 {
+		return nil
+	}
+	thinking := &geminiThinkingConfig{IncludeThoughts: true}
+	switch {
+	case gemini4:
+		if effort == "max" {
+			effort = "xhigh"
+		}
+		// Carbon 和 Argon 的最高档位是 high。
+		if effort == "xhigh" && (strings.HasPrefix(model, "gemini-4-carbon") || strings.HasPrefix(model, "gemini-4-argon")) {
+			effort = "high"
+		}
+		thinking.ThinkingLevel = strings.ToUpper(effort)
+	case gemini3:
+		thinking.ThinkingLevel = "HIGH"
+		if effort == "low" || effort == "medium" && strings.Contains(model, "flash") {
+			thinking.ThinkingLevel = strings.ToUpper(effort)
+		}
+	default:
+		b := min(budget, 24576)
+		thinking.ThinkingBudget = &b
+	}
+	return thinking
 }

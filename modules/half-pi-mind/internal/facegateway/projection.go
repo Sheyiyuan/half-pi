@@ -18,15 +18,19 @@ type runProjection struct {
 	summary        protocol.RemoteRunSummary
 }
 
-func (g *Gateway) conversationSummary(session store.Session) (protocol.ConversationSummary, error) {
+func (g *Gateway) conversationSummary(session store.Session, projects bool) (protocol.ConversationSummary, error) {
 	count, err := g.store.GetMessageCount(session.ID)
 	if err != nil {
 		return protocol.ConversationSummary{}, err
 	}
-	return protocol.ConversationSummary{
+	summary := protocol.ConversationSummary{
 		ConversationID: session.ID, Name: conversationName(session), Mode: session.Mode,
 		ActiveHand: session.ActiveHand, MessageCount: count, UpdatedAt: session.UpdatedAt,
-	}, nil
+	}
+	if projects {
+		summary.ProjectID = session.ProjectID
+	}
+	return summary, nil
 }
 
 func conversationName(session store.Session) string {
@@ -59,6 +63,18 @@ func (g *Gateway) snapshotForRequest(identity protocol.FaceIdentity, conversatio
 		PendingChats: []protocol.ChatSummary{}, PendingApprovals: []protocol.ApprovalSummary{},
 		ActiveRuns: activeRuns, Tasks: []protocol.TaskSummary{},
 		SnapshotVersion: g.version.Load(),
+	}
+	if view.projects {
+		snapshot.ProjectID = session.ProjectID
+	}
+	if view.chatUsage {
+		usage, err := g.store.GetSessionUsage(conversationID)
+		if err != nil {
+			return protocol.ConversationSnapshot{}, err
+		}
+		if usage.Turns > 0 {
+			snapshot.Usage = &usage
+		}
 	}
 	if view.models {
 		snapshot.ModelID, snapshot.ReasoningEffort, snapshot.ContextWindow = session.ModelID, session.ReasoningEffort, session.ContextWindow

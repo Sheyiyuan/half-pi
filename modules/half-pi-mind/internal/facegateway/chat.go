@@ -14,6 +14,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
@@ -120,6 +121,14 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 		TextDelta:         stream.Write,
 		ThinkingDelta:     stream.WriteThinking,
 		ResponseCompleted: stream.Complete,
+		UsageRecorded: func(usage agentcore.ChatUsage) {
+			g.version.Add(1)
+			g.publishChatEvent(record.conversationID, chatID, protocol.FaceEventChatUsage,
+				"Chat model usage recorded", protocol.FaceEventLevelInfo, protocol.ChatUsageEventData{
+					RequestID: chatID, Turn: projectChatUsage(usage.Turn, usage.ContextWindow),
+					Cumulative: projectChatUsage(usage.Cumulative, 0), Turns: usage.Turns, ContextWindow: usage.ContextWindow,
+				})
+		},
 		ToolCalled: func(call agentcore.ChatToolCall) {
 			ordinal := record.toolOrdinal.Add(1)
 			record.currentTool.Store(ordinal)
@@ -460,5 +469,12 @@ func reserveProgressBytes(used *atomic.Int64, requested int64, limit int) int {
 		if used.CompareAndSwap(current, current+allowed) {
 			return int(allowed)
 		}
+	}
+}
+
+func projectChatUsage(usage llm.Usage, contextWindow int) protocol.FaceUsage {
+	return protocol.FaceUsage{
+		InputTokens: usage.InputTokens, CacheReadTokens: usage.CacheReadTokens, CacheWriteTokens: usage.CacheWriteTokens,
+		OutputTokens: usage.OutputTokens, ContextWindow: contextWindow,
 	}
 }

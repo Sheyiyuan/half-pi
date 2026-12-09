@@ -449,8 +449,8 @@ func (s *Store) DeleteLLMModel(ctx context.Context, id string, audit ManagementA
 
 func readSessionModelSettings(ctx context.Context, tx *sql.Tx, id string) (protocol.FaceConversationSettingsResult, error) {
 	var settings protocol.FaceConversationSettingsResult
-	err := tx.QueryRowContext(ctx, `SELECT model_id, reasoning_effort, context_window FROM sessions WHERE id = ?`, id).
-		Scan(&settings.ModelID, &settings.ReasoningEffort, &settings.ContextWindow)
+	err := tx.QueryRowContext(ctx, `SELECT model_id, reasoning_effort, context_window, mode, project_id FROM sessions WHERE id = ?`, id).
+		Scan(&settings.ModelID, &settings.ReasoningEffort, &settings.ContextWindow, &settings.Mode, &settings.ProjectID)
 	return settings, err
 }
 
@@ -475,27 +475,51 @@ func (s *Store) SetSessionModelSettings(ctx context.Context, cmd protocol.FaceCo
 	if cmd.ContextWindow != nil {
 		settings.ContextWindow = *cmd.ContextWindow
 	}
-	m, err := lookupLLMModel(ctx, tx, settings.ModelID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return settings, fmt.Errorf("%w: model or default model does not exist", ErrModelSettings)
+	if cmd.ModelID != nil || cmd.ReasoningEffort != nil || cmd.ContextWindow != nil {
+		m, err := lookupLLMModel(ctx, tx, settings.ModelID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return settings, fmt.Errorf("%w: model or default model does not exist", ErrModelSettings)
+		}
+		if err != nil {
+			return settings, err
+		}
+		if !protocol.ValidFaceReasoningEffort(settings.ReasoningEffort) ||
+			(settings.ReasoningEffort != "" && settings.ReasoningEffort != "none" && !m.SupportsReasoning) {
+			return settings, fmt.Errorf("%w: model does not support the requested reasoning effort", ErrModelSettings)
+		}
+		if settings.ContextWindow < 0 || (m.ContextWindow > 0 && settings.ContextWindow > m.ContextWindow) {
+			return settings, fmt.Errorf("%w: context_window exceeds the model context window", ErrModelSettings)
+		}
 	}
-	if err != nil {
-		return settings, err
+	var modeChanged int
+	if cmd.Mode != nil {
+		if !protocol.ValidFaceSecurityMode(*cmd.Mode) {
+			return settings, fmt.Errorf("%w: invalid conversation mode", ErrModelSettings)
+		}
+		settings.Mode = *cmd.Mode
+		modeChanged = 1
 	}
-	if !protocol.ValidFaceReasoningEffort(settings.ReasoningEffort) ||
-		(settings.ReasoningEffort != "" && settings.ReasoningEffort != "none" && !m.SupportsReasoning) {
-		return settings, fmt.Errorf("%w: model does not support the requested reasoning effort", ErrModelSettings)
-	}
-	if settings.ContextWindow < 0 || (m.ContextWindow > 0 && settings.ContextWindow > m.ContextWindow) {
-		return settings, fmt.Errorf("%w: context_window exceeds the model context window", ErrModelSettings)
+	if cmd.ProjectID != nil {
+		if *cmd.ProjectID != "" {
+			var exists bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?)`, *cmd.ProjectID).Scan(&exists); err != nil {
+				return settings, fmt.Errorf("check conversation project: %w", err)
+			}
+			if !exists {
+				return settings, fmt.Errorf("%w: project not found", ErrModelSettings)
+			}
+		}
+		settings.ProjectID = *cmd.ProjectID
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET model_id = ?, reasoning_effort = ?, context_window = ?,
-		updated_at = datetime('now') WHERE id = ?`, settings.ModelID, settings.ReasoningEffort, settings.ContextWindow, cmd.ConversationID); err != nil {
-		return settings, err
+		mode = ?, project_id = ?, updated_at = datetime('now') WHERE id = ?`,
+		settings.ModelID, settings.ReasoningEffort, settings.ContextWindow, settings.Mode, settings.ProjectID, cmd.ConversationID); err != nil {
+		return settings, fmt.Errorf("write conversation settings: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE session_runtime SET snapshot_version = snapshot_version + 1,
-		updated_at = ? WHERE session_id = ?`, audit.CreatedAt.UnixMilli(), cmd.ConversationID); err != nil {
-		return settings, err
+		history_view_generation = history_view_generation + ?, updated_at = ? WHERE session_id = ?`,
+		modeChanged, audit.CreatedAt.UnixMilli(), cmd.ConversationID); err != nil {
+		return settings, fmt.Errorf("advance conversation settings snapshot: %w", err)
 	}
 	return settings, commitModelChange(tx, audit)
 }

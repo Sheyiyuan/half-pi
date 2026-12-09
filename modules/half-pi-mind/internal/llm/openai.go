@@ -84,6 +84,10 @@ type openaiToolCallFunc struct {
 }
 
 type openaiUsage struct {
+	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+	PromptTokensDetails  *struct {
+		CachedTokens int `json:"cached_tokens"`
+	} `json:"prompt_tokens_details"`
 	PromptTokens     int `json:"prompt_tokens"`
 	CompletionTokens int `json:"completion_tokens"`
 }
@@ -211,7 +215,7 @@ func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 			return fmt.Errorf("failed to parse stream JSON: %w", err)
 		}
 		if chunk.Usage != nil {
-			result.Usage = Usage{InputTokens: chunk.Usage.PromptTokens, OutputTokens: chunk.Usage.CompletionTokens}
+			result.Usage = openaiUsageToUsage(chunk.Usage)
 		}
 		for _, choice := range chunk.Choices {
 			thought := cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning)
@@ -392,11 +396,16 @@ func (p *openaiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 
 	// 映射 token 用量
 	if resp.Usage != nil {
-		result.Usage = Usage{
-			InputTokens:  resp.Usage.PromptTokens,
-			OutputTokens: resp.Usage.CompletionTokens,
-		}
+		result.Usage = openaiUsageToUsage(resp.Usage)
 	}
 
 	return result, nil
+}
+
+func openaiUsageToUsage(u *openaiUsage) Usage {
+	cacheRead := u.PromptCacheHitTokens
+	if cacheRead == 0 && u.PromptTokensDetails != nil {
+		cacheRead = u.PromptTokensDetails.CachedTokens
+	}
+	return Usage{InputTokens: u.PromptTokens, CacheReadTokens: cacheRead, OutputTokens: u.CompletionTokens}
 }

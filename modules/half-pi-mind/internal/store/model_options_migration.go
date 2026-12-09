@@ -24,11 +24,19 @@ func (s *Store) migrateLLMModelOptions() error {
 	if err != nil {
 		return err
 	}
-	if !addedEffort && !addedContext {
-		return nil
+	if _, err := tx.ExecContext(ctx, `UPDATE llm_models SET context_window = 1000000,
+		context_window_options_json = CASE
+			WHEN CASE WHEN json_valid(context_window_options_json) THEN json(context_window_options_json) END IN ('[]', '[65536,131072,262144,384000]')
+			THEN '[65536,131072,262144,512000,1000000]' ELSE context_window_options_json END
+		WHERE context_window = 384000 AND
+			(lower(id) IN ('deepseek-flash', 'deepseek-v4-flash', 'ds-v4-flash')
+			OR lower(name) IN ('deepseek-flash', 'deepseek-v4-flash', 'ds-v4-flash'))`); err != nil {
+		return fmt.Errorf("repair DeepSeek Flash context window: %w", err)
 	}
-	if err := backfillLLMModelOptions(ctx, tx, addedEffort); err != nil {
-		return err
+	if addedEffort || addedContext {
+		if err := backfillLLMModelOptions(ctx, tx, addedEffort); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -128,8 +136,8 @@ func legacyModelOptions(adapter, id, name string) legacyModelPreset {
 	switch {
 	case is("deepseek-reasoner"):
 		return legacyModelPreset{[]string{"low", "high", "max"}, "high", []int{32768, 65536, 131072}}
-	case is("deepseek-flash"), is("deepseek-v4-flash"), is("ds-v4-flash"):
-		return legacyModelPreset{[]string{"none", "low", "high", "max"}, "high", []int{65536, 131072, 262144, 384000}}
+	case is("deepseek-flash"), is("deepseek-v4-flash"), is("ds-v4-flash"), is("deepseek-v4-pro"):
+		return legacyModelPreset{[]string{"none", "low", "high", "max"}, "high", []int{65536, 131072, 262144, 512000, 1000000}}
 	case adapter == "deepseek", is("deepseek-"), is("ds-"):
 		return legacyModelPreset{[]string{"none", "low", "high", "max"}, "", []int{32768, 65536, 131072}}
 	}
@@ -155,6 +163,14 @@ func legacyModelOptions(adapter, id, name string) legacyModelPreset {
 		}
 	case "anthropic":
 		switch {
+		case is("claude-opus-5"):
+			return legacyModelPreset{[]string{"low", "medium", "high", "xhigh", "max"}, "medium", []int{200000, 1000000}}
+		case is("claude-sonnet-5"):
+			return legacyModelPreset{[]string{"none", "low", "medium", "high", "max"}, "high", []int{200000, 1000000}}
+		case is("claude-haiku-5"):
+			return legacyModelPreset{toggle, "medium", []int{200000, 1000000}}
+		case is("claude-fable-5"):
+			return legacyModelPreset{[]string{"low", "medium", "high", "xhigh", "max"}, "high", []int{200000, 1000000}}
 		case is("claude-opus-4-6"):
 			return legacyModelPreset{[]string{"none", "low", "medium", "high", "max"}, "high", []int{200000, 1000000}}
 		case is("claude-sonnet-4-6"):

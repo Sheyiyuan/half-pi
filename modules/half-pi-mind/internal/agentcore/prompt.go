@@ -137,8 +137,17 @@ func readSoul(path string, limit int64) string {
 	return strings.TrimSpace(string(data))
 }
 
+// RuntimeProjectWorkspace 是模型运行上下文中的项目工作目录。
+type RuntimeProjectWorkspace struct {
+	HandID  string
+	WorkDir string
+	Label   string
+}
+
 // RuntimeContextSnapshot 描述用户轮次开始时的安全模式和默认工作环境。
 type RuntimeContextSnapshot struct {
+	ProjectName                 string
+	ProjectWorkspaces           []RuntimeProjectWorkspace
 	SecurityMode                string
 	ActiveHandID                string
 	HandStatus                  string
@@ -208,7 +217,23 @@ func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message)
 		writeXMLValue(&block, strings.Join(slices.Compact(names), ", "))
 		block.WriteString("</custom_tools>\n")
 	}
-	block.WriteString("</active_hand>\n</runtime_context>")
+	block.WriteString("</active_hand>\n")
+	if snapshot.ProjectName != "" {
+		block.WriteString("<project")
+		writeXMLAttr(&block, "name", snapshot.ProjectName)
+		block.WriteString(">\n")
+		for _, workspace := range snapshot.ProjectWorkspaces {
+			block.WriteString("<workspace")
+			writeXMLAttr(&block, "hand_id", workspace.HandID)
+			writeXMLAttr(&block, "workdir", workspace.WorkDir)
+			if workspace.Label != "" {
+				writeXMLAttr(&block, "label", workspace.Label)
+			}
+			block.WriteString("/>\n")
+		}
+		block.WriteString("</project>\n")
+	}
+	block.WriteString("</runtime_context>")
 	if block.String() == lastContextBlock(history, runtimeContextPrefix, "</runtime_context>") {
 		return ""
 	}

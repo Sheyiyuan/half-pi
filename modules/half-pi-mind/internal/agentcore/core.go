@@ -61,6 +61,7 @@ type Core struct {
 	compactRuntime           compact.RuntimeConfig
 	compaction               CompactionCoordinator
 	usageAnchor              *compact.UsageAnchor
+	sessionUsage             ChatUsage
 	disableToolOutputCapture bool
 	disableReportContext     bool
 	defaultSoulPath          string
@@ -181,14 +182,24 @@ func (c *Core) SetMode(mode string) error {
 			return err
 		}
 	}
-	c.stateMu.Lock()
-	c.Mode = mode
-	c.policy.Mode = modeToSecurityMode(mode)
-	policy := c.policy.Clone()
-	c.stateMu.Unlock()
-	c.authorizer.SetMode(mode, policy)
+	c.applyMode(mode)
 	c.notifySessionChanged()
 	return nil
+}
+
+// ApplyPersistedMode 同步已保存的会话模式及工具授权策略。
+func (c *Core) ApplyPersistedMode(mode string) {
+	c.chatMu.Lock()
+	defer c.chatMu.Unlock()
+	c.applyMode(mode)
+}
+
+func (c *Core) applyMode(mode string) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.Mode = mode
+	c.policy.Mode = modeToSecurityMode(mode)
+	c.authorizer.SetMode(mode, c.policy)
 }
 
 func (c *Core) notifySessionChanged() {
@@ -380,6 +391,7 @@ func (c *Core) SetStore(s *store.Store, sessionID string) error {
 	c.observeActiveSummaryLocked(sessionRuntime.ActiveSummaryID)
 	c.store = s
 	c.sessionID = sessionID
+	c.sessionUsage = ChatUsage{}
 	c.Mode = mode
 	c.policy.Mode = modeToSecurityMode(mode)
 	policy := c.policy.Clone()

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 )
 
 // ChatToolCall 是一次脱敏的 Chat 工具调用观察数据。
@@ -42,10 +43,19 @@ type ChatResponse struct {
 	HasToolCalls  bool
 }
 
+// ChatUsage 是单次模型响应用量及会话累计统计。
+type ChatUsage struct {
+	Turn          llm.Usage
+	Cumulative    llm.Usage
+	Turns         int
+	ContextWindow int
+}
+
 // ChatTransport 是 Core 与调用方之间显式的流式传输适配器。
 // 它只负责当前 Chat 的传输背压和兼容 Face 事件，不是 lifecycle Hook，
 // 不能注册安全策略或改变冻结后的 Action。
 type ChatTransport struct {
+	UsageRecorded     func(ChatUsage)
 	TextDelta         func(ChatTextDelta) error
 	ThinkingDelta     func(ChatTextDelta) error
 	ResponseCompleted func(ChatResponse) error

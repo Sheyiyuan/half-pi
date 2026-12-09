@@ -13,6 +13,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/work"
@@ -24,6 +25,10 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		protocol.TypeFaceProviderTest, protocol.TypeFaceModelUpsert, protocol.TypeFaceModelDelete,
 		protocol.TypeFaceModelDefaultSet, protocol.TypeFaceConversationSettingsSet:
 		g.handleModelCommand(state, identity, env)
+	case protocol.TypeFaceProjectList, protocol.TypeFaceProjectUpsert, protocol.TypeFaceProjectDelete:
+		g.handleProjectCommand(state, identity, env)
+	case protocol.TypeFaceSettingsGet, protocol.TypeFaceSettingsSet:
+		g.handleSettingsCommand(state, identity, env)
 	case protocol.TypeFaceChat:
 		g.handleChat(state, identity, env)
 	case protocol.TypeFaceChatCancel:
@@ -124,7 +129,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	maps.Copy(nextFeatures, state.features)
 	for _, feature := range request.AcceptFeatures {
 		switch protocol.FaceFeature(feature) {
-		case protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
+		case protocol.FaceFeatureProjects, protocol.FaceFeatureSettings, protocol.FaceFeatureChatUsage, protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
 			protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
 			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
@@ -176,7 +181,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		features = append(features, protocol.FaceFeatureToolVisibility)
 	}
 	for _, feature := range []protocol.FaceFeature{
-		protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking,
+		protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureChatUsage, protocol.FaceFeatureProjects, protocol.FaceFeatureSettings,
 		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
@@ -192,7 +197,9 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 			return scope == protocol.FaceScopeRulesManage
 		})
 	}
-	if _, ok := nextFeatures[protocol.FaceFeatureModels]; !ok && len(identity.Scopes) > 1 && hasScope(identity, protocol.FaceScopeModelsManage) {
+	_, hasModels := nextFeatures[protocol.FaceFeatureModels]
+	_, hasSettings := nextFeatures[protocol.FaceFeatureSettings]
+	if !hasModels && !hasSettings && len(identity.Scopes) > 1 && hasScope(identity, protocol.FaceScopeModelsManage) {
 		identity.Scopes = slices.DeleteFunc(slices.Clone(identity.Scopes), func(scope protocol.FaceScope) bool {
 			return scope == protocol.FaceScopeModelsManage
 		})
@@ -258,8 +265,9 @@ func (g *Gateway) handleConversationList(state *connection, identity protocol.Fa
 		return
 	}
 	result := protocol.ConversationListResult{Conversations: make([]protocol.ConversationSummary, 0, len(sessions))}
+	projects := g.connectionHasFeature(state, protocol.FaceFeatureProjects)
 	for _, session := range sessions {
-		summary, err := g.conversationSummary(session)
+		summary, err := g.conversationSummary(session, projects)
 		if err != nil {
 			g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation list failed")
 			return
@@ -275,6 +283,20 @@ func (g *Gateway) handleConversationCreate(state *connection, identity protocol.
 	if !g.requireScope(state, identity, meta, protocol.FaceScopeSessionsWrite) {
 		return
 	}
+	if request.ProjectID != "" {
+		if !g.requireFeature(state, meta, protocol.FaceFeatureProjects) {
+			return
+		}
+		project, err := g.store.GetProject(state.ctx, request.ProjectID)
+		if err != nil {
+			g.sendError(state, meta, protocol.FaceErrorInternal, "project lookup failed", false)
+			return
+		}
+		if project == nil {
+			g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "project not found", false)
+			return
+		}
+	}
 	if request.ActiveHandID != "" {
 		if !g.requireScope(state, identity, meta, protocol.FaceScopeHandsRead) ||
 			!g.requireFeature(state, meta, protocol.FaceFeatureHandSelection) {
@@ -288,7 +310,13 @@ func (g *Gateway) handleConversationCreate(state *connection, identity protocol.
 	if !g.sendAccepted(state, meta, protocol.FaceOperationConversationCreate, 0) {
 		return
 	}
-	actor, err := g.conversations.CreateWithActiveHand(strings.TrimSpace(request.Name), request.ActiveHandID)
+	actor, err := g.conversations.CreateWithOptions(conversation.CreateOptions{
+		Name: strings.TrimSpace(request.Name), ActiveHand: request.ActiveHandID, ProjectID: request.ProjectID,
+	})
+	if errors.Is(err, store.ErrProjectValidation) {
+		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, "project not found")
+		return
+	}
 	if err != nil {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation creation failed")
 		return
@@ -298,7 +326,7 @@ func (g *Gateway) handleConversationCreate(state *connection, identity protocol.
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation creation failed")
 		return
 	}
-	summary, err := g.conversationSummary(*session)
+	summary, err := g.conversationSummary(*session, g.connectionHasFeature(state, protocol.FaceFeatureProjects))
 	if err != nil {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation creation failed")
 		return
@@ -329,7 +357,7 @@ func (g *Gateway) handleConversationRename(state *connection, identity protocol.
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation rename failed")
 		return
 	}
-	summary, err := g.conversationSummary(*session)
+	summary, err := g.conversationSummary(*session, g.connectionHasFeature(state, protocol.FaceFeatureProjects))
 	if err != nil {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "conversation rename failed")
 		return
@@ -749,7 +777,7 @@ func eventScope(eventType protocol.FaceEventType) protocol.FaceScope {
 		return protocol.FaceScopeRunsRead
 	case protocol.FaceEventHandConnected, protocol.FaceEventHandDisconnected:
 		return protocol.FaceScopeHandsRead
-	case protocol.FaceEventConversationChanged, protocol.FaceEventReportChanged, protocol.FaceEventDelegationChanged:
+	case protocol.FaceEventChatUsage, protocol.FaceEventConversationChanged, protocol.FaceEventReportChanged, protocol.FaceEventDelegationChanged:
 		return protocol.FaceScopeSessionsRead
 	case protocol.FaceEventTaskChanged:
 		return protocol.FaceScopeTasksRead

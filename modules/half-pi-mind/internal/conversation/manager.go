@@ -296,12 +296,29 @@ func (m *Manager) Create(name string) (*Actor, error) {
 
 // CreateWithActiveHand 原子创建带可选 active Hand 的 conversation。
 func (m *Manager) CreateWithActiveHand(name, activeHand string) (*Actor, error) {
+	return m.CreateWithOptions(CreateOptions{Name: name, ActiveHand: activeHand})
+}
+
+// CreateOptions 指定新会话的初始设置和可选项目。
+type CreateOptions struct {
+	Name       string
+	ActiveHand string
+	Mode       string
+	ModelID    string
+	ProjectID  string
+}
+
+// CreateWithOptions 原子保存初始设置，再恢复并返回新会话的 Actor。
+func (m *Manager) CreateWithOptions(options CreateOptions) (*Actor, error) {
 	conversationID, err := uuid.NewV7()
 	if err != nil {
 		return nil, fmt.Errorf("generate conversation ID: %w", err)
 	}
 	id := conversationID.String()
-	if err := m.config.Store.CreateSessionWithActiveHand(m.config.GroupID, id, name, activeHand); err != nil {
+	if err := m.config.Store.CreateSessionWithOptions(store.CreateSessionOptions{
+		GroupID: m.config.GroupID, ID: id, Name: options.Name, ActiveHand: options.ActiveHand,
+		Mode: options.Mode, ModelID: options.ModelID, ProjectID: options.ProjectID,
+	}); err != nil {
 		return nil, err
 	}
 	actor, err := m.Get(id)
@@ -410,7 +427,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	if group != nil {
 		workDir = group.WorkDir
 	}
-	core.SetRuntimeContextProvider(runtimeContextProvider(bridge, m.config.REPLMode && m.config.AllowLocalTools, workDir))
+	core.SetRuntimeContextProvider(runtimeContextProvider(m.config.Store, id, bridge, m.config.REPLMode && m.config.AllowLocalTools, workDir))
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	actor := &Actor{
 		core: core, bridge: bridge, compactor: m.compactor, runtime: m.runtime,
@@ -525,6 +542,9 @@ func (m *Manager) SetModelSettings(ctx context.Context, cmd protocol.FaceConvers
 	defer lease.Release()
 	settings, err = m.config.Store.SetSessionModelSettings(ctx, cmd, audit)
 	if err == nil {
+		if cmd.Mode != nil {
+			actor.Core().ApplyPersistedMode(settings.Mode)
+		}
 		m.notify(cmd.ConversationID)
 	}
 	return settings, err

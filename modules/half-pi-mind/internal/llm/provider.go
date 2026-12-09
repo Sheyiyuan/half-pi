@@ -75,10 +75,13 @@ type LLMResponse struct {
 	Usage              Usage
 }
 
-// Usage 记录 token 消耗。
+// Usage 记录单次 LLM 响应的真实 token 消耗与缓存命中统计。
+// InputTokens 包含缓存读取和写入的 token。
 type Usage struct {
-	InputTokens  int
-	OutputTokens int
+	InputTokens      int
+	CacheReadTokens  int
+	CacheWriteTokens int
+	OutputTokens     int
 }
 
 // Provider 向 LLM 发请求并返回响应。
