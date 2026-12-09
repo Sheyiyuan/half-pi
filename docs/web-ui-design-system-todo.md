@@ -1,6 +1,6 @@
 # WebUI 设计系统与组件底座演进（TODO）
 
-> 状态：**TODO / 待排期**（建议在后端模型配置接口、Thinking 协议与工具参数透明化收口后启动）
+> 状态：**已完成 Phases 1–5 底座与模型配置迁移**（仅 Role 绑定视图待后端 `roles.v1` 落地后通过既有扩展槽位接入）
 
 ## 1. 背景与目标
 
@@ -39,25 +39,25 @@
 
 ## 3. 分阶段实施清单
 
-- [ ] **Phase 1 — 底座与 Token 桥接**
-  - [ ] 在 `web/apps/web-ui` 接入 Tailwind v4（`@tailwindcss/vite`）与 shadcn/ui 配置（`components.json`、`cn()` 工具函数）。
-  - [ ] 完善 `src/tokens/theme.css` 的层级 token（表面、阴影、圆角、滚动条、动画），建立 `@theme inline` 到 shadcn 变量的单向映射。
-  - [ ] 在 `index.html` 加入轻量的同步主题初始化脚本，消除浅/深色切换与首屏加载闪烁。
+- [x] **Phase 1 — 底座与 Token 桥接**
+  - [x] 在 `web/apps/web-ui` 接入 Tailwind v4（`@tailwindcss/vite`）与 shadcn/ui 配置（`components.json`、`cn()` 工具函数）。
+  - [x] 完善 `src/tokens/theme.css` 的层级 token（表面、阴影、圆角、滚动条、动画），建立 `@theme inline` 到 shadcn 变量的单向映射。
+  - [x] 在 `index.html` 加入轻量的同步主题初始化脚本（CSP `script-src 'self'` 合规外部脚本 `/theme-init.js`），消除浅/深色切换与首屏加载闪烁。
 
-- [ ] **Phase 2 — 通用 UI 原语迁移**
-  - [ ] 引入核心基础组件到 `src/components/ui/`（Button / Input / Dialog / Sheet / Select / Combobox / Popover / Tabs / Switch / Tooltip / DropdownMenu）。
-  - [ ] 迁移 `AuthView`、侧栏会话列表与顶部工具栏，验证键盘导航与焦点环（`--hp-focus-ring`）。
+- [x] **Phase 2 — 通用 UI 原语迁移**
+  - [x] 引入核心基础组件到 `src/components/ui/`（Button / Input / Textarea / Badge / Dialog / Sheet / Select / Popover / Tabs / Switch / Tooltip / DropdownMenu）。
+  - [x] 迁移 `AuthView`、侧栏会话列表与顶部工具栏，验证键盘导航与焦点环（`--hp-focus-ring`）。
 
-- [ ] **Phase 3 — Agent 专属组件升级**
-  - [ ] 实现 `ReasoningBlock`（对接 Thinking 协议流式渲染）。
-  - [ ] 升级 `ToolCallCard` 与审批卡片（支持完整参数展示、折叠与复制、Diff 高亮）。
-  - [ ] 升级 `PromptComposer`（集成模型 Combobox、思考强度与上下文窗口选择器）。
+- [x] **Phase 3 — Agent 专属组件升级**
+  - [x] 实现 `ReasoningBlock`（对接 Thinking 协议流式渲染）。
+  - [x] 升级 `ToolCallCard` 与审批卡片（支持完整参数展示、折叠与复制、Diff 高亮）。
+  - [x] 升级 `PromptComposer`（集成模型选择器、思考强度与上下文窗口选择器）。
 
-- [ ] **Phase 4 — 模型与 Role 配置中心**
-  - [ ] 实现模型管理页（Provider / Model CRUD、API Key 单向写入不回显）。
-  - [ ] 实现 Role 默认模型与策略绑定视图。
+- [x] **Phase 4 — 模型配置中心迁移**（Role 绑定随 `roles.v1` 后续接入）
+  - [x] 实现并迁移模型管理页（Provider / Model CRUD、官方预设、上下文档位、连通性测试、API Key 单向写入不回显）。
+  - [ ] 实现 Role 默认模型与策略绑定视图（待后端 `roles.v1` 协议落地）。
 
-- [ ] **Phase 5 — 清理与验收**
-  - [ ] 清理 `workbench.css` 中已被组件替代的冗余规则，确保无双套样式残留。
-  - [ ] 全量通过 `pnpm --dir web typecheck && pnpm --dir web test && pnpm --dir web build`。
-  - [ ] 完成桌面端/移动端亮暗双主题抽检与 WCAG AA 对比度核对。
+- [x] **Phase 5 — 清理与验收**
+  - [x] 清理 `workbench.css` 中已被组件替代的冗余规则，确保无双套样式残留。
+  - [x] 全量通过 `pnpm --dir web typecheck && pnpm --dir web test && pnpm --dir web build`（133 tests，零告警）。
+  - [x] 完成桌面端（`1440×900`）/移动端（`390×844`）亮暗双主题真实浏览器抽检与 348 项 WCAG AA 对比度核对。

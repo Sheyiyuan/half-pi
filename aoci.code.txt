@@ -47,7 +47,7 @@ tool-suite-redesign.md[SG7S]: F:定稿 Agent 工具套组（10 常驻对内原�
 tool-visibility.md[SS7S]: F:定义工具参数、审批、进度、终态结果、日志与历史的透明和摘要展示 | R:code:docs/face-protocol.md,code:modules/gateway-core/protocol/face_history.go,code:modules/half-pi-mind/internal/facegateway/projection.go | A:transparent,summary,tool_visibility.v1,history_pagination.v1 | S:原有工具展示模式在接纳时冻结。快照和工具历史页按当前身份降级，普通消息的 role=tool 始终返回摘要
 web-face-architecture.md[SU8M]: F:设计纯静态 WebUI Face 架构，含 Mind 显式 CORS 与静态托管、支持 models.v1/chat_thinking.v1 的纯 TS SDK 及 React 表现层 | R:code:docs/web-face-product.md,code:modules/half-pi-mind/cmd/half-pi-mind/face_server.go,code:modules/half-pi-mind/cmd/half-pi-mind/web_static.go,code:web/packages/face-web-sdk/src/index.ts | A:ConnectCredentials,FaceWebSDK,DirectMindTransport,ModelsActions,FaceSDKExtension | S:零独立 Go BFF；SDK 内置 fetch SSE 解码、串行 POST 队列吸收 503 及 BroadcastChannel 多标签页协调
 web-face-product.md[SU7S]: F:定义 WebUI Face 产品与体验规格，覆盖双端布局、内容优先工具卡、思考过程折叠、模型配置页、Work 闭环与 Web 4 扩展位 | R:code:docs/web-face-architecture.md,code:docs/face-protocol.md,code:docs/tool-visibility.md,code:docs/role-product.md | A:- | S:纯静态 SPA 直连 Mind，凭据与 API Key 严格内存/单向隔离，审批默认焦点禁落允许按钮，满足 WCAG 2.2 AA
-web-ui-design-system-todo.md[SG5T]: F:规划下一阶段 WebUI 单轨化组件底座（--hp-* Token + Tailwind v4/shadcn/ui + Agent 高密组件） | R:code:docs/web-face-product.md,code:docs/web-face-architecture.md,code:web/apps/web-ui/src/tokens/theme.css | A:- | S:明确禁止双套 Token 并存，复用外部 MIT 代码片段时须保留第三方许可声明
+web-ui-design-system-todo.md[SG5T]: F:记录 WebUI 单轨化组件底座（--hp-* Token + Tailwind v4/shadcn/ui + Agent 高密组件）架构原则与 Phases 1–5 完成清单 | R:code:docs/web-face-product.md,code:docs/web-face-architecture.md,code:web/apps/web-ui/src/tokens/theme.css | A:- | S:禁止双套 Token 并存；仅 Role 绑定视图待后端 roles.v1 落地后接入
 
 ===/<repository>/docs/archive/===
 README.md[SG3T]: F:列出已落地、被替代或仅保留决策价值的历史设计文档和归档缘由 | R:code:docs/README.md,code:docs/archive/role-design.md | A:- | S:-
@@ -571,69 +571,69 @@ openapi.go[LN7M]: F:从登记的 Face 请求和事件类型生成 OpenAPI 3.1 �
 sse.go[LN7T]: F:按 SSE event 与 data 字段编码和解析有界 Face JSON 事件 | R:code:modules/gateway-core/facehttp/contract.go,code:modules/gateway-core/facehttp/client.go,code:modules/gateway-core/protocol/face_validate.go | A:WriteEvent,EventReader,NewEventReader,EventReader.Read | S:只收发 registered 和正式 Face 服务端事件。空行分隔事件，心跳注释不进入消息流。多行 data 合并后仍受单条载荷限额与 JSON 校验约束。
 
 ===/<repository>/web/apps/web-ui/===
-index.html[EU4T]: F:纯静态 SPA HTML 入口，声明视口适配与根挂载节点 | R:code:web/apps/web-ui/src/main.tsx | A:- | S:-
-package.json[FV5T]: F:定义 @half-pi/web-ui 依赖（React 19、Vite、marked、DOMPurify、lucide-react）与构建测试脚本 | R:code:web/apps/web-ui/vite.config.ts,code:web/package.json | A:- | S:-
-tsconfig.json[FV3T]: F:配置 @half-pi/web-ui 的 React JSX 与 SDK 路径映射类型检查 | R:code:web/tsconfig.base.json | A:- | S:-
-vite.config.ts[FV5T]: F:配置 Vite 纯静态分包构建（独立 markdown chunk）、开发期可选 Mind 代理及 Vitest jsdom 环境 | R:code:web/apps/web-ui/package.json,code:web/packages/face-web-sdk/src/index.ts | A:- | S:使用 loadEnv 读取可选 VITE_MIND_PROXY_TARGET，产物输出至 web/apps/web-ui/dist
+components.json[FV4T]: F:声明 shadcn/ui Tailwind v4（new-york）源码落点、样式入口与 @/components/ui 别名配置 | R:code:web/apps/web-ui/src/tokens/theme.css,code:web/apps/web-ui/src/lib/utils.ts | A:- | S:-
+index.html[EU4T]: F:纯静态 SPA HTML 入口，在首屏前同步加载 /theme-init.js 消除主题闪烁并挂载根节点 | R:code:web/apps/web-ui/public/theme-init.js,code:web/apps/web-ui/src/main.tsx | A:- | S:通过外部静态脚本加载主题，严格兼容 Mind CSP script-src 'self'
+package.json[FV5T]: F:定义 @half-pi/web-ui 依赖（React 19、Tailwind v4、Radix UI、CVA、marked、DOMPurify、lucide-react）与构建测试脚本 | R:code:web/apps/web-ui/vite.config.ts,code:web/package.json | A:- | S:-
+tsconfig.json[FV3T]: F:配置 @half-pi/web-ui 的 React JSX、@/* 与 @half-pi/face-web-sdk 路径映射类型检查 | R:code:web/tsconfig.base.json,code:web/apps/web-ui/vite.config.ts | A:- | S:-
+vite.config.ts[FV5T]: F:配置 Tailwind v4 Vite 插件、@ 路径别名、React/Markdown 独立分包、可选 Mind 代理及 Vitest jsdom 环境 | R:code:web/apps/web-ui/package.json,code:web/packages/face-web-sdk/src/index.ts | A:- | S:使用 loadEnv 读取可选 VITE_MIND_PROXY_TARGET，产物输出至 web/apps/web-ui/dist
 
 ===/<repository>/web/apps/web-ui/src/===
-App.tsx[EU6T]: F:装配 ThemeProvider、SDKProvider 与 SlotProvider，按认证状态切换登录页或工作台 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:web/apps/web-ui/src/features/auth/AuthView.tsx,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:App | S:-
-main.tsx[EU4T]: F:挂载 React 根节点并引入 Design Tokens 与全局样式表 | R:code:web/apps/web-ui/src/App.tsx,code:web/apps/web-ui/src/tokens/theme.css | A:- | S:-
+App.tsx[EU6T]: F:装配 ThemeProvider、TooltipProvider、SDKProvider 与 SlotProvider，按认证状态切换登录页或工作台 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:web/apps/web-ui/src/features/auth/AuthView.tsx,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:App | S:-
+main.tsx[EU4T]: F:挂载 React 根节点并引入统一入口样式 theme.css（含 Tailwind v4 与层叠样式） | R:code:web/apps/web-ui/src/App.tsx,code:web/apps/web-ui/src/tokens/theme.css | A:- | S:-
 
 ===/<repository>/web/apps/web-ui/src/__tests__/===
 fixture.ts[TQ4S]: F:为 WebUI 组件测试提供可控 SDK 夹具、权限预设与模拟投影数据 | R:code:web/packages/face-web-sdk/src/index.ts | A:access,sdkFixture,projectedArgs | S:-
-setup.ts[TQ3T]: F:初始化 Vitest jsdom 测试环境、jest-dom 断言及可控 Web Storage 与剪贴板桩 | R:code:web/apps/web-ui/vite.config.ts | A:- | S:-
+setup.ts[TQ3T]: F:初始化 Vitest jsdom 测试环境、jest-dom 断言、Web Storage 隔离及 Radix UI 指针/滚动/ResizeObserver 桩 | R:code:web/apps/web-ui/vite.config.ts | A:- | S:-
 
 ===/<repository>/web/apps/web-ui/src/components/===
 BrandLogo.tsx[EU3T]: F:渲染 Half-Pi 品牌 SVG 标志供登录页与侧栏顶标复用 | R:code:assets/readme/logo.svg | A:BrandLogo | S:-
-SafeMarkdown.tsx[ES7T]: F:将 Markdown 经 marked 与 DOMPurify 严格白名单净化后转为受控 React 节点，并提供代码块复制 | R:code:web/apps/web-ui/src/sdk/presentation.ts | A:SafeMarkdown | S:仅放行 http/https/mailto 链接并加 noopener noreferrer，过滤表格容器空白文本节点避免 React 报错
-Theme.tsx[EU4T]: F:管理浅色/深色/跟随系统主题状态与无障碍切换按钮（仅持久化主题偏好） | R:code:web/apps/web-ui/src/tokens/theme.css | A:ThemeProvider,ThemeButton | S:-
+SafeMarkdown.tsx[ES7T]: F:将 Markdown 经 marked 与 DOMPurify 严格白名单净化后转为受控 React 节点，并以 Button 原语提供代码块复制 | R:code:web/apps/web-ui/src/sdk/presentation.ts,code:web/apps/web-ui/src/components/ui/button.tsx | A:SafeMarkdown | S:零 dangerouslySetInnerHTML；仅放行 http/https/mailto 链接并加 noopener noreferrer
+Theme.tsx[EU4T]: F:管理浅色/深色/跟随系统主题状态与基于 Button 原语的无障碍切换按钮（仅持久化主题偏好） | R:code:web/apps/web-ui/src/tokens/theme.css,code:web/apps/web-ui/src/components/ui/button.tsx | A:ThemeProvider,ThemeButton | S:-
 
 ===/<repository>/web/apps/web-ui/src/extensions/===
 slots.tsx[EU5T]: F:实现 Web 4 Role/记忆/群聊五处类型化 UI 扩展插槽，按协商能力条件渲染 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:docs/web-face-product.md | A:SlotProvider,Slot,SlotProps,SlotRegistry | S:未协商对应能力时零渲染开销，不污染 Web 1–3 核心视图
 
 ===/<repository>/web/apps/web-ui/src/features/activity/===
-ActivityInspector.tsx[EU6S]: F:承接从时间线或活动列表点选后的详情弹层/全屏路由，统一管理审批、Run、Task、Work 与报告检查 | R:code:web/apps/web-ui/src/features/approvals/ApprovalCard.tsx,code:web/apps/web-ui/src/features/activity/ExecutionDetails.tsx,code:web/apps/web-ui/src/features/work/WorkPanel.tsx | A:useActivityInspector,ActivityInspector | S:-
-ActivityPanel.tsx[EU7S]: F:渲染桌面活动五分栏（审批/执行/任务/Work/报告）与移动端「待处理」快捷聚合页 | R:code:web/apps/web-ui/src/features/activity/activityModel.ts,code:web/apps/web-ui/src/features/work/WorkPanel.tsx,code:web/apps/web-ui/src/features/activity/ReportsView.tsx | A:ActivityPanel,PendingView | S:移动端待处理顶置未决审批，两步内完成查看与裁决，明示已同步会话范围
-ExecutionDetails.tsx[EU7S]: F:渲染前台 Run 进度/取消与后台 Task 字节偏移分页日志、结构化结果及等待 Hand 对账取消 | R:code:web/apps/web-ui/src/features/tools/SafeLogView.tsx,code:web/apps/web-ui/src/features/tools/ResultBlocks.tsx | A:RunDetail,TaskDetail | S:摘要连接只展示日志长度/偏移/digest 元数据；取消动作严格按对应 scope 开放
-HandPickerSheet.tsx[EU5T]: F:渲染顶栏 Hand 胶囊弹出的桌面浮层/移动底部弹层，供用户快速切换当前会话设备 | R:code:web/apps/web-ui/src/features/activity/HandsView.tsx,code:web/apps/web-ui/src/layouts/DetailOverlay.tsx | A:HandPickerSheet | S:-
-HandsView.tsx[EU6T]: F:列出在线 Hand 与关联离线 Hand、能力工具清单及语义按钮切换，处理确认前保留旧目标与 busy 回退 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx | A:HandsView | S:所有可切换设备行均使用原生 button 语义；busy 时保留原 Hand 与输入草稿
-ReportsView.tsx[EU6S]: F:按 report_id 去重分页展示会话报告，区分报告事实与证据可读性并支持跳转来源对象 | R:code:web/apps/web-ui/src/features/activity/activityModel.ts | A:ReportsView,ReportDetail,ReportRows | S:-
+ActivityInspector.tsx[EU6S]: F:承接时间线或活动列表点选后的详情路由，基于 Sheet 与 DetailOverlay 统一管理审批、Run、Task、Work 与报告检查 | R:code:web/apps/web-ui/src/components/ui/sheet.tsx,code:web/apps/web-ui/src/layouts/DetailOverlay.tsx,code:web/apps/web-ui/src/features/approvals/ApprovalCard.tsx | A:useActivityInspector,ActivityInspector | S:关闭返回时按触发源恢复滚动位置与键盘焦点
+ActivityPanel.tsx[EU7S]: F:基于 Radix Tabs 渲染桌面活动五分栏（审批/执行/任务/Work/报告）与移动端「待处理」聚合页 | R:code:web/apps/web-ui/src/components/ui/tabs.tsx,code:web/apps/web-ui/src/features/activity/activityModel.ts,code:web/apps/web-ui/src/features/work/WorkPanel.tsx | A:ActivityPanel,PendingView | S:移动端待处理顶置未决审批，明示已同步会话范围并保留 activity-tabs 扩展插槽
+ExecutionDetails.tsx[EU7S]: F:基于 Button/Badge 与 SafeLogView 渲染前台 Run 进度/取消与后台 Task 字节分页日志、结构化结果及对账取消 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/features/tools/SafeLogView.tsx,code:web/apps/web-ui/src/features/tools/ResultBlocks.tsx | A:RunDetail,TaskDetail | S:摘要连接只展示日志长度/偏移/digest 元数据；取消动作严格按对应 scope 开放
+HandPickerSheet.tsx[EU5T]: F:基于 Sheet 与 Dialog 渲染顶栏设备胶囊弹出的移动底部弹层与桌面定位浮层，供快速切换会话设备 | R:code:web/apps/web-ui/src/components/ui/sheet.tsx,code:web/apps/web-ui/src/components/ui/dialog.tsx,code:web/apps/web-ui/src/features/activity/HandsView.tsx | A:HandPickerSheet | S:支持 Esc 关闭并将焦点归还触发按钮
+HandsView.tsx[EU6T]: F:列出在线与关联离线 Hand、能力工具清单及 Button 语义切换，处理确认前保留旧目标与 busy 回退 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/sdk/SDKProvider.tsx | A:HandsView | S:所有可切换设备行均使用原生 button 语义；busy 时保留原 Hand 与输入草稿
+ReportsView.tsx[EU6S]: F:按 report_id 去重分页展示会话报告，区分报告事实与证据可读性并支持跳转来源对象 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/features/activity/activityModel.ts | A:ReportsView,ReportDetail,ReportRows | S:-
 activityModel.ts[LU5T]: F:定义活动检查区的目标路由模型、报告/Work 权限门控及报告到证据对象的跳转映射 | R:code:web/apps/web-ui/src/sdk/presentation.ts | A:DetailKind,ActivityTarget,reportsAllowed,workAllowed,evidenceTarget | S:-
 
 ===/<repository>/web/apps/web-ui/src/features/approvals/===
-ApprovalCard.tsx[ES8S]: F:渲染单次审批详情卡，含倒计时提示、冻结参数透明/摘要投影、焦点防误触与单次裁决锁 | R:code:web/apps/web-ui/src/features/tools/ProjectionView.tsx,code:web/apps/web-ui/src/extensions/slots.tsx | A:ApprovalCard | S:打开审批卡默认焦点落在标题绝不落在允许按钮；提交即锁卡并展示跨端竞争/过期终态
+ApprovalCard.tsx[ES8S]: F:基于 Button 与 Badge 渲染单次审批详情卡，含倒计时、冻结参数透明/摘要投影、焦点防误触与单次裁决锁 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/features/tools/ProjectionView.tsx,code:web/apps/web-ui/src/extensions/slots.tsx | A:ApprovalCard | S:打开审批卡默认焦点落在标题绝不落在允许按钮；提交即锁卡并展示跨端竞争/过期终态
 
 ===/<repository>/web/apps/web-ui/src/features/auth/===
-AuthView.tsx[EU7T]: F:提供居中工程风登录卡，支持预填/修改 Mind Server URL、Label 与双秘密输入及错误提示 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:web/apps/web-ui/src/components/BrandLogo.tsx | A:AuthView | S:凭据输入框禁用自动填充且不写入任何浏览器持久化存储，仅保存连接状态于内存
+AuthView.tsx[EU7T]: F:基于 Input 与 Button 的居中登录卡，支持 Mind Server URL、Label 与双秘密输入及错误提示 | R:code:web/apps/web-ui/src/components/ui/input.tsx,code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/sdk/SDKProvider.tsx | A:AuthView | S:凭据输入框保持非受控、禁用自动填充、提交立即清空且不写入任何浏览器存储
 
 ===/<repository>/web/apps/web-ui/src/features/chat/===
-ChatComposer.tsx[EU7T]: F:提供多行自增输入区、中文 IME 组词防误发、会话模型/思考强度/上下文控制栏、停止确认态与观察者只读提示 | R:code:web/apps/web-ui/src/features/chat/ComposerModelControls.tsx,code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:web/apps/web-ui/src/extensions/slots.tsx | A:ChatComposer,ComposerProps | S:严格守卫 isComposing 与 keyCode 229；流式期间禁用模型切换并维持停止确认态
-ComposerModelControls.tsx[EU7T]: F:在输入区渲染会话级模型、带继承默认标签的思考强度与模型专属上下文档位选择器及一键跳转启用入口 | R:code:web/apps/web-ui/src/features/chat/ChatComposer.tsx,code:web/apps/web-ui/src/features/models/modelPresentation.ts,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:ComposerModelControls | S:支持思考的模型首项展示「默认 (<实际解析值>)」，未启用思考时提供直达编辑入口；上下文优先展示模型自定义档位
-MessageTimeline.tsx[EU7M]: F:渲染历史分页、用户与助手流式安全 Markdown、自动折叠 ThinkingBlock、内容优先工具卡、内联待审批及本轮中止错误条 | R:code:web/apps/web-ui/src/components/SafeMarkdown.tsx,code:web/apps/web-ui/src/features/chat/ThinkingBlock.tsx,code:web/apps/web-ui/src/features/tools/ToolCallCard.tsx,code:web/apps/web-ui/src/features/approvals/ApprovalCard.tsx | A:MessageTimeline | S:流式思考先于正文出现时立即渲染 ThinkingBlock 并取消等待占位；用户上翻后锁定滚动锚点
-StatusBanners.tsx[EU6T]: F:展示断线重连提示、同浏览器多标签页待机接管横幅与权限/恢复通知条 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx | A:StatusBanners | S:使用 aria-live polite 播报关键状态转折，重连期间明确保留草稿
-ThinkingBlock.tsx[EU7T]: F:渲染流式与历史模型思考过程折叠块，思考中默认展开并实时计时，正文开始后自动收起为单行摘要 | R:code:web/apps/web-ui/src/features/chat/MessageTimeline.tsx,code:web/apps/web-ui/src/sdk/presentation.ts | A:ThinkingBlock | S:尊重用户手动展开/折叠覆写；纯文本安全渲染（displayText），计时采用 tabular-nums
-WorkspaceHeader.tsx[EU6T]: F:渲染会话顶栏标题、Hand 状态胶囊触发器、活动计数按钮及 Web 4 角色头插槽 | R:code:web/apps/web-ui/src/features/activity/HandPickerSheet.tsx,code:web/apps/web-ui/src/extensions/slots.tsx | A:WorkspaceHeader | S:-
+ChatComposer.tsx[EU6T]: F:桥接 composer-above 扩展槽、观察者只读提示与 Agent PromptComposer 输入组件 | R:code:web/apps/web-ui/src/components/agent/PromptComposer.tsx,code:web/apps/web-ui/src/extensions/slots.tsx | A:ChatComposer,ComposerProps | S:在只读权限下隐藏输入表单并保留只读说明
+ComposerModelControls.tsx[EU7T]: F:基于 Radix Select 在输入区渲染会话级模型、带继承默认标签的思考强度与模型专属上下文档位选择器 | R:code:web/apps/web-ui/src/components/ui/select.tsx,code:web/apps/web-ui/src/features/models/modelPresentation.ts,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:ComposerModelControls | S:支持思考的模型首项展示默认解析值，未启用思考时提供直达编辑入口；上下文优先展示模型自定义档位
+MessageTimeline.tsx[EU7M]: F:渲染历史分页、安全 Markdown、ThinkingBlock、ToolCallCard、内联待审批与中止错误条，保持滚动锚点 | R:code:web/apps/web-ui/src/components/SafeMarkdown.tsx,code:web/apps/web-ui/src/features/chat/ThinkingBlock.tsx,code:web/apps/web-ui/src/features/tools/ToolCallCard.tsx,code:web/apps/web-ui/src/features/approvals/ApprovalCard.tsx | A:MessageTimeline | S:流式思考先于正文出现时立即渲染并取消等待占位；用户上翻后锁定滚动锚点
+StatusBanners.tsx[EU6T]: F:基于 Button 原语展示断线重连提示、多标签页待机接管横幅与权限/恢复通知条 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/sdk/SDKProvider.tsx | A:StatusBanners | S:使用 aria-live polite 播报关键状态转折，重连期间明确保留草稿
+ThinkingBlock.tsx[EU4T]: F:将 Agent ReasoningBlock 以 ThinkingBlock 名称重导出，保持时间线与测试调用兼容 | R:code:web/apps/web-ui/src/components/agent/ReasoningBlock.tsx | A:ThinkingBlock | S:-
+WorkspaceHeader.tsx[EU6T]: F:基于 Button 与 Badge 渲染会话顶栏标题、Hand 状态胶囊触发器、活动计数按钮及 Web 4 角色头插槽 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/features/activity/HandPickerSheet.tsx,code:web/apps/web-ui/src/extensions/slots.tsx | A:WorkspaceHeader | S:-
 
 ===/<repository>/web/apps/web-ui/src/features/conversations/===
-ConversationNav.tsx[EU6S]: F:渲染新对话入口、最近会话列表、待审批徽章、按权内联重命名、模型配置入口及底部 Mind 连接态与登出 | R:code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:web/apps/web-ui/src/components/Theme.tsx | A:ConversationNav,RenameForm,ConnectionStatus | S:协商 models.v1 后展示模型配置入口；重命名仅在拥有 face:sessions:write 时开放
+ConversationNav.tsx[EU6S]: F:基于 Button/Input/Badge 渲染新对话入口、最近会话列表、待审批徽章、内联重命名、模型配置与连接态 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/sdk/SDKProvider.tsx,code:web/apps/web-ui/src/components/Theme.tsx | A:ConversationNav,RenameForm,ConnectionStatus | S:保留 .conversation-list 滚动恢复；协商 models.v1 后展示模型配置入口
 
 ===/<repository>/web/apps/web-ui/src/features/tools/===
-ProjectionView.tsx[ES6T]: F:渲染版本化参数投影（show/mask/hide/preview）、args_digest、扫描告警与受控可见文本复制 | R:code:web/apps/web-ui/src/sdk/presentation.ts | A:ProjectionView,CopyText,Warnings,projectedValue | S:摘要模式明示服务端已省略原文；复制按钮仅复制当前投影中的可见文本
-ResultBlocks.tsx[EU5T]: F:按工具结构化结果块类型分派至 SafeDiffView、SafeLogView 或安全文本块 | R:code:web/apps/web-ui/src/features/tools/SafeDiffView.tsx,code:web/apps/web-ui/src/features/tools/SafeLogView.tsx | A:ResultBlocks | S:-
-SafeDiffView.tsx[ES6T]: F:以纯文本语义行渲染统一 Diff，附带 +/- 标记、明暗语义色与新增/删除行无障碍名称 | R:code:web/apps/web-ui/src/tokens/evidence.css | A:SafeDiffView | S:零 HTML 拼接与 dangerouslySetInnerHTML，杜绝 Diff 内容 XSS
-SafeLogView.tsx[ES5T]: F:渲染等宽可滚动日志与输出视图，显示字节长度、截断提示、进度缺口标记与仅可见文本复制 | R:code:web/apps/web-ui/src/features/tools/ProjectionView.tsx | A:SafeLogView | S:-
-ToolCallCard.tsx[EU7S]: F:在时间线内以内容优先排版展示工具单行摘要，展开后直接呈现参数与输出并折叠校验元数据 | R:code:web/apps/web-ui/src/features/tools/ProjectionView.tsx,code:web/apps/web-ui/src/features/tools/ResultBlocks.tsx,code:web/apps/web-ui/src/features/tools/ToolOutputPager.tsx | A:ToolCallCard | S:已完结工具默认折叠，省略空对象参数，将 tool-display.v1 与 sha256 摘要收进折叠元数据区
-ToolOutputCatalog.tsx[EU5T]: F:列出当前会话可按权读取的工具溢出输出索引并触发分页取证 | R:code:web/apps/web-ui/src/features/tools/ToolOutputPager.tsx | A:ToolOutputCatalog | S:-
-ToolOutputPager.tsx[EU5T]: F:按 tool_output.v1 能力分页加载单条工具溢出输出证据 | R:code:web/apps/web-ui/src/features/tools/SafeLogView.tsx | A:ToolOutputPager | S:-
+ProjectionView.tsx[ES6T]: F:渲染版本化参数投影（show/mask/hide/preview）、args_digest 折叠校验元数据，并复用 EvidenceControls 复制与告警 | R:code:web/apps/web-ui/src/components/agent/EvidenceControls.tsx,code:web/apps/web-ui/src/components/ui/badge.tsx,code:web/apps/web-ui/src/sdk/presentation.ts | A:ProjectionView,VerificationMetadata,argumentPreview,projectedValue | S:摘要模式明示服务端已省略原文；校验元数据默认折叠
+ResultBlocks.tsx[EU5T]: F:按工具结构化结果块类型分派至 SafeDiffView 或 SafeLogView | R:code:web/apps/web-ui/src/features/tools/SafeDiffView.tsx,code:web/apps/web-ui/src/features/tools/SafeLogView.tsx | A:ResultBlocks | S:-
+SafeDiffView.tsx[ES4T]: F:将 Agent DiffPreview 以 SafeDiffView 名称重导出，保持结果块与测试调用兼容 | R:code:web/apps/web-ui/src/components/agent/DiffPreview.tsx | A:SafeDiffView | S:-
+SafeLogView.tsx[ES4T]: F:将 Agent TerminalLogView 以 SafeLogView 名称重导出，保持工具与任务详情调用兼容 | R:code:web/apps/web-ui/src/components/agent/TerminalLogView.tsx | A:SafeLogView | S:-
+ToolCallCard.tsx[EU7S]: F:基于 ToolCallCardShell 在时间线以内容优先排版展示工具摘要、参数与输出投影、实时进度及折叠校验元数据 | R:code:web/apps/web-ui/src/components/agent/ToolCallCard.tsx,code:web/apps/web-ui/src/features/tools/ProjectionView.tsx,code:web/apps/web-ui/src/features/tools/ToolOutputPager.tsx | A:ToolCallCard | S:已完结工具默认折叠，省略空对象参数，将 tool-display.v1 与 sha256 摘要收进折叠元数据区
+ToolOutputCatalog.tsx[EU5T]: F:基于 Button 与 DetailOverlay 列出当前会话可按权读取的工具溢出输出索引并触发分页取证 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/features/tools/ToolOutputPager.tsx | A:ToolOutputCatalog | S:-
+ToolOutputPager.tsx[EU5T]: F:基于 Button 与 SafeLogView 按 tool_output.v1 能力分页加载单条工具溢出输出证据 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/features/tools/SafeLogView.tsx | A:ToolOutputPager | S:-
 
 ===/<repository>/web/apps/web-ui/src/features/work/===
-WorkPanel.tsx[EU8M]: F:实现跨 Hand 只读 Work 创建向导、双步骤详情、可见期有界轮询及带版本冲突刷新的接管/交还/永久取消 | R:code:web/apps/web-ui/src/features/activity/activityModel.ts,code:web/apps/web-ui/src/layouts/FocusTrap.tsx | A:canCreateWork,WorkPanel,WorkDetail | S:创建限定同会话不同 Hand 一败一成终态任务；永久取消须二次确认并仅在 Mind 确认 cancelled 后显示已取消
+WorkPanel.tsx[EU8M]: F:基于 Dialog/Sheet/Button/Badge 实现跨 Hand 只读 Work 创建向导、双步骤详情、有界轮询与版本冲突接管/交还/永久取消 | R:code:web/apps/web-ui/src/components/ui/dialog.tsx,code:web/apps/web-ui/src/components/ui/sheet.tsx,code:web/apps/web-ui/src/features/activity/activityModel.ts | A:canCreateWork,WorkPanel,WorkDetail | S:创建限定同会话不同 Hand 一败一成终态任务；永久取消须二次确认并仅在 Mind 确认 cancelled 后显示已取消
 
 ===/<repository>/web/apps/web-ui/src/layouts/===
-DetailOverlay.tsx[EU5T]: F:统一移动端底部弹层/全屏详情与桌面抽屉容器，关闭返回时恢复调用前滚动锚点 | R:code:web/apps/web-ui/src/layouts/FocusTrap.tsx,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:DetailOverlay,useDetailAnchor | S:-
-FocusTrap.tsx[EU5T]: F:为抽屉、弹窗与底部弹层提供键盘 Tab 焦点约束、Esc 关闭与关闭后焦点归还 | R:code:web/apps/web-ui/src/layouts/DetailOverlay.tsx | A:FocusTrap | S:-
-Workbench.tsx[AU8M]: F:编排三栏/抽屉/移动底栏工作台、会话模型草稿与覆写同步、ModelSettingsView 弹窗、活动检查区与缩屏收起 | R:code:web/apps/web-ui/src/features/conversations/ConversationNav.tsx,code:web/apps/web-ui/src/features/chat/MessageTimeline.tsx,code:web/apps/web-ui/src/features/models/ModelSettingsView.tsx,code:web/apps/web-ui/src/features/activity/ActivityPanel.tsx | A:Workbench | S:新对话草稿模型覆写在首次建会话后自动写入并随 Chat 提交；桌面切窄屏自动收起右侧栏
+DetailOverlay.tsx[EU5T]: F:基于全屏 Sheet 原语封装移动端详情覆盖层，关闭返回时恢复调用前滚动锚点与焦点 | R:code:web/apps/web-ui/src/components/ui/sheet.tsx,code:web/apps/web-ui/src/components/ui/button.tsx | A:DetailOverlay,useDetailAnchor | S:-
+Workbench.tsx[AU8M]: F:基于 WorkbenchDock 编排桌面三栏/抽屉/移动底栏工作台、会话模型草稿覆写同步、ModelSettingsView 与活动检查区 | R:code:web/apps/web-ui/src/components/agent/WorkbenchDock.tsx,code:web/apps/web-ui/src/features/chat/MessageTimeline.tsx,code:web/apps/web-ui/src/features/models/ModelSettingsView.tsx | A:Workbench | S:新对话草稿模型覆写在首次建会话后自动写入并随 Chat 提交；桌面切窄屏自动收起右侧栏
 useViewportLayout.ts[EU5T]: F:监听视口断点（wide/medium/mobile）及 visualViewport 软键盘展开高度，驱动响应式壳层 | R:code:web/apps/web-ui/src/layouts/Workbench.tsx | A:useViewportLayout | S:移动端软键盘展开时通知壳层隐藏底部导航并保留输入与顶栏可达
 
 ===/<repository>/web/apps/web-ui/src/sdk/===
@@ -643,9 +643,9 @@ presentation.ts[LU5T]: F:提供权限/能力判断、安全文本净化、中文
 useOperation.ts[LU4T]: F:封装异步操作忙态与错误提示 Hook，防重复提交并统一错误文案 | R:code:web/apps/web-ui/src/sdk/presentation.ts | A:useOperation | S:-
 
 ===/<repository>/web/apps/web-ui/src/tokens/===
-evidence.css[FU5S]: F:定义工具卡片、安全 Diff/日志框、审批卡、Hand 选择器、Work 步骤与移动全屏/底部弹层样式 | R:code:web/apps/web-ui/src/tokens/theme.css,code:web/apps/web-ui/src/features/approvals/ApprovalCard.tsx | A:- | S:移动待处理下拉框 44px 居中对齐，折叠工具名 flex-shrink:0 防误截断
-theme.css[FU6S]: F:定义对齐 Half-Pi Wiki 的明暗双主题 CSS Design Tokens、字族标尺、焦点环与减动效规则 | R:code:wiki/src/styles/custom.css,code:docs/web-face-product.md | A:- | S:默认跟随 prefers-color-scheme，支持 data-theme 手动切换，颜色组合满足 WCAG 2.2 AA
-workbench.css[FU6M]: F:定义登录页、桌面三栏/中屏抽屉/手机单列底栏、对话时间线、代码块与输入区的响应式样式 | R:code:web/apps/web-ui/src/tokens/theme.css,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:- | S:320–1440 px 零整页横向溢出，移动端正文与输入 >=16px、触控目标 >=44px
+evidence.css[FU5T]: F:基于 Tailwind @apply 定义工具/审批/活动详情共享语义容器布局与原生 select 适配辅助类 | R:code:web/apps/web-ui/src/tokens/theme.css,code:web/apps/web-ui/src/features/activity/ActivityPanel.tsx | A:- | S:仅保留被现役 JSX 消费的轻量组件类，零硬编码色值
+theme.css[FU7M]: F:单轨设计令牌唯一真相源（--hp-* 表面/边框/阴影/圆角/动效/滚动条）与 Tailwind v4 @theme inline 到 shadcn 语义变量的单向桥接 | R:code:web/apps/web-ui/components.json,code:docs/web-ui-design-system-todo.md | A:- | S:保留 Half-Pi 品牌蓝 #006AE6/#66CCFF，全量亮/暗色 348 项对比度均通过 WCAG 2.2 AA
+workbench.css[FU5T]: F:提供基础文档排版重置、thinking-pulse 动效、SafeMarkdown 排版及少量活跃工作台布局辅助类 | R:code:web/apps/web-ui/src/tokens/theme.css,code:web/apps/web-ui/src/components/SafeMarkdown.tsx | A:- | S:已清零所有旧按钮/标签/状态点/弹窗双轨规则，完全服从 Tailwind v4 层叠次序
 
 ===/<repository>/web/===
 package.json[FV5T]: F:定义根目录纯前端 pnpm workspace 的根脚本，统一触发 typecheck、test、build 与 dev | R:code:web/pnpm-workspace.yaml,code:Makefile | A:- | S:-
@@ -691,10 +691,40 @@ direct.ts[IN9M]: F:实现浏览器直连 Mind HTTPS/SSE 的 fetch 流式解码�
 transport.ts[IN7T]: F:定义直连 Mind 传输接口、凭据结构、事件流监听契约及结构化错误类型 | R:code:web/packages/face-web-sdk/src/transport/direct.ts,code:web/packages/face-web-sdk/src/engine/session.ts | A:ConnectCredentials,MindTransport,TransportError,FaceCommandError,SDKError | S:显式区分 unauthorized、client_occupied、tab_not_active、upstream_unavailable 等错误码
 
 ===/<repository>/web/apps/web-ui/src/features/models/===
-ModelSettingsForms.tsx[EU7M]: F:提供带主流提供商/模型一键预设与自定义上下文档位编辑的 Provider/Model 表单，以非受控密码框保障 Write-Only API Key | R:code:web/apps/web-ui/src/features/models/ModelSettingsView.tsx,code:web/apps/web-ui/src/features/models/modelPresets.ts,code:web/apps/web-ui/src/features/models/modelPresentation.ts | A:ProviderForm,ModelForm | S:API Key 经 ref 读取并在提交瞬间清空 DOM 值，绝不进入 React 状态或浏览器存储；修改 base_url 需重填或清除密钥
-ModelSettingsView.tsx[EU8S]: F:渲染模型与提供商双标签配置弹窗，按 can_manage 控权提供增删改、设默认及服务端连通性测试展示 | R:code:web/apps/web-ui/src/features/models/ModelSettingsForms.tsx,code:web/apps/web-ui/src/layouts/FocusTrap.tsx,code:web/apps/web-ui/src/layouts/Workbench.tsx | A:ModelSettingsView | S:无 face:models:manage 权限时降级只读视图；支持 Tab 键盘导航与 Esc 关闭
+ModelSettingsForms.tsx[EU7M]: F:基于 Input/Select/Switch/Button/Badge 实现带官方预设与上下文档位的 Provider/Model 编辑表单，保障 Write-Only API Key | R:code:web/apps/web-ui/src/components/ui/select.tsx,code:web/apps/web-ui/src/components/ui/switch.tsx,code:web/apps/web-ui/src/features/models/modelPresets.ts | A:ProviderForm,ModelForm | S:API Key 经非受控 ref 读取、无 name 属性、提交立即清空且不入存储；修改 base_url 需重填或清除密钥
+ModelSettingsView.tsx[EU8S]: F:基于 Radix Dialog 与 Tabs 渲染模型与提供商配置弹窗，按 can_manage 控权提供增删改、设默认及连通性测试 | R:code:web/apps/web-ui/src/components/ui/dialog.tsx,code:web/apps/web-ui/src/components/ui/tabs.tsx,code:web/apps/web-ui/src/features/models/ModelSettingsForms.tsx | A:ModelSettingsView | S:无 face:models:manage 权限时降级只读视图；支持 Tab 方向键导航与 Esc 关闭
 modelPresentation.ts[LU4T]: F:提供思考强度中文标签映射、模型可用强度归一化及上下文窗口 K 单位格式化工具 | R:code:web/apps/web-ui/src/features/chat/ComposerModelControls.tsx,code:web/apps/web-ui/src/features/models/ModelSettingsForms.tsx | A:reasoningLabels,reasoningLevels,availableReasoningLevels,formatContextK | S:-
 modelPresets.ts[LU5T]: F:提供 DeepSeek、OpenAI、Anthropic 与 Google Gemini 主流提供商与模型的官方预设目录及上下文/思考档位模板 | R:code:web/apps/web-ui/src/features/models/ModelSettingsForms.tsx,code:web/apps/web-ui/src/features/models/modelPresentation.ts | A:providerPresets,modelPresets | S:预设仅作为前端一键填充模板，用户可在表单中自由编辑或改用自定义模型与档位
 
 ===/<repository>/modules/half-pi-mind/internal/modelregistry/===
 registry.go[AC8S]: F:封装基于 SQLite 的动态模型与提供商注册表，负责 TOML 首次导入、按会话解析有效模型及服务端连通测试 | R:code:modules/half-pi-mind/internal/store/models.go,code:modules/half-pi-mind/internal/llm/factory.go,code:modules/half-pi-mind/internal/llm/probe.go | A:Registry,Resolved,MissingAPIKeyError,New,Seed,Resolve | S:每次 Chat 实时解析 SQLite 热生效，保留 scripted fixture 状态；无密钥时返回 MissingAPIKeyError
+
+===/<repository>/web/apps/web-ui/public/===
+theme-init.js[EU4T]: F:首屏同步读取 half-pi.theme 本地偏好并设置 data-theme，消除亮暗主题加载闪烁（FOUC） | R:code:web/apps/web-ui/index.html,code:web/apps/web-ui/src/components/Theme.tsx | A:- | S:容错浏览器禁用 localStorage；仅写入 light/dark 合法值，严禁触碰凭据
+
+===/<repository>/web/apps/web-ui/src/lib/===
+utils.ts[LU3T]: F:提供基于 clsx 与 tailwind-merge 的原子类名合并工具 cn | R:code:web/apps/web-ui/components.json | A:cn | S:-
+
+===/<repository>/web/apps/web-ui/src/components/ui/===
+badge.tsx[EU4T]: F:基于 CVA 的语义状态徽章原语（default/secondary/accent/success/warning/danger/outline），统一消费 --hp-* 令牌 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Badge,badgeVariants | S:内置 tabular-nums 以稳定计数徽章排版
+button.tsx[EU5T]: F:基于 Radix Slot 与 CVA 的按钮原语，提供 default/primary/quiet/ghost/secondary/destructive/outline 变体与移动触控尺寸 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Button,buttonVariants | S:默认 type="button" 防止误触提交；移动端保证 >=44px 触控目标与统一焦点环
+dialog-surface.tsx[EU6T]: F:封装 Radix Dialog 共享浮层与焦点管理内核，统一实现 data-initial-focus 初始聚焦与无触发器挂卸载时的焦点归还 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:DialogOverlay,DialogSurface,DialogSurfaceProps | S:支撑 Dialog 与 Sheet 共用无障碍焦点捕获、Esc 关闭及条件挂载后的焦点复原
+dialog.tsx[EU5T]: F:基于 Radix Dialog 与 DialogSurface 的居中模态对话框原语集合 | R:code:web/apps/web-ui/src/components/ui/dialog-surface.tsx,code:web/apps/web-ui/src/lib/utils.ts | A:Dialog,DialogContent,DialogHeader,DialogFooter,DialogTitle | S:-
+dropdown-menu.tsx[EU4T]: F:基于 Radix DropdownMenu 的上下文菜单原语集合，统一使用 popover 表面与焦点样式 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:DropdownMenu,DropdownMenuTrigger,DropdownMenuContent,DropdownMenuItem | S:-
+input.tsx[EU4T]: F:支持 forwardRef 的单行文本输入框原语，统一 --hp-border-strong 边框、焦点环与只读/校验态样式 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Input | S:透传 ref 以支持登录与 API Key 的非受控 Write-Only 输入
+popover.tsx[EU4T]: F:基于 Radix Popover 的锚点浮层原语集合 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Popover,PopoverTrigger,PopoverAnchor,PopoverContent | S:-
+select.tsx[EU5T]: F:基于 Radix Select 的下拉选择器原语集合，提供深浅主题一致的弹出列表、选中勾标与键盘导航 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Select,SelectValue,SelectTrigger,SelectContent,SelectItem | S:-
+sheet.tsx[EU5T]: F:基于 Radix Dialog 与 DialogSurface 的侧边抽屉/底部弹层/全屏覆盖原语（right/left/bottom/top/full） | R:code:web/apps/web-ui/src/components/ui/dialog-surface.tsx,code:web/apps/web-ui/src/components/ui/dialog.tsx | A:Sheet,SheetClose,SheetContent,SheetTitle | S:适配移动端安全区（safe-area-inset）与软键盘动态视口高度
+switch.tsx[EU4T]: F:基于 Radix Switch 的双态开关原语，满足 WCAG AA 轨道/滑块对比度与焦点环规范 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Switch | S:-
+tabs.tsx[EU4T]: F:基于 Radix Tabs 的无障碍标签页原语，内置方向键/Home/End 键盘导航与 Half-Pi 下划线高亮态 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Tabs,TabsList,TabsTrigger,TabsContent | S:-
+textarea.tsx[EU4T]: F:支持 forwardRef 的多行文本域原语，统一输入表面与移动端字体尺寸规范 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:Textarea | S:-
+tooltip.tsx[EU4T]: F:基于 Radix Tooltip 的悬停提示原语集合 | R:code:web/apps/web-ui/src/lib/utils.ts,code:web/apps/web-ui/src/tokens/theme.css | A:TooltipProvider,Tooltip,TooltipTrigger,TooltipContent | S:-
+
+===/<repository>/web/apps/web-ui/src/components/agent/===
+DiffPreview.tsx[ES6T]: F:Agent 高密统一 Diff 预览组件，以纯文本语义行渲染 +/-/上下文与明暗语义底色，零 HTML 注入 | R:code:web/apps/web-ui/src/components/agent/EvidenceControls.tsx,code:web/apps/web-ui/src/components/ui/badge.tsx,code:web/apps/web-ui/src/sdk/presentation.ts | A:DiffPreview | S:每行提供无障碍角色标签（新增行/删除行/上下文行），严格杜绝 Diff XSS
+EvidenceControls.tsx[ES5T]: F:提供工具与审批证据共用的受控可见文本复制按钮与去重扫描告警列表组件 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/sdk/presentation.ts | A:CopyText,Warnings | S:复制动作仅写入经 displayText 净化后的当前可见投影文本
+PromptComposer.tsx[EU7T]: F:Agent 复合消息输入组件，集成自增 Textarea、待确认草稿恢复、模型控制槽位及发送/停止动作 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/components/ui/textarea.tsx | A:PromptComposer,PromptComposerProps | S:严格守卫中文 IME 组词（isComposing 与 keyCode 229），避免回车误发
+ReasoningBlock.tsx[EU6T]: F:Agent 思考过程流式折叠块，思考中自动展开并实时计时（tabular-nums），正文开始后自动收起 | R:code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/sdk/presentation.ts | A:ReasoningBlock | S:尊重用户手动展开/折叠覆写；流式脉动遵循 prefers-reduced-motion
+TerminalLogView.tsx[ES5T]: F:Agent 等宽终端日志与输出视图组件，展示字节/摘要/截断徽章、进度缺口状态与可见文本复制 | R:code:web/apps/web-ui/src/components/agent/EvidenceControls.tsx,code:web/apps/web-ui/src/components/ui/badge.tsx,code:web/apps/web-ui/src/sdk/presentation.ts | A:TerminalLogView | S:摘要模式自动隐藏原文仅保留元数据
+ToolCallCard.tsx[EU6T]: F:Agent 内容优先工具调用折叠壳层，统一呈现工具状态胶囊、参数预览、耗时及展开详情容器 | R:code:web/apps/web-ui/src/components/ui/badge.tsx,code:web/apps/web-ui/src/components/ui/button.tsx | A:ToolCallCardShell | S:折叠态完整显示工具名防误截断，展开态衔接桌面内联或移动全屏详情
+WorkbenchDock.tsx[AU7T]: F:响应式三栏工作台布局壳层（桌面 248px 侧栏 + 主区 + 352px 停靠活动栏，中屏 Sheet 抽屉，移动底栏） | R:code:web/apps/web-ui/src/components/ui/sheet.tsx,code:web/apps/web-ui/src/components/ui/button.tsx,code:web/apps/web-ui/src/components/ui/badge.tsx | A:WorkbenchDock,MobileTab | S:软键盘展开时隐藏移动底栏并按 visualViewport 动态适配视口高度
