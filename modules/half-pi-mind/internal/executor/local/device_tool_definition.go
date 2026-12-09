@@ -37,36 +37,61 @@ func remoteToolDefinition(bridge *RemoteBridge, tool string, advertised *protoco
 			return local, true, nil
 		}
 	}
-	// Hand 当前公开 ObjectSchema 的受限子集。没有本地投影声明的远端字段交给用户审阅。
-	type property struct {
-		Type        string `json:"type"`
-		Description string `json:"description"`
-	}
-	type advertisedSchema struct {
-		Type       string              `json:"type"`
-		Properties map[string]property `json:"properties"`
-		Required   []string            `json:"required"`
-	}
-	schema, err := protocol.StrictDecode[advertisedSchema](encoded)
-	if err != nil || schema.Type != "object" || schema.Properties == nil {
+	// 没有本地投影声明的远端字段需要用户审阅。
+	schema, err := protocol.StrictDecode[advertisedObjectSchema](encoded)
+	if err != nil {
 		return executor.Tool{}, false, remoteexec.ErrDeviceContractChanged
 	}
-	parameters := &executor.ObjectSchema{Required: schema.Required}
-	for name, field := range schema.Properties {
+	parameters, err := schema.objectSchema()
+	if err != nil {
+		return executor.Tool{}, false, err
+	}
+	return executor.Tool{Name: tool, Parameters: parameters}, false, nil
+}
+
+type advertisedProperty struct {
+	Type        string                  `json:"type"`
+	Description string                  `json:"description"`
+	Items       *advertisedObjectSchema `json:"items"`
+}
+
+type advertisedObjectSchema struct {
+	Type       string                        `json:"type"`
+	Properties map[string]advertisedProperty `json:"properties"`
+	Required   []string                      `json:"required"`
+}
+
+func (s advertisedObjectSchema) objectSchema() (*executor.ObjectSchema, error) {
+	if s.Type != "object" || s.Properties == nil {
+		return nil, remoteexec.ErrDeviceContractChanged
+	}
+	parameters := &executor.ObjectSchema{Required: s.Required}
+	for name, field := range s.Properties {
 		switch field.Type {
 		case "string", "boolean", "number", "integer", "object", "array":
 		default:
-			return executor.Tool{}, false, remoteexec.ErrDeviceContractChanged
+			return nil, remoteexec.ErrDeviceContractChanged
 		}
-		parameters.Properties = append(parameters.Properties, executor.PropertySchema{
+		property := executor.PropertySchema{
 			Name: name, Type: field.Type, Description: field.Description, Review: executor.ReviewRequireUser,
-		})
+		}
+		if field.Items != nil {
+			if field.Type != "array" {
+				return nil, remoteexec.ErrDeviceContractChanged
+			}
+			items, err := field.Items.objectSchema()
+			if err != nil {
+				return nil, err
+			}
+			property.Items = items
+		}
+		parameters.Properties = append(parameters.Properties, property)
 	}
 	sort.Slice(parameters.Properties, func(i, j int) bool { return parameters.Properties[i].Name < parameters.Properties[j].Name })
-	for _, name := range schema.Required {
-		if _, exists := schema.Properties[name]; !exists {
-			return executor.Tool{}, false, remoteexec.ErrDeviceContractChanged
+	for _, name := range s.Required {
+		if _, exists := s.Properties[name]; !exists {
+			return nil, remoteexec.ErrDeviceContractChanged
 		}
 	}
-	return executor.Tool{Name: tool, Parameters: parameters}, false, nil
+	return parameters, nil
 }

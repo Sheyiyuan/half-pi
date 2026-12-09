@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -190,5 +191,23 @@ func assertProcessRunning(t *testing.T, pid int) {
 		fmt.Sprintf(`if (-not (Get-Process -Id %d -ErrorAction SilentlyContinue)) { exit 1 }`, pid))
 	if err := check.Run(); err != nil {
 		t.Fatalf("unrelated process %d was terminated: %v", pid, err)
+	}
+}
+
+func TestUnifiedExecCommandWindowsShells(t *testing.T) {
+	dir := t.TempDir()
+	putToolTestFile(t, filepath.Join(dir, "cwd-marker"), "here")
+	for _, tc := range []struct{ shell, command string }{
+		{"", "Get-Content cwd-marker"},
+		{"powershell", "Get-Content cwd-marker"},
+		{"cmd", "type cwd-marker"},
+	} {
+		got := runTool(t, "exec_command", map[string]any{"command": tc.command, "cwd": dir, "shell": tc.shell})
+		if !got.Success || got.Output != "here" {
+			t.Fatalf("shell %q = %+v", tc.shell, got)
+		}
+	}
+	if got := runTool(t, "exec_command", map[string]any{"command": "echo hello", "shell": "sh"}); got.Success {
+		t.Fatalf("invalid shell accepted: %+v", got)
 	}
 }

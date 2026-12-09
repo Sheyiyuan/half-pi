@@ -11,6 +11,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "hand", Idempotent: true},
 		Name:        "select_hand",
 		Description: "设置或查询当前会话的默认 Hand。不传 hand_id 时返回当前值。",
 		Parameters: &executor.ObjectSchema{

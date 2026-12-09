@@ -96,6 +96,35 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	if err != nil {
 		return deviceCallFailure(err)
 	}
+	// 远程观测与 Mind 本机隔离，即使 Hand ID 恰好是 local。
+	fileNode := handID
+	if handID == "local" {
+		fileNode = "hand:local"
+	}
+	write := params.Tool == "edit_file" || params.Tool == "write_file"
+	if write && (bridge.FileGuard == nil || !knownContract) {
+		return &executor.ToolResult{Error: "目标 Hand 的文件写入守卫不可用"}
+	}
+	var recordObservation func(string, string, executor.FileObservation)
+	if bridge.FileGuard != nil && (write || params.Tool == "read_file") {
+		recordObservation = bridge.FileGuard.FileObservationRecorder()
+		cleanArgs, err = bridge.FileGuard.PrepareFileWriteGuard(fileNode, params.Tool, cleanArgs)
+		if err != nil {
+			return &executor.ToolResult{Error: err.Error()}
+		}
+	}
+	// 先完成远程结果生命周期，再提取有效观测；所有返回路径都剥离内部块。
+	defer func() {
+		if toolResult == nil {
+			return
+		}
+		var observations []executor.FileObservation
+		toolResult.Blocks, observations = executor.StripInternalBlocks(toolResult.Blocks)
+		if recordObservation != nil && toolResult.Success && len(observations) == 1 && !params.Background {
+			path, _ := params.Args["path"].(string)
+			recordObservation(fileNode, path, observations[0])
+		}
+	}()
 	forceApproval := remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
 	var digest string
 	var confirmation approval.CheckResult

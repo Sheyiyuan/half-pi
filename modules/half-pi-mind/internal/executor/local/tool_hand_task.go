@@ -17,14 +17,16 @@ const taskQueryTimeout = 10 * time.Second
 
 func init() {
 	executor.Register(executor.Tool{
-		Name: "get_hand_task", Description: "查询当前会话拥有的 Hand 后台任务；省略 task_id 时列出任务。",
+		Annotations: executor.ToolAnnotations{Group: "hand", ReadOnly: true, Idempotent: true},
+		Name:        "get_hand_task", Description: "查询当前会话拥有的 Hand 后台任务；省略 task_id 时列出任务。",
 		Parameters: &executor.ObjectSchema{Properties: []executor.PropertySchema{
 			{Name: "task_id", Type: "string", Description: "后台任务 ID；省略时列出当前会话任务"},
 		}},
 		Execute: getHandTask,
 	})
 	executor.Register(executor.Tool{
-		Name: "read_hand_task_log", Description: "按字节偏移读取当前会话拥有的 Hand 后台任务日志。",
+		Annotations: executor.ToolAnnotations{Group: "hand", ReadOnly: true, Idempotent: true},
+		Name:        "read_hand_task_log", Description: "按字节偏移读取当前会话拥有的 Hand 后台任务日志。",
 		Parameters: &executor.ObjectSchema{Properties: []executor.PropertySchema{
 			{Name: "task_id", Type: "string", Description: "后台任务 ID"},
 			{Name: "offset", Type: "integer", Description: "起始字节偏移，默认 0"},
@@ -32,7 +34,8 @@ func init() {
 		}, Required: []string{"task_id"}}, Execute: readHandTaskLog,
 	})
 	executor.Register(executor.Tool{
-		Name: "cancel_hand_task", Description: "取消当前会话拥有的 Hand 后台任务；不会触发第二次交互审批。",
+		Annotations: executor.ToolAnnotations{Group: "hand", Destructive: true, Idempotent: true},
+		Name:        "cancel_hand_task", Description: "取消当前会话拥有的 Hand 后台任务；不会触发第二次交互审批。",
 		Parameters: &executor.ObjectSchema{Properties: []executor.PropertySchema{
 			{Name: "task_id", Type: "string", Description: "后台任务 ID"},
 		}, Required: []string{"task_id"}}, Execute: cancelHandTask,

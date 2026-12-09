@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"encoding/json"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
@@ -20,6 +21,11 @@ type RemoteBridge struct {
 	SetActiveHand func(string) error
 	// FindLocalTool 从当前会话目录查找可用于校验和投影的工具定义。
 	FindLocalTool func(string) (executor.Tool, bool)
+	// FileGuard 绑定当前会话的文件观测和远程写入守卫。
+	FileGuard interface {
+		PrepareFileWriteGuard(string, string, json.RawMessage) (json.RawMessage, error)
+		FileObservationRecorder() func(string, string, executor.FileObservation)
+	}
 	// PrepareRemote 让真实远程工具在创建 RemoteRun 前进入 Mind ToolRuntime。
 	PrepareRemote func(context.Context, executor.Invocation, executor.Tool, executor.ExternalDigestFunc) (*executor.PreparedExternal, executor.Result)
 }

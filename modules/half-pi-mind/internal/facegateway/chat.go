@@ -379,6 +379,9 @@ func protocolToolOutputView(view coreexec.DisplayOutput) *protocol.ToolOutputVie
 		Warnings: append([]string(nil), view.Warnings...),
 	}
 	for _, block := range view.Blocks {
+		if block.Kind == coreexec.ResultBlockFileObservation {
+			continue
+		}
 		result.Blocks = append(result.Blocks, protocol.ToolResultBlock{
 			Kind: protocol.ToolResultBlockKind(block.Kind), Title: block.Title, Content: block.Content,
 			Bytes: block.Bytes, Truncated: block.Truncated, Warnings: append([]string(nil), block.Warnings...),
@@ -388,6 +391,7 @@ func protocolToolOutputView(view coreexec.DisplayOutput) *protocol.ToolOutputVie
 }
 
 func projectChatToolOutput(stdout, stderr string, blocks []coreexec.ResultBlock) coreexec.DisplayOutput {
+	blocks, _ = coreexec.StripInternalBlocks(blocks)
 	safeStdout, safeStderr := security.RedactSensitiveText(stdout), security.RedactSensitiveText(stderr)
 	changed := safeStdout.Found || safeStderr.Found
 	var safeBlocks []coreexec.ResultBlock

@@ -85,7 +85,7 @@ func TestSkillToolsRequireStoreInContext(t *testing.T) {
 		args string
 	}{
 		{tool: "view_skill", args: `{"name":"anything"}`},
-		{tool: "list_skills", args: `{}`},
+		{tool: "view_skill", args: `{}`},
 	} {
 		result := runtime.Execute(context.Background(), coreexec.Invocation{
 			Meta: corelifecycle.NewMeta(corelifecycle.SourceMind), Tool: test.tool, Args: json.RawMessage(test.args),
@@ -99,7 +99,7 @@ func TestSkillToolsRequireStoreInContext(t *testing.T) {
 	}
 }
 
-func TestListSkillsEnforcesLifecycleGroup(t *testing.T) {
+func TestViewSkillListingEnforcesLifecycleGroup(t *testing.T) {
 	dir := t.TempDir()
 	writeToolSkillFile(t, dir, "global.skill.md", "---\nname: global\ndescription: Shared\ntags: [shared]\n---\nglobal body")
 	writeToolSkillFile(t, dir, "private.skill.md", "---\nname: private\ndescription: Group A only\ngroups: [group-a]\n---\nsecret body")
@@ -124,7 +124,7 @@ func TestListSkillsEnforcesLifecycleGroup(t *testing.T) {
 	} {
 		meta := corelifecycle.NewMeta(corelifecycle.SourceMind).WithGroup(test.group)
 		result := runtime.Execute(ctx, coreexec.Invocation{
-			Meta: meta, Tool: "list_skills", Args: json.RawMessage(`{}`),
+			Meta: meta, Tool: "view_skill", Args: json.RawMessage(`{}`),
 		})
 		if result.ExecutionOutcome != coreexec.ExecutionSucceeded {
 			t.Fatalf("group %q outcome = %s", test.group, result.ExecutionOutcome)
@@ -133,7 +133,7 @@ func TestListSkillsEnforcesLifecycleGroup(t *testing.T) {
 			t.Fatalf("group %q output = %q", test.group, result.Output)
 		}
 		if strings.Contains(result.Output, "secret body") || strings.Contains(result.Output, "global body") {
-			t.Fatalf("list_skills leaked skill content: %q", result.Output)
+			t.Fatalf("view_skill listing leaked skill content: %q", result.Output)
 		}
 		// always 技能优先排列，供模型优先识别项目级约定。
 		if !strings.HasPrefix(result.Output, "conventions") {

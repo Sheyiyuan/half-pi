@@ -3,6 +3,7 @@ package agentcore
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -105,14 +106,6 @@ func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestID, _ := uuid.NewV7()
-	if _, err := engine.Compact(context.Background(), compact.CompactRequest{
-		SessionID: sessionID, RequestID: requestID.String(), Principal: "test",
-		Target: compact.DefaultTarget{}, Trigger: compact.TriggerManual,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	mainProvider := &captureProvider{}
 	core, err := New(mainProvider, &stubExecutor{})
 	if err != nil {
@@ -121,9 +114,38 @@ func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 	if err := core.SetStore(db, sessionID); err != nil {
 		t.Fatal(err)
 	}
+	file := filepath.Join(t.TempDir(), "observed.txt")
+	if err := os.WriteFile(file, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fileArgs := fileGuardArgs(t, map[string]any{"path": file})
+	editArgs := fileGuardArgs(t, map[string]any{"path": file, "old_string": "before", "new_string": "after"})
+	if read := core.ExecuteTool(context.Background(), "read_file", fileArgs); !read.Success {
+		t.Fatalf("initial read = %+v", read)
+	}
+	if _, err := core.PrepareFileWriteGuard(localFileNode, "edit_file", editArgs); err != nil {
+		t.Fatal(err)
+	}
+	requestID, _ := uuid.NewV7()
+	if _, err := engine.Compact(context.Background(), compact.CompactRequest{
+		SessionID: sessionID, RequestID: requestID.String(), Principal: "test",
+		Target: compact.DefaultTarget{}, Trigger: compact.TriggerManual,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	ctx := requestctx.WithRequestID(context.Background(), "current-request")
 	if _, err := core.Chat(ctx, "current question"); err != nil {
 		t.Fatal(err)
+	}
+	if got := core.ExecuteTool(context.Background(), "edit_file", editArgs); got.Success || !strings.Contains(got.Error, "必须先调用 read_file") {
+		t.Fatalf("edit after compaction = %+v", got)
+	}
+	if read := core.ExecuteTool(context.Background(), "read_file", fileArgs); !read.Success {
+		t.Fatalf("fresh read = %+v", read)
+	}
+	if _, err := core.PrepareFileWriteGuard(localFileNode, "edit_file", editArgs); err != nil {
+		t.Fatalf("fresh read did not restore guard state: %v", err)
 	}
 	if mainProvider.request == nil || len(mainProvider.request.Messages) != 5 {
 		t.Fatalf("provider messages = %+v", mainProvider.request)

@@ -19,6 +19,7 @@ import (
 func init() {
 	executor.Register(executor.Tool{
 		Name:        "list_files",
+		Annotations: executor.ToolAnnotations{Group: "fs", WorkspaceBound: true, ReadOnly: true, Idempotent: true},
 		Description: "列出文件和目录，支持递归遍历和 glob 过滤",
 		Parameters: &executor.ObjectSchema{
 			Properties: []executor.PropertySchema{

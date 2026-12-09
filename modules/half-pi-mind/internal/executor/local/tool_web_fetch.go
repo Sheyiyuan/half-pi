@@ -13,6 +13,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "runtime", ReadOnly: true, Idempotent: true},
 		Name:        "web_fetch",
 		Description: "获取一个公开 HTTP(S) 网页并提取可读文本。用于阅读 web_search 找到的页面；不支持登录、脚本渲染或文件下载。",
 		Parameters: &executor.ObjectSchema{

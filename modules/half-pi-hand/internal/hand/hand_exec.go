@@ -109,6 +109,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	errMsg := ""
 	if !success {
 		errMsg, output = output, ""
+		runtimeResult.Blocks, _ = executor.StripInternalBlocks(runtimeResult.Blocks)
 	}
 	truncated := false
 	if maxSize := h.maxOutputSize(); maxSize > 0 {

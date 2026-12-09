@@ -62,6 +62,8 @@ type Core struct {
 	roleMemory               string
 	systemPrompt             string
 	systemPromptDigest       string
+	observedFiles            observedFileTable
+	lastActiveSummaryID      string
 }
 
 // BudgetObservation 是一次最终主模型请求的上下文预算事实。
@@ -349,15 +351,22 @@ func (c *Core) SetStore(s *store.Store, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("load session: %w", err)
 	}
+	sessionRuntime, err := s.GetSessionRuntime(context.Background(), sessionID)
+	if err != nil {
+		return fmt.Errorf("load session runtime: %w", err)
+	}
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 	if c.store != s || c.sessionID != sessionID {
+		c.observedFiles.clear()
+		c.lastActiveSummaryID = sessionRuntime.ActiveSummaryID
 		c.systemPrompt, c.systemPromptDigest = "", ""
 		c.sessionSoulPath, c.groupSoulPath = session.SoulPath, ""
 		if group != nil {
 			c.groupSoulPath = group.SoulPath
 		}
 	}
+	c.observeActiveSummaryLocked(sessionRuntime.ActiveSummaryID)
 	c.store = s
 	c.sessionID = sessionID
 	c.Mode = mode
@@ -435,17 +444,26 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 			WithRequest(requestctx.RequestID(ctx)).
 			WithNode("mind")
 	}
+	recordObservation := c.FileObservationRecorder()
+	args, err := c.PrepareFileWriteGuard(localFileNode, name, args)
+	if err != nil {
+		return &executor.ToolResult{Error: err.Error()}
+	}
 	purpose, purposeIncomplete := executor.ProjectPurpose(purpose, executor.MaxInvocationPurposeBytes)
 	result := runtime.Execute(ctx, executor.Invocation{
 		Meta: meta, Tool: name, Args: args, ForceUserApproval: forceApproval, Purpose: purpose,
-		PurposeIncomplete: purposeIncomplete,
+		PurposeIncomplete: purposeIncomplete, ValidateTransformed: bindFileInvocation(name, args),
 	})
+	blocks, observations := executor.StripInternalBlocks(result.Blocks)
 	toolResult := &executor.ToolResult{
-		Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...), CompactReason: result.CompactProjection.ReasonCategory,
+		Data: result.Data, Blocks: blocks, CompactReason: result.CompactProjection.ReasonCategory,
 		CompactFacts:      append([]executor.CompactFact(nil), result.CompactProjection.CandidateFacts...),
 		CompactProjection: result.CompactProjection,
 	}
 	if result.ExecutionOutcome == executor.ExecutionSucceeded && result.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
+		if fileObservationTool(name) && len(observations) == 1 {
+			recordObservation(localFileNode, filePathArgument(args), observations[0])
+		}
 		toolResult.Success = true
 		toolResult.Output = result.Output
 		return toolResult

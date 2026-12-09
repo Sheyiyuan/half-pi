@@ -715,19 +715,52 @@ func (c *Core) prepareToolArgs(toolName, encoded string) (json.RawMessage, bool)
 	if err := json.Unmarshal([]byte(encoded), &rawArgs); err != nil || rawArgs == nil {
 		return json.RawMessage(encoded), false
 	}
-	confirm := string(rawArgs["confirm"])
-	if confirm != "" && confirm != "true" && confirm != "false" {
-		return json.RawMessage(encoded), false
-	}
-	forceApproval := confirm == "true"
 	c.stateMu.RLock()
 	catalog := c.catalog
 	c.stateMu.RUnlock()
-	if tool, ok := catalog.Find(toolName); !ok || !tool.OwnsConfirm {
+	tool, found := catalog.Find(toolName)
+	stripInternalArgs(tool.Parameters, rawArgs)
+	if toolName == "use_hand" {
+		var name string
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(rawArgs["tool"], &name) == nil && json.Unmarshal(rawArgs["args"], &nested) == nil && nested != nil {
+			if remote, ok := catalog.Find(name); ok {
+				stripInternalArgs(remote.Parameters, nested)
+				rawArgs["args"], _ = json.Marshal(nested)
+			}
+		}
+	}
+	confirm := string(rawArgs["confirm"])
+	forceApproval := confirm == "true"
+	if (confirm == "true" || confirm == "false") && (!found || !tool.OwnsConfirm) {
 		delete(rawArgs, "confirm")
 	} else {
 		forceApproval = false
 	}
 	cleanArgs, _ := json.Marshal(rawArgs)
 	return cleanArgs, forceApproval
+}
+
+func stripInternalArgs(schema *executor.ObjectSchema, args map[string]json.RawMessage) {
+	if schema == nil {
+		return
+	}
+	for _, property := range schema.Properties {
+		if property.Internal {
+			delete(args, property.Name)
+		} else if property.Items != nil {
+			var items []json.RawMessage
+			if json.Unmarshal(args[property.Name], &items) != nil || items == nil {
+				continue
+			}
+			for i, item := range items {
+				var nested map[string]json.RawMessage
+				if json.Unmarshal(item, &nested) == nil && nested != nil {
+					stripInternalArgs(property.Items, nested)
+					items[i], _ = json.Marshal(nested)
+				}
+			}
+			args[property.Name], _ = json.Marshal(items)
+		}
+	}
 }

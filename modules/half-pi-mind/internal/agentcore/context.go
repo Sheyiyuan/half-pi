@@ -48,6 +48,13 @@ func (c *Core) rawContextView(ctx context.Context) ([]llm.Message, int64, compac
 		return nil, 0, "", fmt.Errorf("load compact context view: %w", err)
 	}
 	active, degraded := compact.ValidateActiveSummary(snapshot)
+	if active != nil {
+		c.stateMu.Lock()
+		if c.store == storage && c.sessionID == sessionID {
+			c.observeActiveSummaryLocked(active.ID)
+		}
+		c.stateMu.Unlock()
+	}
 	view, err := compact.BuildProviderMessages(snapshot.Messages, active)
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("build compact context view: %w", err)

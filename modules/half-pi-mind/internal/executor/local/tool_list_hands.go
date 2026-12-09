@@ -10,6 +10,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "hand", ReadOnly: true, Idempotent: true},
 		Name:        "list_hands",
 		Description: "列出所有在线 Hand 设备及其静态信息（OS/主机名/工作目录）。无需 RPC 查询，瞬时返回。",
 		Parameters:  &executor.ObjectSchema{},

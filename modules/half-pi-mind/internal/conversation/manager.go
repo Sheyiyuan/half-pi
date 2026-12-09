@@ -250,6 +250,7 @@ func (m *Manager) ExecuteDraftAuxiliary(ctx context.Context, name string, args j
 	bridge.Mode = core.SecurityMode
 	bridge.SetActiveHand = core.SetActiveHand
 	bridge.PrepareRemote = core.PrepareRemoteTool
+	bridge.FileGuard = core
 	bridge.FindLocalTool = func(name string) (coreexec.Tool, bool) { return core.Catalog().Find(name) }
 	result := core.ExecuteAuxiliaryTool(ctx, name, args, purpose)
 	if closeErr := core.CloseLifecycle(context.Background()); closeErr != nil {
@@ -391,6 +392,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	bridge.Mode = core.SecurityMode
 	bridge.SetActiveHand = core.SetActiveHand
 	bridge.PrepareRemote = core.PrepareRemoteTool
+	bridge.FileGuard = core
 	bridge.FindLocalTool = func(name string) (coreexec.Tool, bool) { return core.Catalog().Find(name) }
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	actor := &Actor{

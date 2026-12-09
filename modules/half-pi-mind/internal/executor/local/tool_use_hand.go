@@ -12,6 +12,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "hand", Destructive: true},
 		Name:        "use_hand",
 		Description: "在指定 Hand 上执行工具。若不指定 hand_id，使用 select_hand 设置的默认 Hand。",
 		OwnsConfirm: true,

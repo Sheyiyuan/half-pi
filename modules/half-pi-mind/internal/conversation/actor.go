@@ -387,11 +387,13 @@ func (a *Actor) runPendingWorker() {
 }
 
 func (a *Actor) compactObserver(existing func(compact.Event)) func(compact.Event) {
-	if existing == nil {
-		return a.onCompact
-	}
 	return func(event compact.Event) {
-		existing(event)
+		if completed, ok := event.(compact.CompletedEvent); ok {
+			a.core.ObserveActiveSummary(completed.SummaryID)
+		}
+		if existing != nil {
+			existing(event)
+		}
 		if a.onCompact != nil {
 			a.onCompact(event)
 		}

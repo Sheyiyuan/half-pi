@@ -51,5 +51,6 @@ func (c *Core) PrepareRemoteTool(ctx context.Context, invocation coreexec.Invoca
 		invocation.Purpose = purpose
 		invocation.PurposeIncomplete = invocation.PurposeIncomplete || incomplete
 	}
+	invocation.ValidateTransformed = bindFileInvocation(invocation.Tool, invocation.Args)
 	return runtime.PrepareExternal(ctx, invocation, definition, digest)
 }

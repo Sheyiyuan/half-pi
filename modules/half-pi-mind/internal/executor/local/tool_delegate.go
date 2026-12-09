@@ -12,6 +12,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "delegation"},
 		Name:        delegation.ToolName,
 		Description: "接纳一条只读委派，立即返回委派 ID。目标设备与证据由用户为本次 Chat 选定。",
 		Parameters: &executor.ObjectSchema{

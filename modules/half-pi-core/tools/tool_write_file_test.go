@@ -35,7 +35,7 @@ func TestWriteFileProducesBoundedDiff(t *testing.T) {
 		t.Fatal(err)
 	}
 	small := runWriteFile(t, path, "new\n")
-	if !small.Success || len(small.Blocks) != 1 || !strings.Contains(small.Blocks[0].Content, "-old") {
+	if !small.Success || len(small.Blocks) != 2 || !strings.Contains(small.Blocks[0].Content, "-old") {
 		t.Fatalf("small overwrite = %+v", small)
 	}
 
@@ -47,7 +47,7 @@ func TestWriteFileProducesBoundedDiff(t *testing.T) {
 	if !result.Success {
 		t.Fatalf("large overwrite failed: %+v", result)
 	}
-	if len(result.Blocks) != 1 || len(result.Blocks[0].Warnings) != 1 || result.Blocks[0].Warnings[0] != "diff_unavailable" {
+	if len(result.Blocks) != 2 || len(result.Blocks[0].Warnings) != 1 || result.Blocks[0].Warnings[0] != "diff_unavailable" {
 		t.Fatalf("large overwrite blocks = %+v", result.Blocks)
 	}
 }

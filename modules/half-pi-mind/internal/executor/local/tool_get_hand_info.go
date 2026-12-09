@@ -14,6 +14,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "hand", ReadOnly: true, Idempotent: true},
 		Name:        "get_hand_info",
 		Description: "获取指定或全部 Hand 的详细信息（含可用工具列表）。不传 hand_id 时查询全部在线 Hand。",
 		Parameters: &executor.ObjectSchema{
