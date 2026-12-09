@@ -9,6 +9,8 @@ import { UIPrefsProvider } from "../sdk/uiPrefs";
 import { access, emptyTimeline, modelCatalog, phaseConversation, phaseOnline, projectFixture, sdkFixture, usageFixture } from "./fixture";
 
 const features = [FaceFeature.Models, FaceFeature.Projects, FaceFeature.Settings, FaceFeature.ChatUsage];
+const reviewModelLabel = "AI 审批模型（AI 复核模式使用）";
+const followConversationLabel = "跟随当前会话模型（默认）";
 
 function setup(initialSection: SettingsSection = "general", initial: Parameters<typeof sdkFixture>[0] = {}, mobile = false) {
   const fixture = sdkFixture({
@@ -142,13 +144,46 @@ test("changes global and current modes separately and disables current changes w
   expect(global.getByRole("button", { name: /^自动放行/ })).toBeEnabled();
 });
 
+test("selects a configured review model and can reset it to follow the current conversation", async () => {
+  const { user, settings } = setup("security");
+  const select = screen.getByRole("combobox", { name: reviewModelLabel });
+  expect(select).toHaveTextContent(followConversationLabel);
+  expect(select).toHaveAccessibleDescription("AI 复核模式下发起独立、无工具、关闭思考的隔离审核请求；遇风险或异常自动升级为人工确认。");
+
+  await user.click(select);
+  await user.click(screen.getByRole("option", { name: "Fast" }));
+  expect(settings.update).toHaveBeenLastCalledWith({ review_model_id: "fast" });
+  expect(select).toHaveTextContent("Fast");
+  const global = within(screen.getByRole("region", { name: "全局新对话默认安全模式" }));
+  expect(global.getByRole("button", { name: /^标准/, pressed: true })).toBeVisible();
+  await user.click(global.getByRole("button", { name: /^严格/ }));
+  expect(select).toHaveTextContent("Fast");
+
+  await user.click(select);
+  await user.click(screen.getByRole("option", { name: followConversationLabel }));
+  expect(settings.update).toHaveBeenLastCalledWith({ review_model_id: "" });
+  expect(select).toHaveTextContent(followConversationLabel);
+});
+
+test("displays the configured review model ID while it is absent from the catalog", () => {
+  const { patch } = setup("security", {
+    modelCatalog: undefined,
+    workspaceSettings: { default_mode: "review", can_manage: true, review_model_id: "fast" },
+  });
+  const select = screen.getByRole("combobox", { name: reviewModelLabel });
+  expect(select).toHaveTextContent(/^fast$/);
+  act(() => patch({ modelCatalog }));
+  expect(select).toHaveTextContent(/^Fast$/);
+});
+
 test("keeps security and projects read-only when permissions are missing and shows capability notices", async () => {
   const { user, patch } = setup("security", {
     capabilities: access(["face:sessions:read"], features),
     workspaceSettings: { default_mode: "normal", can_manage: false },
   });
-  expect(screen.getByText("修改全局默认模式需要 face:models:manage 权限")).toBeVisible();
+  expect(screen.getByText("修改全局默认模式和 AI 审批模型需要 face:models:manage 权限")).toBeVisible();
   expect(screen.getByRole("button", { name: /^自动放行/ })).toBeDisabled();
+  expect(screen.getByRole("combobox", { name: reviewModelLabel })).toBeDisabled();
   expect(screen.getByRole("button", { name: "放行" })).toBeDisabled();
   await user.click(screen.getByRole("tab", { name: "项目管理" }));
   expect(screen.queryByRole("button", { name: "新建项目" })).toBeNull();

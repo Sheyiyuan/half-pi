@@ -1,7 +1,7 @@
 import { TransportError, type MindTransport, type EventStreamListener } from "../transport/transport.js";
 import type { CommandPayload, CommandType } from "../protocol/validators.js";
 import { FaceFeature as F, MAX_CHAT_STREAM_BYTES, MAX_CHAT_STREAM_CHUNKS, MAX_THINKING_STREAM_BYTES,
-  MAX_THINKING_STREAM_CHUNKS, type FaceCapabilitiesResult, type FaceScope } from "../protocol/wire.js";
+  MAX_THINKING_STREAM_CHUNKS, type FaceCapabilitiesResult, type FaceScope, type FaceSettingsResult } from "../protocol/wire.js";
 import { MIND_ALWAYS_ON_FEATURES } from "../engine/capabilities.js";
 
 export const time = "2026-12-08T01:00:00Z";
@@ -44,6 +44,7 @@ export class MockMindTransport implements MindTransport {
   capFeatures: string[] = [...MIND_ALWAYS_ON_FEATURES, ...features];
   principal = "principal";
   snapshot: Record<string, unknown> = snapshots;
+  workspaceSettings: Omit<FaceSettingsResult, "can_manage"> = { default_mode: "normal" };
   hasCredentials = false;
   openErrors: TransportError[] = [];
 
@@ -91,7 +92,17 @@ export class MockMindTransport implements MindTransport {
       case "face.hand.list": this.result(call, { hands: [] }); break;
       case "face.project.list": this.result(call, { projects: [] }); break;
       case "face.report.list": this.result(call, { reports: [], has_more: false }); break;
-      case "face.settings.get": this.result(call, { default_mode: "normal", can_manage: this.scopes.includes("face:models:manage") }); break;
+      case "face.settings.get":
+      case "face.settings.set":
+        if (type === "face.settings.set") {
+          const { default_mode, review_model_id } = payload as CommandPayload<"face.settings.set">;
+          this.workspaceSettings = {
+            default_mode: default_mode ?? this.workspaceSettings.default_mode,
+            review_model_id: (review_model_id ?? this.workspaceSettings.review_model_id) || undefined,
+          };
+        }
+        this.result(call, { ...this.workspaceSettings, can_manage: this.scopes.includes("face:models:manage") });
+        break;
       default: this.result(call);
     }
   }

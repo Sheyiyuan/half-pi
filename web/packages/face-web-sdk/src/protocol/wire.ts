@@ -330,10 +330,18 @@ export type FaceProjectDelete = Infer<typeof FaceProjectDelete>;
 export const FaceSettingsGet = object({ request_id: nonempty });
 export type FaceSettingsGet = Infer<typeof FaceSettingsGet>;
 
-export const FaceSettingsSet = object({ request_id: nonempty, default_mode: FaceSecurityMode });
+export const FaceSettingsSet = object({
+  request_id: nonempty,
+  default_mode: optional(FaceSecurityMode),
+  review_model_id: optional(str),
+});
 export type FaceSettingsSet = Infer<typeof FaceSettingsSet>;
 
-export const FaceSettingsResult = object({ default_mode: FaceSecurityMode, can_manage: bool });
+export const FaceSettingsResult = object({
+  default_mode: FaceSecurityMode,
+  review_model_id: optional(str),
+  can_manage: bool,
+});
 export type FaceSettingsResult = Infer<typeof FaceSettingsResult>;
 export type FaceWorkspaceSettingsResult = FaceSettingsResult;
 

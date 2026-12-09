@@ -650,6 +650,8 @@ export class ProjectsActions {
   };
 }
 
+export type FaceSettingsUpdate = { default_mode?: FaceSecurityMode; review_model_id?: string };
+
 export class SettingsActions {
   private request = 0;
   private appliedRequest = 0;
@@ -671,9 +673,10 @@ export class SettingsActions {
     return this.save(this.engine.data("settings.get", {}));
   }
 
-  readonly update = async (defaultMode: FaceSecurityMode) => {
+  readonly update = async (patch: FaceSecurityMode | FaceSettingsUpdate) => {
     this.engine.ready("face:models:manage", F.Settings);
-    return this.save(this.engine.data("settings.set", { default_mode: defaultMode }));
+    const body: FaceSettingsUpdate = typeof patch === "string" ? { default_mode: patch } : patch;
+    return this.save(this.engine.data("settings.set", body));
   };
 
   private async save(reply: Promise<FaceSettingsResult>) {

@@ -341,6 +341,8 @@ const commandChecks: CommandChecks = {
   "face.model.default.set": v => validModelLabel(v.model_id),
   "face.project.upsert": validProjectFields,
   "face.project.delete": v => validModelLabel(v.id),
+  "face.settings.set": v =>
+    (v.default_mode !== undefined || v.review_model_id !== undefined) && validOptionalLabel(v.review_model_id),
   "face.conversation.create": v => validOptionalLabel(v.project_id),
   "face.conversation.settings.set": v =>
     (v.model_id !== undefined || v.reasoning_effort !== undefined || v.context_window !== undefined ||
@@ -397,6 +399,8 @@ const checks: Checks = {
   "provider.test": v => !!v.message && utf8Bytes(v.message) <= 1024,
   "project.list": v => v.projects.every(validProject),
   "project.upsert": validProject,
+  "settings.get": v => validOptionalLabel(v.review_model_id),
+  "settings.set": v => validOptionalLabel(v.review_model_id),
   "conversation.list": v => v.conversations.every(c => validOptionalLabel(c.project_id)),
   "conversation.create": v => validOptionalLabel(v.conversation.project_id),
   "conversation.rename": v => validOptionalLabel(v.conversation.project_id),

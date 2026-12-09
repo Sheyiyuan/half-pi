@@ -171,7 +171,7 @@ describe("Project and settings protocol", () => {
     expect(validateResultData("project.upsert", { ...project, id: "" })).toBe(false);
   });
 
-  it("validates settings capabilities, security modes and optional conversation project labels", () => {
+  it("validates workspace settings patches and results", () => {
     expect(validateCommand("face.settings.get", meta)).toBe(true);
     expect(validateCommand("face.settings.get", { ...meta, default_mode: "review" })).toBe(false);
     for (const default_mode of ["strict", "normal", "review", "yolo"]) {
@@ -180,10 +180,27 @@ describe("Project and settings protocol", () => {
       expect(validateResultData("settings.get", { default_mode, can_manage: true })).toBe(true);
       expect(validateResultData("settings.set", { default_mode, can_manage: false })).toBe(true);
     }
-    expect(validateCommand("face.settings.set", { ...meta, default_mode: "trust" })).toBe(false);
+    expect(validateCommand("face.settings.set", { ...meta, default_mode: "review", review_model_id: "review-model" })).toBe(true);
+    expect(validateCommand("face.settings.set", meta)).toBe(false);
+    for (const default_mode of ["", "trust"]) {
+      expect(validateCommand("face.settings.set", { ...meta, default_mode, review_model_id: "review-model" })).toBe(false);
+    }
+    for (const review_model_id of ["review-model", ""]) {
+      expect(validateCommand("face.settings.set", { ...meta, review_model_id })).toBe(true);
+      expect(validateResultData("settings.get", { default_mode: "normal", review_model_id, can_manage: true })).toBe(true);
+      expect(validateResultData("settings.set", { default_mode: "normal", review_model_id, can_manage: false })).toBe(true);
+    }
+    for (const review_model_id of [" model", "model\u001f", "界".repeat(86), 1, null]) {
+      expect(validateCommand("face.settings.set", { ...meta, review_model_id })).toBe(false);
+      expect(validateCommand("face.settings.set", { ...meta, review_model_id, default_mode: "review" })).toBe(false);
+      expect(validateResultData("settings.get", { default_mode: "normal", review_model_id, can_manage: true })).toBe(false);
+      expect(validateResultData("settings.set", { default_mode: "normal", review_model_id, can_manage: false })).toBe(false);
+    }
     expect(validateResultData("settings.get", { default_mode: "normal" })).toBe(false);
     expect(validateResultData("settings.set", { default_mode: "", can_manage: false })).toBe(false);
+  });
 
+  it("validates conversation security modes and optional project labels", () => {
     const settingsCommand = { ...meta, conversation_id: "conv" };
     expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, mode: "review" })).toBe(true);
     expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, mode: "" })).toBe(false);
@@ -348,6 +365,7 @@ describe("Workspace reconciliation and actions", () => {
     await expect(sdk.settings.refresh()).resolves.toEqual({ default_mode: "normal", can_manage: false });
     await expect(sdk.projects.refresh()).resolves.toEqual([]);
     await expect(sdk.settings.update("strict")).rejects.toMatchObject({ code: "not_permitted" });
+    await expect(sdk.settings.update({ review_model_id: "review-model" })).rejects.toMatchObject({ code: "not_permitted" });
     await expect(sdk.projects.upsert({ name: "Project", workspaces: [] })).rejects.toMatchObject({ code: "not_permitted" });
     await expect(sdk.projects.delete(project.id)).rejects.toMatchObject({ code: "not_permitted" });
     await expect(sdk.conversations.create()).rejects.toMatchObject({ code: "not_permitted" });
@@ -358,8 +376,6 @@ describe("Workspace reconciliation and actions", () => {
   it("reads workspace settings with chat scope and updates the stored default with manage scope", async () => {
     const { sdk, transport } = setup();
     transport.scopes = ["face:chat", "face:models:manage"];
-    transport.overrides.set("face.settings.set", call =>
-      transport.result(call, { default_mode: call.payload.default_mode, can_manage: true }));
     await sdk.connect(credentials);
     expect(sdk.getState().workspaceSettings).toEqual({ default_mode: "normal", can_manage: true });
     await expect(sdk.settings.update("yolo")).resolves.toEqual({ default_mode: "yolo", can_manage: true });
@@ -374,5 +390,41 @@ describe("Workspace reconciliation and actions", () => {
     await vi.waitFor(() => expect(sdk.getState().mindStatus).toBe("ready"));
     expect(sdk.getState().workspaceSettings).toBeUndefined();
     await expect(sdk.settings.refresh()).rejects.toMatchObject({ code: "not_permitted" });
+  });
+
+  it("applies partial workspace settings patches and synchronizes the review model on refresh and reset", async () => {
+    const { sdk, transport } = setup();
+    transport.scopes = ["face:sessions:read", "face:models:manage"];
+    transport.workspaceSettings = { default_mode: "review", review_model_id: "previous-model" };
+    await sdk.connect(credentials);
+    expect(sdk.getState().workspaceSettings).toEqual({ default_mode: "review", review_model_id: "previous-model", can_manage: true });
+
+    const pinned = { default_mode: "review", review_model_id: "review-model", can_manage: true };
+    await expect(sdk.settings.update({ review_model_id: "review-model" })).resolves.toEqual(pinned);
+    expect(transport.last("face.settings.set").payload).toEqual({ request_id: expect.any(String), review_model_id: "review-model" });
+    expect(sdk.getState().workspaceSettings).toEqual(pinned);
+
+    await expect(sdk.settings.update("strict")).resolves.toEqual({ ...pinned, default_mode: "strict" });
+    expect(transport.last("face.settings.set").payload).toEqual({ request_id: expect.any(String), default_mode: "strict" });
+    await expect(sdk.settings.update({ default_mode: "normal", review_model_id: "other-model" })).resolves.toEqual({
+      ...pinned, default_mode: "normal", review_model_id: "other-model",
+    });
+
+    transport.workspaceSettings = { ...transport.workspaceSettings, review_model_id: "external-model" };
+    const refreshed = { default_mode: "normal", review_model_id: "external-model", can_manage: true };
+    await expect(sdk.settings.refresh()).resolves.toEqual(refreshed);
+    expect(sdk.getState().workspaceSettings).toEqual(refreshed);
+
+    const reset = { default_mode: "normal", can_manage: true };
+    await expect(sdk.settings.update({ review_model_id: "" })).resolves.toEqual(reset);
+    expect(transport.last("face.settings.set").payload).toEqual({ request_id: expect.any(String), review_model_id: "" });
+    expect(sdk.getState().workspaceSettings).toEqual(reset);
+    await expect(sdk.settings.refresh()).resolves.toEqual(reset);
+
+    const sent = transport.sent.length;
+    await expect(sdk.settings.update({})).rejects.toMatchObject({ code: "invalid_command" });
+    await expect(sdk.settings.update({ review_model_id: " invalid" })).rejects.toMatchObject({ code: "invalid_command" });
+    expect(transport.sent).toHaveLength(sent);
+    expect(sdk.getState().workspaceSettings).toEqual(reset);
   });
 });

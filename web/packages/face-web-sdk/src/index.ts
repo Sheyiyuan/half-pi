@@ -18,7 +18,7 @@ export type { ConnectCredentials, MindTransport, EventStreamListener, TransportE
 export type { BroadcastChannelFactory, TabChannel } from "./engine/tabs.js";
 export type { ExtensionRuntimeContext, FaceCapabilities, FaceSDKExtension } from "./extensions/registry.js";
 export type { FaceSDKState, ChatStream, Draft, Notice, Diagnostic } from "./stores/state.js";
-export type { WorkWatchOptions } from "./stores/actions.js";
+export type { FaceSettingsUpdate, WorkWatchOptions } from "./stores/actions.js";
 export type { ChatOptions } from "./stores/chat.js";
 export type { FaceWebSDKOptions, SessionInfo };
 export { MIND_ALWAYS_ON_FEATURES, WEB_OPT_IN_FEATURES } from "./engine/capabilities.js";

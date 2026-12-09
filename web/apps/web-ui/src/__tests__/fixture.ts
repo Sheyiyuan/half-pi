@@ -67,8 +67,10 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
   };
   const settings = {
     refresh: vi.fn<FaceWebSDK["settings"]["refresh"]>(async () => state.workspaceSettings ?? { default_mode: "normal", can_manage: false }),
-    update: vi.fn<FaceWebSDK["settings"]["update"]>(async default_mode => {
-      const result = { default_mode, can_manage: true };
+    update: vi.fn<FaceWebSDK["settings"]["update"]>(async input => {
+      const settingsPatch = typeof input === "string" ? { default_mode: input } : input;
+      const current = state.workspaceSettings ?? { default_mode: "normal", can_manage: true };
+      const result = { ...current, ...settingsPatch };
       patch({ workspaceSettings: result });
       return result;
     }),
