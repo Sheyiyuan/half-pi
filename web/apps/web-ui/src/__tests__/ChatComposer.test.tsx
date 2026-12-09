@@ -64,14 +64,20 @@ test("停止后等待终态，仍可编辑下一条草稿", async () => {
   expect(send).not.toHaveBeenCalled();
 });
 
-test("shows provider-native reasoning defaults and legacy context presets", () => {
+test("shows provider-native reasoning defaults and legacy context presets", async () => {
   const models = modelCatalog.models.map(({ default_reasoning_effort, context_window_options, ...model }) => model);
+  const onChange = vi.fn();
+  const user = userEvent.setup();
   renderComposer({ controls: <ComposerModelControls catalog={{ ...modelCatalog, models }} disabled={false}
-    onChange={vi.fn()} onOpenModels={vi.fn()} /> });
-  expect(screen.getByRole("option", { name: "默认 (模型自动)" })).toHaveProperty("selected", true);
-  expect(screen.getByRole("option", { name: "默认 (128K)" })).toHaveProperty("selected", true);
-  expect(screen.getByRole("option", { name: "32K" })).toHaveValue("32768");
-  expect(screen.getByRole("option", { name: "最高" })).toHaveValue("max");
+    onChange={onChange} onOpenModels={vi.fn()} /> });
+  await user.click(screen.getByRole("combobox", { name: "思考强度" }));
+  expect(screen.getByRole("option", { name: "默认 (模型自动)" })).toHaveAttribute("aria-selected", "true");
+  await user.click(screen.getByRole("option", { name: "最高" }));
+  expect(onChange).toHaveBeenCalledWith({ reasoning_effort: "max" });
+  await user.click(screen.getByRole("combobox", { name: "上下文大小" }));
+  expect(screen.getByRole("option", { name: "默认 (128K)" })).toHaveAttribute("aria-selected", "true");
+  await user.click(screen.getByRole("option", { name: "32K" }));
+  expect(onChange).toHaveBeenCalledWith({ context_window: 32768 });
 });
 
 test("shows a muted reasoning hint when model editing is unavailable", () => {

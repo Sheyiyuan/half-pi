@@ -10,18 +10,11 @@ export function DetailOverlay({ title, onBack, children, scrollRef }: {
   scrollRef?: Ref<HTMLDivElement>;
 }) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null);
-  // Keep the sheet in the workbench's viewport scope and any enclosing native modal.
+  // Keep the sheet in the workbench's viewport scope.
   return <div ref={setContainer} className="contents">
     {container && <Sheet open onOpenChange={open => { if (!open) onBack(); }}>
-      <SheetContent side="full" container={container} className="top-[var(--hp-viewport-top,0px)] overflow-hidden"
-        onEscapeKeyDown={event => {
-          // Legacy confirmations in the sheet still own Escape while their native modal is open.
-          const modal = event.target instanceof Element ? event.target.closest<HTMLDialogElement>("dialog[open]") : null;
-          if (modal && container.contains(modal)) {
-            event.preventDefault();
-            modal.dispatchEvent(new Event("cancel", { cancelable: true }));
-          }
-        }}>
+      <SheetContent side="full" container={container} aria-describedby={undefined}
+        className="top-[var(--hp-viewport-top,0px)] overflow-hidden">
         <header className={cn("flex min-h-12 shrink-0 items-center gap-2.5 px-3", "border-b border-border")}>
           <SheetClose asChild><Button variant="quiet" data-initial-focus>← 返回</Button></SheetClose>
           <SheetTitle className="min-w-0 text-[15px]">{title}</SheetTitle>

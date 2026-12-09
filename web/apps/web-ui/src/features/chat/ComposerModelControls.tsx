@@ -1,6 +1,14 @@
 import type { FaceConversationSettingsResult, FaceReasoningEffort, FaceSDKState } from "@half-pi/face-web-sdk";
+import { Button } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { displayText } from "../../sdk/presentation";
 import { availableReasoningLevels, formatContextK, reasoningLabels } from "../models/modelPresentation";
+
+const defaultSelection = "__default__";
+const modelValuePrefix = "model:";
+const controlsClass = "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-border px-2 py-1 text-xs text-hp-text-secondary";
+const pill = "min-h-7 max-w-full gap-1 rounded-full bg-secondary px-2 py-0.5 text-xs tabular-nums hover:not-disabled:bg-accent [&>span]:truncate";
+const field = "flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap";
 
 const contextPresets = [32768, 65536, 131072, 262144, 524288, 1048576];
 const defaults: FaceConversationSettingsResult = { model_id: "", reasoning_effort: "", context_window: 0 };
@@ -12,9 +20,9 @@ export function ComposerModelControls({ catalog, settings = defaults, disabled, 
   onChange: (settings: Partial<FaceConversationSettingsResult>) => void;
   onOpenModels: (modelId?: string) => void;
 }) {
-  if (!catalog.models.length) return <div className="composer-controls composer-model-empty">
+  if (!catalog.models.length) return <div className={`${controlsClass} justify-between`}>
     <span>尚未配置可用模型</span>
-    <button type="button" className="button quiet" aria-haspopup="dialog" onClick={() => onOpenModels()}>前往模型配置</button>
+    <Button variant="quiet" size="sm" aria-haspopup="dialog" onClick={() => onOpenModels()}>前往模型配置</Button>
   </div>;
 
   const modelById = (id: string) => catalog.models.find(model => model.id === id);
@@ -41,30 +49,41 @@ export function ComposerModelControls({ catalog, settings = defaults, disabled, 
     });
   }
 
-  return <div className="composer-controls">
-    <label>模型
-      <select aria-label="模型" value={selected?.id ?? ""} disabled={disabled} onChange={event => changeModel(event.currentTarget.value)}>
-        <option value="">默认{defaultModel && ` · ${displayText(defaultModel.name)}`}</option>
-        {catalog.models.map(model => <option key={model.id} value={model.id}>{displayText(model.name)}</option>)}
-      </select>
-    </label>
-    {effective?.supports_reasoning && <label>思考强度
-      <select aria-label="思考强度" value={compatibleEffort} disabled={disabled}
-        onChange={event => onChange({ reasoning_effort: event.currentTarget.value as FaceReasoningEffort })}>
-        <option value="">默认 ({effective.default_reasoning_effort ? reasoningLabels[effective.default_reasoning_effort] : "模型自动"})</option>
-        {levels.map(level => <option key={level} value={level}>{reasoningLabels[level]}</option>)}
-      </select>
-    </label>}
+  return <div className={controlsClass}>
+    <div className={field}>模型
+      <Select value={selected ? modelValuePrefix + selected.id : defaultSelection} disabled={disabled}
+        onValueChange={value => changeModel(value === defaultSelection ? "" : value.slice(modelValuePrefix.length))}>
+        <SelectTrigger className={pill} aria-label="模型"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value={defaultSelection}>默认{defaultModel && ` · ${displayText(defaultModel.name)}`}</SelectItem>
+          {catalog.models.map(model => <SelectItem key={model.id} value={modelValuePrefix + model.id}>{displayText(model.name)}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
+    {effective?.supports_reasoning && <div className={field}>思考强度
+      <Select value={compatibleEffort || defaultSelection} disabled={disabled}
+        onValueChange={value => onChange({ reasoning_effort: value === defaultSelection ? "" : value as FaceReasoningEffort })}>
+        <SelectTrigger className={pill} aria-label="思考强度"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value={defaultSelection}>
+            默认 ({effective.default_reasoning_effort ? reasoningLabels[effective.default_reasoning_effort] : "模型自动"})
+          </SelectItem>
+          {levels.map(level => <SelectItem key={level} value={level}>{reasoningLabels[level]}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>}
     {effective && !effective.supports_reasoning && (catalog.can_manage && !disabled ?
-      <button type="button" className="button quiet composer-reasoning-settings" aria-haspopup="dialog"
-        onClick={() => onOpenModels(effective.id)}>思考: 未启用</button> :
-      <span className="composer-reasoning-unavailable">不支持思考</span>)}
-    {contextWindow > 0 && <label>上下文
-      <select aria-label="上下文大小" value={context} disabled={disabled}
-        onChange={event => onChange({ context_window: Number(event.currentTarget.value) })}>
-        <option value={0}>默认 ({formatContextK(contextWindow)})</option>
-        {contexts.map(size => <option key={size} value={size}>{formatContextK(size)}</option>)}
-      </select>
-    </label>}
+      <Button variant="quiet" size="sm" className="text-xs" aria-haspopup="dialog"
+        onClick={() => onOpenModels(effective.id)}>思考: 未启用</Button> :
+      <span className="text-hp-text-muted">不支持思考</span>)}
+    {contextWindow > 0 && <div className={field}>上下文
+      <Select value={String(context)} disabled={disabled} onValueChange={value => onChange({ context_window: Number(value) })}>
+        <SelectTrigger className={pill} aria-label="上下文大小"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          <SelectItem value="0">默认 ({formatContextK(contextWindow)})</SelectItem>
+          {contexts.map(size => <SelectItem key={size} value={String(size)}>{formatContextK(size)}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>}
   </div>;
 }

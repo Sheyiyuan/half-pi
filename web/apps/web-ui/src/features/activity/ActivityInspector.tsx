@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { DetailOverlay } from "../../layouts/DetailOverlay";
-import { FocusTrap } from "../../layouts/FocusTrap";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { useFaceState } from "../../sdk/SDKProvider";
 import { ApprovalCard } from "../approvals/ApprovalCard";
 import { WorkDetail } from "../work/WorkPanel";
@@ -49,6 +50,7 @@ export function ActivityInspector({ navigation, mobile, onOpenConversation }: {
   const state = useFaceState();
   const target = navigation.active?.target;
   const title = target && titles[target.kind];
+  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const detail = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const { back, open, restore } = navigation;
@@ -70,7 +72,7 @@ export function ActivityInspector({ navigation, mobile, onOpenConversation }: {
   }, [target, restore]);
 
   if (!target || !title) return null;
-  const content = <div className="activity-detail-content" key={JSON.stringify(target)}>
+  const content = <div className="min-w-0" key={JSON.stringify(target)}>
     {!showActivity(state, target.kind) ? <p>当前身份没有查看此详情的权限。</p> : (() => {
       switch (target.kind) {
         case "approval": return <ApprovalCard approvalId={target.id} conversationId={target.conversationId}
@@ -84,15 +86,21 @@ export function ActivityInspector({ navigation, mobile, onOpenConversation }: {
   </div>;
 
   if (mobile) return target.kind === "approval"
-    ? <FocusTrap label={title} className="bottom-sheet" onClose={back}>
-      <div ref={detail} className="detail-scroll" data-scroll-anchor tabIndex={-1}>
-        <button type="button" className="button quiet" onClick={back}>关闭审批详情</button>{content}
-      </div>
-    </FocusTrap>
+    ? <div ref={setPortal} className="contents">
+      {portal && <Sheet open onOpenChange={isOpen => { if (!isOpen) back(); }}>
+        <SheetContent side="bottom" container={portal} aria-label={title} aria-describedby={undefined}>
+          <SheetTitle className="sr-only">{title}</SheetTitle>
+          <div ref={detail} className="min-h-0 overflow-auto overscroll-contain p-4" data-scroll-anchor tabIndex={-1}>
+            <Button variant="quiet" size="sm" className="mb-2" onClick={back}>关闭审批详情</Button>
+            {content}
+          </div>
+        </SheetContent>
+      </Sheet>}
+    </div>
     : <DetailOverlay title={title} onBack={back} scrollRef={detail}>{content}</DetailOverlay>;
   return <section className="rail-detail" aria-label={title}>
     <header className="panel-header detail-header">
-      <button ref={backButton} type="button" className="button quiet" onClick={back}>← 返回</button>
+      <Button ref={backButton} variant="quiet" size="sm" onClick={back}>← 返回</Button>
       <h2>{title}</h2>
     </header>
     <div ref={detail} className="panel-body" data-scroll-anchor tabIndex={-1}>{content}</div>

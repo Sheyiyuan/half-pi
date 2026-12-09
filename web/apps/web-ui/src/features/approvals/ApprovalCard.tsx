@@ -1,3 +1,5 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { Slot } from "../../extensions/slots";
@@ -49,7 +51,7 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
   const available = ready(state);
   useLayoutEffect(() => {
     if (!autoFocusHeading) return;
-    const openDialog = document.activeElement?.closest("dialog[open]");
+    const openDialog = document.activeElement?.closest('[role="dialog"], dialog[open]');
     if (!openDialog || openDialog.contains(heading.current)) heading.current?.focus({ preventScroll: true });
   }, [approvalId, autoFocusHeading]);
   useEffect(() => {
@@ -78,16 +80,16 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
     }
   }
 
-  return <article className="approval-card" aria-labelledby={headingId}>
-    <header className="approval-header">
-      <h3 ref={heading} id={headingId} tabIndex={-1} data-initial-focus>
+  return <article className="grid min-w-0 gap-3 rounded-md border border-border border-s-[3px] border-s-hp-warning bg-card p-3 shadow-xs" aria-labelledby={headingId}>
+    <header className="grid justify-items-start gap-1">
+      <h3 ref={heading} id={headingId} className="text-base font-semibold" tabIndex={-1} data-initial-focus>
         {request?.delegation || resolution?.delegation ? "委派证据单次审批" : request && !status ? "待单次审批" : "单次审批"}
       </h3>
       {seconds !== undefined && !ruling && !race && <p className="evidence-caption">
         <span className="numeric">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span> · 以 Mind 裁决为准
       </p>}
-      {conversation && onOpen && <button className="button quiet conversation-link" type="button"
-        onClick={() => onOpen(conversationId)} disabled={!ready(state)}>{displayText(conversation.name || "未命名对话")}</button>}
+      {conversation && onOpen && <Button variant="quiet" size="sm" className="max-w-full text-start whitespace-normal text-hp-accent-text"
+        onClick={() => onOpen(conversationId)} disabled={!ready(state)}>{displayText(conversation.name || "未命名对话")}</Button>}
       {visible && <Slot name="approval-card-role-context" context={{ conversationId, approvalId }} />}
     </header>
     {request && <>
@@ -102,15 +104,15 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
       {summary && <VerificationMetadata summary argsDigest={request.args_digest} argsBytes={request.args_bytes} />}
     </>}
     {status ? <footer aria-live="polite" className="evidence-actions">
-      <span className="evidence-badge" data-tone={ruling?.startsWith("allow") ? "success" : "warning"}>{status}</span>
+      <Badge variant={ruling?.startsWith("allow") ? "success" : "warning"}>{status}</Badge>
       {race && resolution && <span className="evidence-caption">
         {resolution.decision.startsWith("allow") ? "已允许" : "已拒绝"}
       </span>}
       {(resolution || decision) && actor && <span className="evidence-caption">裁决者 {displayText(actor)}</span>}
     </footer> : request && canResolve ? <footer>
       <div className="evidence-actions">
-        <button className="button" type="button" disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("deny_once")}>拒绝本次</button>
-        <button className="button primary" type="button" disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("allow_once")}>仅允许本次</button>
+        <Button variant="default" disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("deny_once")}>拒绝本次</Button>
+        <Button variant="primary" disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("allow_once")}>仅允许本次</Button>
       </div>
       {(sending || card.submitting) && <p role="status">等待 Mind 确认…</p>}
     </footer> : <p className="panel-empty">{request ? "当前身份没有裁决此审批的权限。" : "当前没有可读的审批详情。"}</p>}

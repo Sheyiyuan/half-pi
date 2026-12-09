@@ -224,6 +224,11 @@
   --color-hp-danger: var(--hp-danger);
   --color-hp-danger-soft: var(--hp-danger-soft);
 
+  --color-hp-diff-add: var(--hp-diff-add-bg);
+  --color-hp-diff-add-foreground: var(--hp-diff-add-text);
+  --color-hp-diff-del: var(--hp-diff-del-bg);
+  --color-hp-diff-del-foreground: var(--hp-diff-del-text);
+
   --font-sans: var(--hp-font-sans);
   --font-mono: var(--hp-font-mono);
   --radius-xs: var(--hp-radius-xs);

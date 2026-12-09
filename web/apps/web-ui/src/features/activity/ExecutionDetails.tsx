@@ -1,3 +1,5 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
@@ -34,17 +36,17 @@ export function RunDetail({ target }: { target: ActivityTarget }) {
   return <div className="detail-stack">
     <p className="evidence-caption">前台执行 <code>{displayText(id)}</code></p>
     {run && <dl className="evidence-meta">
-      <dt>状态</dt><dd>{outcome(run.status)}</dd><dt>Hand</dt><dd>{displayText(run.hand_id)}</dd>
+      <dt>状态</dt><dd><Badge variant="secondary">{outcome(run.status)}</Badge></dd><dt>Hand</dt><dd>{displayText(run.hand_id)}</dd>
       <dt>工具</dt><dd><code>{displayText(run.tool)}</code></dd><dt>耗时</dt><dd className="numeric">{run.duration_ms} ms</dd>
     </dl>}
     {(can(state, "face:runs:output") && (progress.length > 0 || view?.gap)) && <SafeLogView label="前台进度"
       text={progress.map(chunk => `[${chunk.kind}] ${chunk.data}`).join("")} gap={view?.gap} summary={!showOutput} />}
-    {run && activeRun.has(run.status) && can(state, "face:runs:cancel") && <button type="button" className="button"
+    {run && activeRun.has(run.status) && can(state, "face:runs:cancel") && <Button size="sm" className="justify-self-start whitespace-normal"
       disabled={cancel.busy || requested || !available} onClick={() => void cancel.run(async () => {
         await sdk.executions.cancelRun(conversationId, id);
         setRequested(true);
         await sdk.executions.getRun(conversationId, id);
-      })}>取消执行</button>}
+      })}>取消执行</Button>}
     {run && (run.status === "cancel_requested" || (requested && activeRun.has(run.status)) || cancel.busy) &&
       <p role="status">等待取消确认…</p>}
     {(issue || cancel.issue) && <p className="form-error" role="status">{issue ?? cancel.issue}</p>}
@@ -126,14 +128,14 @@ export function TaskDetail({ target, openLog = target.evidence === "log", openRe
   return <div className="detail-stack">
     <p className="evidence-caption">后台任务 <code>{displayText(id)}</code></p>
     {task && <dl className="evidence-meta">
-      <dt>状态</dt><dd>{taskStatus(task)}</dd><dt>Hand</dt><dd>{displayText(task.hand_id)}</dd>
+      <dt>状态</dt><dd><Badge variant="secondary">{taskStatus(task)}</Badge></dd><dt>Hand</dt><dd>{displayText(task.hand_id)}</dd>
       <dt>工具</dt><dd><code>{displayText(task.tool)}</code></dd>
-      <dt>日志大小</dt><dd className="numeric">{task.log_bytes} B {task.truncated && <span className="evidence-badge">已截断</span>}</dd>
+      <dt>日志大小</dt><dd className="numeric">{task.log_bytes} B {task.truncated && <Badge variant="warning">已截断</Badge>}</dd>
     </dl>}
     <div className="evidence-actions">
-      <button type="button" className="button" disabled={!available || update.busy}
-        onClick={() => void update.run(() => sdk.executions.getTask(conversationId, id))}>刷新任务状态</button>
-      {task && !terminal && can(state, "face:tasks:cancel") && <button type="button" className="button"
+      <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || update.busy}
+        onClick={() => void update.run(() => sdk.executions.getTask(conversationId, id))}>刷新任务状态</Button>
+      {task && !terminal && can(state, "face:tasks:cancel") && <Button size="sm" className="justify-self-start whitespace-normal"
         disabled={!available || taskCancel.busy || waiting} onClick={() => void taskCancel.run(async () => {
           try {
             await sdk.executions.cancelTask(conversationId, id);
@@ -142,13 +144,13 @@ export function TaskDetail({ target, openLog = target.evidence === "log", openRe
             if (cancelUnconfirmed.has(errorCode(error))) setWaiting(true);
             throw error;
           }
-        }, code => cancelUnconfirmed.has(code) ? "暂未收到 Hand 确认，请查看任务状态。" : errorMessage(code))}>取消任务</button>}
+        }, code => cancelUnconfirmed.has(code) ? "暂未收到 Hand 确认，请查看任务状态。" : errorMessage(code))}>取消任务</Button>}
     </div>
     {(waiting || taskCancel.busy) && !terminal && <p role="status">等待 Hand 对账确认</p>}
     {(!terminal && taskCancel.issue || update.issue || issue) &&
       <p className="form-error" role="status">{(!terminal && taskCancel.issue) || update.issue || issue}</p>}
     <section className="evidence-section">
-      <button type="button" className="button" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>任务日志</button>
+      <Button size="sm" className="justify-self-start whitespace-normal" aria-expanded={showLog} onClick={() => setShowLog(!showLog)}>任务日志</Button>
       {showLog && <>
         {summary && !page && <p className="evidence-banner">摘要模式：仅可查看元数据</p>}
         {page && <>
@@ -157,31 +159,31 @@ export function TaskDetail({ target, openLog = target.evidence === "log", openRe
             bytes={page.data_bytes ?? page.next_offset - page.offset} digest={page.digest} truncated={page.truncated} summary={summary} />
         </>}
         <div className="evidence-actions">
-          {offsets.length > 1 && <button type="button" className="button" disabled={logRead.busy}
-            onClick={() => setOffsets(offsets.slice(0, -1))}>上一页日志</button>}
-          {page && !page.eof && page.next_offset > page.offset && <button type="button" className="button"
+          {offsets.length > 1 && <Button size="sm" className="justify-self-start whitespace-normal" disabled={logRead.busy}
+            onClick={() => setOffsets(offsets.slice(0, -1))}>上一页日志</Button>}
+          {page && !page.eof && page.next_offset > page.offset && <Button size="sm" className="justify-self-start whitespace-normal"
             disabled={logRead.busy || !available} onClick={() => void logRead.run(async () => {
               await sdk.executions.readTaskLog(conversationId, id, page.next_offset);
               setOffsets([...offsets, page.next_offset]);
-            })}>下一页日志</button>}
-          {(!page || (page.eof && !terminal)) && <button type="button" className="button" disabled={!available || logRead.busy}
+            })}>下一页日志</Button>}
+          {(!page || (page.eof && !terminal)) && <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || logRead.busy}
             onClick={() => void logRead.run(async () => {
               setLogIssue(undefined);
               await sdk.executions.readTaskLog(conversationId, id, offset);
-            })}>{page ? "刷新当前日志页" : "读取日志"}</button>}
+            })}>{page ? "刷新当前日志页" : "读取日志"}</Button>}
         </div>
         {(logRead.issue || logIssue) && <p className="form-error" role="status">{logRead.issue ?? logIssue}</p>}
       </>}
     </section>
     {resultAllowed && <section className="evidence-section">
-      <button type="button" className="button" aria-expanded={showResult} onClick={() => setShowResult(!showResult)}>结构化任务结果</button>
+      <Button size="sm" className="justify-self-start whitespace-normal" aria-expanded={showResult} onClick={() => setShowResult(!showResult)}>结构化任务结果</Button>
       {showResult && <>
         {result && (result.length ? <ResultBlocks blocks={result} /> : <p className="evidence-caption">没有结构化结果。</p>)}
-        {!result && resultIssue && <button type="button" className="button" disabled={!available || resultRead.busy}
+        {!result && resultIssue && <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || resultRead.busy}
           onClick={() => void resultRead.run(async () => {
             await sdk.executions.getTaskResult(conversationId, id);
             setResultIssue(undefined);
-          })}>重试读取任务结果</button>}
+          })}>重试读取任务结果</Button>}
         {(resultRead.issue || resultIssue) && <p className="form-error" role="status">{resultRead.issue ?? resultIssue}</p>}
       </>}
     </section>}

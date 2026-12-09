@@ -1,3 +1,5 @@
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { useEffect, useState } from "react";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { displayText, errorCode, errorMessage, ready, relativeTimestamp } from "../../sdk/presentation";
@@ -20,12 +22,12 @@ export function ReportRows({ rows, onOpen }: { rows: readonly { conversationId: 
     .sort((a, b) => Date.parse(b.report.created_at) - Date.parse(a.report.created_at) ||
       a.report.report_id.localeCompare(b.report.report_id));
   return unique.length > 0 && <ul className="activity-list">{unique.map(({ conversationId, report }) =>
-    <li key={report.report_id}><button type="button" className="activity-row"
+    <li key={report.report_id}><Button variant="quiet" className="activity-row"
       onClick={event => onOpen({ kind: "report", id: report.report_id, conversationId }, event.currentTarget)}>
-      <strong>{reportLabels[report.report_kind]}</strong><span className="item-status">{outcome(report.outcome)}</span>
+      <strong>{reportLabels[report.report_kind]}</strong><Badge variant="secondary">{outcome(report.outcome)}</Badge>
       <span className="item-detail">{report.needs_action ? "需关注 · " : ""}
         <time dateTime={report.created_at}>{relativeTimestamp(report.created_at)}</time></span>
-    </button></li>)}</ul>;
+    </Button></li>)}</ul>;
 }
 
 export function ReportsView({ conversationId, onOpen }: { conversationId: string; onOpen: OpenActivity }) {
@@ -48,8 +50,8 @@ export function ReportsView({ conversationId, onOpen }: { conversationId: string
   return <div className="detail-stack">
     {feed?.items.length ? <ReportRows rows={feed.items.map(report => ({ conversationId, report }))} onOpen={onOpen} /> :
       <p className="panel-empty">暂无已同步报告。</p>}
-    {feed?.olderCursor && <button type="button" className="button" disabled={!available || operation.busy}
-      onClick={() => void operation.run(() => sdk.reports.loadMore(conversationId))}>加载更多报告</button>}
+    {feed?.olderCursor && <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || operation.busy}
+      onClick={() => void operation.run(() => sdk.reports.loadMore(conversationId))}>加载更多报告</Button>}
     {(issue || operation.issue) && <p className="form-error" role="status">{operation.issue ?? issue}</p>}
   </div>;
 }
@@ -75,8 +77,8 @@ export function ReportDetail({ target, onOpen, onOpenConversation }: {
   }, [allowed, available, conversationId, hasReport, sdk]);
   if (!allowed) return <p>当前身份没有查看报告的权限。</p>;
   if (!report) return <div className="detail-stack"><p>当前页没有此报告。</p>
-    {state.reports[conversationId]?.olderCursor && <button type="button" className="button" disabled={!available || operation.busy}
-      onClick={() => void operation.run(() => sdk.reports.loadMore(conversationId))}>加载更多报告</button>}
+    {state.reports[conversationId]?.olderCursor && <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || operation.busy}
+      onClick={() => void operation.run(() => sdk.reports.loadMore(conversationId))}>加载更多报告</Button>}
     {(issue || operation.issue) && <p className="form-error" role="status">{operation.issue ?? issue}</p>}
   </div>;
 
@@ -100,18 +102,18 @@ export function ReportDetail({ target, onOpen, onOpenConversation }: {
         <dt>报告</dt><dd><code>{displayText(report.report_id)}</code></dd>
         <dt>提交时间</dt><dd><time dateTime={report.created_at}>{new Date(report.created_at).toLocaleString("zh-CN")}</time></dd>
       </dl>
-      {source && <button type="button" className="button" data-activity-link="source" onClick={event => onOpen(source, event.currentTarget)}>
+      {source && <Button size="sm" className="justify-self-start whitespace-normal" data-activity-link="source" onClick={event => onOpen(source, event.currentTarget)}>
         {kind === "task" ? "打开来源任务" : kind === "work" ? "打开来源 Work" : "打开来源审批"}
-      </button>}
+      </Button>}
     </section>
     <section className="evidence-section">
       <h3>底层证据可读性</h3>
       {links.length ? <><p className="evidence-caption">可请求以下证据，实际内容由 Mind 按当前权限返回。</p>
         <ul className="evidence-list">{links.map(({ ref, next }) => <li key={`${ref.kind}:${ref.id}`}>
-          <button type="button" className="button" data-activity-link={`${ref.kind}:${ref.id}`} onClick={event => onOpen(next, event.currentTarget)}>
+          <Button size="sm" className="justify-self-start whitespace-normal" data-activity-link={`${ref.kind}:${ref.id}`} onClick={event => onOpen(next, event.currentTarget)}>
             {ref.kind === "task_log" ? "查看日志" : ref.kind === "task_result" ? "查看任务结果" :
               ref.kind === "task_status" ? "查看任务状态" : "查看前台执行"} · {displayText(ref.id)}
-          </button>
+          </Button>
         </li>)}</ul></> : <p className="evidence-caption">当前投影没有可打开的证据。</p>}
     </section>
     {source && <section className="evidence-section report-source" aria-label="来源详情">

@@ -85,11 +85,33 @@ test("中屏活动抽屉关闭后归还焦点", async () => {
   const { sdk } = sdkFixture({ ...online, capabilities: access(["face:sessions:read", "face:approve"]) });
   render(<App sdk={sdk} />);
   const toggle = screen.getByRole("button", { name: "活动" });
-  await userEvent.click(toggle);
+  const user = userEvent.setup();
+  await user.click(toggle);
   const dialog = screen.getByRole("dialog", { name: "会话活动" });
-  expect(screen.getByRole("button", { name: "关闭活动" })).toHaveFocus();
-  dialog.dispatchEvent(new Event("cancel", { bubbles: true, cancelable: true }));
+  expect(within(dialog).getByRole("button", { name: "关闭活动" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(dialog).not.toBeInTheDocument();
   await waitFor(() => expect(toggle).toHaveFocus());
+});
+
+test("活动分类支持方向键以及 Home 和 End", async () => {
+  const { sdk } = sdkFixture({ ...online, capabilities: access(["face:sessions:read", "face:approve", "face:runs:read", "face:tasks:read"]) });
+  const user = userEvent.setup();
+  render(<App sdk={sdk} />);
+  await user.click(screen.getByRole("button", { name: "活动" }));
+  const tabs = within(screen.getByRole("tablist", { name: "活动分类" }));
+  const approval = tabs.getByRole("tab", { name: "审批" });
+  await user.click(approval);
+  await user.keyboard("{ArrowRight}");
+  expect(tabs.getByRole("tab", { name: "执行", selected: true })).toHaveFocus();
+  await user.keyboard("{End}");
+  const task = tabs.getByRole("tab", { name: "任务", selected: true });
+  expect(task).toHaveFocus();
+  expect(screen.getByRole("tabpanel", { name: "任务" })).toHaveAttribute("id", task.getAttribute("aria-controls"));
+  await user.keyboard("{Home}{ArrowLeft}");
+  expect(task).toHaveFocus();
+  await user.keyboard("{ArrowRight}");
+  expect(approval).toHaveFocus();
 });
 
 test.each([768, 1280])("从 %d px 缩到手机时关闭活动区，手机可主动重新打开", async startWidth => {
@@ -254,12 +276,15 @@ test("会话模型切换一起清除不兼容的覆盖值，保存期间停用�
   const user = userEvent.setup();
   render(<App sdk={{ ...sdk, models: { ...sdk.models, setConversationSettings } }} />);
   const modelSelect = screen.getByRole("combobox", { name: "模型" });
-  expect(within(modelSelect).getByRole("option", { name: "默认 · Reasoner" })).toHaveProperty("selected", true);
-  expect(screen.getByRole("combobox", { name: "思考强度" })).toHaveValue("high");
+  expect(screen.getByRole("combobox", { name: "思考强度" })).toHaveTextContent(/^高$/);
   const context = screen.getByRole("combobox", { name: "上下文大小" });
-  expect(within(context).getAllByRole("option").map(option => option.textContent)).toEqual(["默认 (128K)", "40K", "44K", "64K"]);
-  expect(context).toHaveValue("45056");
-  await user.selectOptions(modelSelect, "fast");
+  await user.click(context);
+  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认 (128K)", "40K", "44K", "64K"]);
+  expect(screen.getByRole("option", { name: "44K" })).toHaveAttribute("aria-selected", "true");
+  await user.keyboard("{Escape}");
+  await user.click(modelSelect);
+  expect(screen.getByRole("option", { name: "默认 · Reasoner" })).toHaveAttribute("aria-selected", "true");
+  await user.click(screen.getByRole("option", { name: "Fast" }));
   expect(setConversationSettings).toHaveBeenCalledWith("conv-1", { model_id: "fast", reasoning_effort: "", context_window: 0 });
   expect(modelSelect).toBeDisabled();
   await act(async () => save.resolve());
@@ -271,7 +296,9 @@ test("会话模型切换一起清除不兼容的覆盖值，保存期间停用�
   expect(within(form).getByLabelText("模型 ID")).toHaveValue("fast");
   expect(within(form).getByLabelText("支持思考")).not.toBeChecked();
   await user.click(within(dialog).getByRole("button", { name: "关闭模型配置" }));
-  expect(within(context).getAllByRole("option").map(option => option.textContent)).toEqual(["默认 (32K)"]);
+  await user.click(context);
+  expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认 (32K)"]);
+  await user.keyboard("{Escape}");
   act(() => patch({ mindStatus: "reconnecting" }));
   expect(modelSelect).toBeDisabled();
 });
@@ -283,16 +310,18 @@ test("本地草稿将设置交给首次发送并在创建新草稿时重置", as
   const user = userEvent.setup();
   render(<App sdk={{ ...sdk, chat: { ...sdk.chat, send }, models: { ...sdk.models, setConversationSettings } }} />);
   const reasoning = screen.getByRole("combobox", { name: "思考强度" });
-  expect(within(reasoning).getByRole("option", { name: "默认 (高)" })).toHaveProperty("selected", true);
-  await user.selectOptions(reasoning, "max");
-  await user.selectOptions(screen.getByRole("combobox", { name: "上下文大小" }), "65536");
+  await user.click(reasoning);
+  expect(screen.getByRole("option", { name: "默认 (高)" })).toHaveAttribute("aria-selected", "true");
+  await user.click(screen.getByRole("option", { name: "最高" }));
+  await user.click(screen.getByRole("combobox", { name: "上下文大小" }));
+  await user.click(screen.getByRole("option", { name: "64K" }));
   await user.type(screen.getByRole("textbox", { name: "消息" }), "试运行");
   await user.click(screen.getByRole("button", { name: "发送" }));
   expect(send).toHaveBeenCalledWith(undefined, { settings: { model_id: "", reasoning_effort: "max", context_window: 65536 } });
   expect(setConversationSettings).not.toHaveBeenCalled();
   act(() => patch({ selection: { id: "new-draft", isDraftNew: true } }));
-  expect(screen.getByRole("combobox", { name: "思考强度" })).toHaveValue("");
-  expect(screen.getByRole("combobox", { name: "上下文大小" })).toHaveValue("0");
+  expect(screen.getByRole("combobox", { name: "思考强度" })).toHaveTextContent("默认 (高)");
+  expect(screen.getByRole("combobox", { name: "上下文大小" })).toHaveTextContent("默认 (128K)");
 });
 
 test("手机导航和空目录提示能打开模型配置", async () => {
