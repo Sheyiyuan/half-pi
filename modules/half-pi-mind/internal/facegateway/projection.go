@@ -60,6 +60,9 @@ func (g *Gateway) snapshotForRequest(identity protocol.FaceIdentity, conversatio
 		ActiveRuns: activeRuns, Tasks: []protocol.TaskSummary{},
 		SnapshotVersion: g.version.Load(),
 	}
+	if view.models {
+		snapshot.ModelID, snapshot.ReasoningEffort, snapshot.ContextWindow = session.ModelID, session.ReasoningEffort, session.ContextWindow
+	}
 	if hasScope(identity, protocol.FaceScopeChat) {
 		snapshot.PendingChats = g.chats.activeChats(conversationID)
 	}
@@ -125,7 +128,8 @@ func projectMessage(message store.Message) protocol.FaceMessage {
 		content = protocol.FaceToolHistorySummary
 	}
 	return protocol.FaceMessage{
-		ID: message.ID, Role: message.Role, Content: content, RequestID: message.RequestID,
+		ReasoningContent: message.ReasoningContent,
+		ID:               message.ID, Role: message.Role, Content: content, RequestID: message.RequestID,
 		ToolID: message.ToolID, Seq: message.Seq, CreatedAt: message.CreatedAt,
 	}
 }

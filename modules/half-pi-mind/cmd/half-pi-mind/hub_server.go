@@ -74,6 +74,11 @@ func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Conf
 	if cfg.HandGRPCPort < 0 || cfg.HandGRPCPort > 65535 {
 		return nil, fmt.Errorf("server.hand_grpc_port must be between 0 and 65535")
 	}
+	face := newFaceHTTPGateway(wsHub)
+	handler, err := face.routes(cfg)
+	if err != nil {
+		return nil, err
+	}
 	listener, err := net.Listen("tcp", net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port)))
 	if err != nil {
 		return nil, fmt.Errorf("listen Face HTTPS endpoint: %w", err)
@@ -102,9 +107,8 @@ func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Conf
 		}
 	})
 	grpc_health_v1.RegisterHealthServer(handServer, health.NewServer())
-	face := newFaceHTTPGateway(wsHub)
 	server := &runningHubServer{
-		server:   &http.Server{Handler: face.routes(), TLSConfig: tlsConfig.Clone(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second},
+		server:   &http.Server{Handler: handler, TLSConfig: tlsConfig.Clone(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second},
 		listener: listener, errors: make(chan error, 2),
 		faceURL:    (&url.URL{Scheme: "https", Host: net.JoinHostPort(cfg.Host, port)}).String(),
 		face:       face,

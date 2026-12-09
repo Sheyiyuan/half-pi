@@ -83,16 +83,20 @@ func NewHTTPClient(caFile string) (*http.Client, error) {
 
 // Client 持有一条已认证的 Face 事件流，并通过 HTTPS 发送 command。
 type Client struct {
-	server      *url.URL
-	httpClient  *http.Client
-	credentials Credentials
-	ctx         context.Context
-	cancel      context.CancelFunc
-	body        io.ReadCloser
-	events      *EventReader
-	local       *protocol.Session
-	registered  protocol.Envelope
-	writeMu     sync.Mutex
+	server         *url.URL
+	httpClient     *http.Client
+	label          string
+	token          []byte
+	applicationKey []byte
+	ctx            context.Context
+	cancel         context.CancelFunc
+	body           io.ReadCloser
+	events         *EventReader
+	local          *protocol.Session
+	registered     protocol.Envelope
+	writeMu        sync.Mutex
+	closeOnce      sync.Once
+	closeErr       error
 }
 
 // Dial 建立已认证的 HTTPS Face 事件流并读取就绪消息。
@@ -111,11 +115,12 @@ func Dial(ctx context.Context, httpClient *http.Client, serverURL string, creden
 		ctx = context.Background()
 	}
 	ctx, cancel := context.WithCancel(ctx)
-	request, err := newRequest(ctx, http.MethodGet, server, EventsPath, credentials, nil)
+	request, err := newRequest(ctx, http.MethodGet, server, EventsPath, nil)
 	if err != nil {
 		cancel()
 		return nil, err
 	}
+	request.SetBasicAuth(credentials.Label, credentials.Token+"."+credentials.ApplicationKey)
 	request.Header.Set("Accept", EventStreamContentType)
 	timer := time.AfterFunc(requestTimeout, cancel)
 	defer timer.Stop()
@@ -169,7 +174,8 @@ func readSession(response *http.Response, credentials Credentials, server *url.U
 		return nil, err
 	}
 	return &Client{
-		server: server, httpClient: httpClient, credentials: credentials, ctx: ctx, cancel: cancel,
+		server: server, httpClient: httpClient, label: credentials.Label, ctx: ctx, cancel: cancel,
+		token: []byte(credentials.Token), applicationKey: []byte(credentials.ApplicationKey),
 		body: response.Body, events: events, local: local, registered: stamped,
 	}, nil
 }
@@ -179,18 +185,32 @@ func (client *Client) RegisteredEnvelope() protocol.Envelope { return client.reg
 
 // Send 将本地 command 的 JSON payload 发送到 HTTPS 操作路径。
 func (client *Client) Send(env protocol.Envelope) error {
+	return client.SendContext(client.ctx, env)
+}
+
+// SendContext 使用调用方上下文发送本地 command，连接关闭时同时取消请求。
+func (client *Client) SendContext(ctx context.Context, env protocol.Envelope) error {
 	path, ok := CommandPath(env.Type)
 	if !ok || len(env.Payload) > MaxPayloadBytes {
 		return fmt.Errorf("invalid Face command")
 	}
 	client.writeMu.Lock()
 	defer client.writeMu.Unlock()
-	ctx, cancel := context.WithTimeout(client.ctx, requestTimeout)
+	if err := client.ctx.Err(); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	request, err := newRequest(ctx, http.MethodPost, client.server, path, client.credentials, bytes.NewReader(env.Payload))
+	stop := context.AfterFunc(client.ctx, cancel)
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	request, err := newRequest(ctx, http.MethodPost, client.server, path, bytes.NewReader(env.Payload))
 	if err != nil {
 		return err
 	}
+	request.SetBasicAuth(client.label, string(client.token)+"."+string(client.applicationKey))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(SessionHeader, client.local.SessionID)
 	response, err := client.httpClient.Do(request)
@@ -216,21 +236,26 @@ func (client *Client) Read() (protocol.Envelope, error) {
 	return client.local.Stamp(protocol.Envelope{Type: typ, Payload: payload})
 }
 
-// Close 结束活动事件流及该 Face 的在途 HTTP 请求。
+// Close 结束活动事件流及在途请求，清零连接所持有的秘密。
 func (client *Client) Close() error {
-	client.cancel()
-	err := client.body.Close()
-	client.httpClient.CloseIdleConnections()
-	return err
+	client.closeOnce.Do(func() {
+		client.cancel()
+		client.closeErr = client.body.Close()
+		client.writeMu.Lock()
+		clear(client.token)
+		clear(client.applicationKey)
+		client.writeMu.Unlock()
+		client.httpClient.CloseIdleConnections()
+	})
+	return client.closeErr
 }
 
-func newRequest(ctx context.Context, method string, server *url.URL, path string, credentials Credentials, body io.Reader) (*http.Request, error) {
+func newRequest(ctx context.Context, method string, server *url.URL, path string, body io.Reader) (*http.Request, error) {
 	endpoint := *server
 	endpoint.Path = path
 	request, err := http.NewRequestWithContext(ctx, method, endpoint.String(), body)
 	if err != nil {
 		return nil, fmt.Errorf("create Face HTTPS request: %w", err)
 	}
-	request.SetBasicAuth(credentials.Label, credentials.Token+"."+credentials.ApplicationKey)
 	return request, nil
 }

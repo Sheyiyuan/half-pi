@@ -20,6 +20,10 @@ import (
 
 func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
 	switch env.Type {
+	case protocol.TypeFaceModelList, protocol.TypeFaceProviderUpsert, protocol.TypeFaceProviderDelete,
+		protocol.TypeFaceProviderTest, protocol.TypeFaceModelUpsert, protocol.TypeFaceModelDelete,
+		protocol.TypeFaceModelDefaultSet, protocol.TypeFaceConversationSettingsSet:
+		g.handleModelCommand(state, identity, env)
 	case protocol.TypeFaceChat:
 		g.handleChat(state, identity, env)
 	case protocol.TypeFaceChatCancel:
@@ -120,7 +124,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	maps.Copy(nextFeatures, state.features)
 	for _, feature := range request.AcceptFeatures {
 		switch protocol.FaceFeature(feature) {
-		case protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
+		case protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
 			protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
 			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
@@ -172,6 +176,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		features = append(features, protocol.FaceFeatureToolVisibility)
 	}
 	for _, feature := range []protocol.FaceFeature{
+		protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking,
 		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
@@ -187,6 +192,16 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 			return scope == protocol.FaceScopeRulesManage
 		})
 	}
+	if _, ok := nextFeatures[protocol.FaceFeatureModels]; !ok && len(identity.Scopes) > 1 && hasScope(identity, protocol.FaceScopeModelsManage) {
+		identity.Scopes = slices.DeleteFunc(slices.Clone(identity.Scopes), func(scope protocol.FaceScope) bool {
+			return scope == protocol.FaceScopeModelsManage
+		})
+	}
+	streamBytes, streamChunks := protocol.MaxFaceChatStreamBytes, protocol.MaxFaceChatStreamChunks
+	if _, thinking := nextFeatures[protocol.FaceFeatureChatThinking]; thinking {
+		streamBytes += protocol.MaxFaceThinkingStreamBytes
+		streamChunks = protocol.MaxFaceThinkingStreamChunks
+	}
 	result, err := resultEnvelope(meta, protocol.FaceOperationCapabilitiesGet, protocol.FaceCapabilitiesResult{
 		Revision: protocol.FaceProtocolRevision,
 		Identity: identity,
@@ -194,8 +209,8 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		Limits: protocol.FaceProtocolLimits{
 			MaxChatContentBytes: protocol.MaxFaceChatContentBytes,
 			MaxChatDeltaBytes:   protocol.MaxFaceChatDeltaBytes,
-			MaxChatStreamBytes:  protocol.MaxFaceChatStreamBytes,
-			MaxChatStreamChunks: protocol.MaxFaceChatStreamChunks,
+			MaxChatStreamBytes:  streamBytes,
+			MaxChatStreamChunks: streamChunks,
 			MaxMessageListLimit: protocol.MaxFaceMessageListLimit,
 			MaxToolArgsBytes:    protocol.MaxFaceToolArgsBytes,
 			MaxToolOutputBytes:  protocol.MaxFaceToolOutputBytes,
@@ -220,7 +235,7 @@ func (g *Gateway) handleChatStreamGet(state *connection, identity protocol.FaceI
 	if !g.sendAccepted(state, meta, protocol.FaceOperationChatStreamGet, 0) {
 		return
 	}
-	result, ok := g.chats.streamSnapshot(request.ConversationID, request.TargetRequestID, g.legacyChatPrincipalID(state, identity))
+	result, ok := g.chats.streamSnapshot(request.ConversationID, request.TargetRequestID, g.legacyChatPrincipalID(state, identity), g.connectionHasFeature(state, protocol.FaceFeatureChatThinking))
 	if !ok {
 		g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, "Chat stream is unavailable")
 		return
@@ -366,7 +381,7 @@ func (g *Gateway) handleConversationMessages(state *connection, identity protoco
 		g.failHistory(state, meta, err)
 		return
 	}
-	result.Messages, result.HasMore, err = g.historyMessagePage(request.ConversationID, request.BeforeSeq, limit, faceHistoryBudget-size-messagePaginationBytes)
+	result.Messages, result.HasMore, err = g.historyMessagePage(request.ConversationID, request.BeforeSeq, limit, faceHistoryBudget-size-messagePaginationBytes, g.connectionHasFeature(state, protocol.FaceFeatureChatThinking))
 	if err != nil {
 		g.failHistory(state, meta, err)
 		return

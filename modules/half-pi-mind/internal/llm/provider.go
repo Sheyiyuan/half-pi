@@ -17,12 +17,22 @@ const (
 
 // Message 是对话中的一轮。
 type Message struct {
-	Role              Role
-	Content           string     // 纯文本，暂不支持多模态
-	RequestID         string     // 仅用于本地持久化和 Face 关联，不发送给 provider
-	ToolID            string     // 当 Role == RoleTool 时设置
-	ToolCalls         []ToolCall // 当 Role == RoleAssistant 且 LLM 返回了工具调用时设置
-	CompactProjection string     // 仅用于本地 Compact 来源投影，不发送给 provider
+	Role               Role
+	ReasoningContent   string
+	ReasoningSignature string
+	ReasoningBlocks    []ReasoningBlock `json:"-"`
+	Content            string           // 纯文本，暂不支持多模态
+	RequestID          string           // 仅用于本地持久化和 Face 关联，不发送给 provider
+	ToolID             string           // 当 Role == RoleTool 时设置
+	ToolCalls          []ToolCall       // 当 Role == RoleAssistant 且 LLM 返回了工具调用时设置
+	CompactProjection  string           // 仅用于本地 Compact 来源投影，不发送给 provider
+}
+
+// ReasoningBlock 保留提供商签名绑定的单个思考块。
+type ReasoningBlock struct {
+	Text      string
+	Signature string
+	Redacted  string
 }
 
 // ToolDef 描述 LLM 可调用的工具。
@@ -36,27 +46,32 @@ type ToolDef struct {
 
 // ToolCall 是 LLM 返回的工具调用。
 type ToolCall struct {
-	ID   string
-	Name string
-	Args string // JSON 字符串
+	ReasoningSignature string `json:"-"`
+	ID                 string
+	Name               string
+	Args               string // JSON 字符串
 }
 
 // LLMRequest 是内部请求格式。
 type LLMRequest struct {
-	System      string // soul.md 内容（拼成 system prompt）
-	Messages    []Message
-	Tools       []ToolDef
-	Temperature float32
-	MaxTokens   int
+	System          string // soul.md 内容（拼成 system prompt）
+	Messages        []Message
+	Tools           []ToolDef
+	ReasoningEffort string
+	Temperature     float32
+	MaxTokens       int
 	// ResponseByteLimit 只在本地限制成功 HTTP 响应体，不序列化给 provider。
 	ResponseByteLimit int64
 }
 
 // LLMResponse 是内部响应格式。
 type LLMResponse struct {
-	Content   string
-	ToolCalls []ToolCall
-	Usage     Usage
+	ReasoningContent   string
+	ReasoningSignature string
+	ReasoningBlocks    []ReasoningBlock `json:"-"`
+	Content            string
+	ToolCalls          []ToolCall
+	Usage              Usage
 }
 
 // Usage 记录 token 消耗。
@@ -96,4 +111,75 @@ func ChatWithStreaming(ctx context.Context, provider Provider, req *LLMRequest, 
 		}
 	}
 	return response, nil
+}
+
+// StreamCallbacks 接收相互独立的可见文本和思考增量。
+type StreamCallbacks struct {
+	OnText     TextDeltaFunc
+	OnThinking TextDeltaFunc
+}
+
+// CallbackProvider 可原生传输思考和文本增量。
+type CallbackProvider interface {
+	Provider
+	ChatStreamWithCallbacks(context.Context, *LLMRequest, StreamCallbacks) (*LLMResponse, error)
+}
+
+// ChatWithCallbacks 使用最完整的流接口，并兼容旧流接口及同步 Provider。
+func ChatWithCallbacks(ctx context.Context, provider Provider, req *LLMRequest, callbacks StreamCallbacks) (*LLMResponse, error) {
+	if streaming, ok := provider.(CallbackProvider); ok {
+		return streaming.ChatStreamWithCallbacks(ctx, req, callbacks)
+	}
+	if streaming, ok := provider.(StreamingProvider); ok {
+		result, err := streaming.ChatStream(ctx, req, callbacks.OnText)
+		if err == nil && result != nil {
+			err = emitDelta(callbacks.OnThinking, result.ReasoningContent)
+		}
+		return result, err
+	}
+	result, err := provider.Chat(ctx, req)
+	if err != nil || result == nil {
+		return result, err
+	}
+	if err := emitDelta(callbacks.OnThinking, result.ReasoningContent); err != nil {
+		return nil, err
+	}
+	if err := emitDelta(callbacks.OnText, result.Content); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func emitDelta(callback TextDeltaFunc, value string) error {
+	if callback == nil || value == "" {
+		return nil
+	}
+	return callback(value)
+}
+
+// CurrentUserTurn 返回最后一条用户消息之后的位置。没有用户消息时不回传历史思考。
+func CurrentUserTurn(messages []Message) int {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if messages[i].Role == RoleUser {
+			return i + 1
+		}
+	}
+	return len(messages)
+}
+
+func thinkingBudget(effort string) int {
+	switch effort {
+	case "low":
+		return 2048
+	case "medium":
+		return 8192
+	case "high":
+		return 16384
+	case "xhigh":
+		return 32768
+	case "max":
+		return 64000
+	default:
+		return 0
+	}
 }

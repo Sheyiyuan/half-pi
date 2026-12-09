@@ -16,6 +16,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/observer"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/skill"
@@ -25,6 +26,7 @@ import (
 // Core 是 agent core 的主体。
 type Core struct {
 	llm                      llm.Provider
+	modelRegistry            *modelregistry.Registry
 	providerID               string
 	modelID                  string
 	exec                     toolCatalog
@@ -37,6 +39,7 @@ type Core struct {
 	store                    *store.Store
 	sessionID                string
 	Debug                    bool
+	MaxToolSteps             int    // Chat 的工具步骤上限，0 表示不限。
 	Mode                     string // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
 	approver                 Approver
 	activeHand               string // 当前会话的默认 Hand ID
@@ -98,8 +101,6 @@ func (c *Core) SubscribeSessionChanges(subscriber func()) func() {
 type Approver interface {
 	Confirm(context.Context, approval.Request) approval.Resolution
 }
-
-const maxToolCallSteps = 10
 
 type toolCatalog interface {
 	Tools() []executor.Tool
@@ -334,7 +335,7 @@ func (c *Core) SetStore(s *store.Store, sessionID string) error {
 			return fmt.Errorf("migrate session security mode: %w", err)
 		}
 	}
-	msgs, err := s.GetMessages(sessionID)
+	msgs, err := s.GetContextMessages(sessionID)
 	if err != nil {
 		return fmt.Errorf("load session: %w", err)
 	}

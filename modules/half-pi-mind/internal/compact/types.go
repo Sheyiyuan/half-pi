@@ -129,6 +129,8 @@ type RuntimeConfig struct {
 	MainContextWindow       int64
 	MainMaxTokens           int
 	ReservedOutputTokens    int64
+	ConfiguredOutputReserve int64
+	DynamicMainModel        bool
 	SummaryProviderID       string
 	SummaryModelID          string
 	SummaryContextWindow    int64
@@ -149,15 +151,25 @@ type RuntimeConfig struct {
 
 // ResolveRuntimeConfig 从已解析模型和 Compact 配置构造运行时预算。
 func ResolveRuntimeConfig(compact config.CompactCfg, main, summary *config.ResolvedModel) (RuntimeConfig, error) {
+	return resolveRuntimeConfig(compact, main, summary, false)
+}
+
+// ResolveDynamicRuntimeConfig 构造支持实时主模型切换的 Compact 运行时。
+func ResolveDynamicRuntimeConfig(compact config.CompactCfg, main, summary *config.ResolvedModel) (RuntimeConfig, error) {
+	return resolveRuntimeConfig(compact, main, summary, true)
+}
+
+func resolveRuntimeConfig(compact config.CompactCfg, main, summary *config.ResolvedModel, dynamic bool) (RuntimeConfig, error) {
 	if main == nil {
 		return RuntimeConfig{}, fmt.Errorf("main model is required")
 	}
 	resolved := RuntimeConfig{
-		Enabled: compact.Enabled, Automatic: compact.Automatic,
+		Enabled: compact.Enabled, Automatic: compact.Automatic, DynamicMainModel: dynamic,
 		MainProviderID: main.Provider, MainModelID: main.ID,
 		MainContextWindow: int64(main.ContextWindow), MainMaxTokens: main.MaxTokens,
-		ReservedOutputTokens: int64(compact.ReservedOutputTokens),
-		Timeout:              time.Duration(compact.TimeoutMS) * time.Millisecond, MaxTokens: compact.MaxTokens,
+		ReservedOutputTokens:    int64(compact.ReservedOutputTokens),
+		ConfiguredOutputReserve: int64(compact.ReservedOutputTokens),
+		Timeout:                 time.Duration(compact.TimeoutMS) * time.Millisecond, MaxTokens: compact.MaxTokens,
 		HighWatermark: compact.HighWatermark, LowWatermark: compact.LowWatermark,
 		ProviderMarginTokens: int64(compact.ProviderMarginTokens), MaxConcurrent: compact.MaxConcurrent,
 		RateLimitInitialBackoff: time.Duration(compact.RateLimitInitialBackoffMS) * time.Millisecond,
@@ -191,7 +203,7 @@ func (c RuntimeConfig) Validate() error {
 	if c.ProviderMarginTokens < 0 || c.ReservedOutputTokens < 0 {
 		return fmt.Errorf("invalid compact token margins")
 	}
-	if c.MainContextWindow > 0 && (c.ReservedOutputTokens < 1 || c.ReservedOutputTokens > int64(c.MainMaxTokens) || c.InputBudget() <= 0) {
+	if !c.DynamicMainModel && c.MainContextWindow > 0 && (c.ReservedOutputTokens < 1 || c.ReservedOutputTokens > int64(c.MainMaxTokens) || c.InputBudget() <= 0) {
 		return fmt.Errorf("invalid main model input budget")
 	}
 	if c.LowWatermark < .20 || c.HighWatermark > .95 || c.LowWatermark >= c.HighWatermark {
@@ -208,7 +220,7 @@ func (c RuntimeConfig) Validate() error {
 			return fmt.Errorf("invalid summary contract")
 		}
 	}
-	if c.Automatic && (!c.Enabled || c.MainContextWindow == 0) {
+	if c.Automatic && (!c.Enabled || c.MainContextWindow == 0 && !c.DynamicMainModel) {
 		return fmt.Errorf("automatic compact is unavailable")
 	}
 	if c.MaxConcurrent < 1 || c.MaxConcurrent > 16 {
@@ -222,17 +234,33 @@ func (c RuntimeConfig) Validate() error {
 	if c.SummaryWarningNodes < 0 || c.SummaryWarningBytes < 0 {
 		return fmt.Errorf("invalid compact warning thresholds")
 	}
-	if c.MainContextWindow > 0 && !(c.LowTarget() < c.HighLimit() && c.HighLimit() < c.InputBudget()) {
+	if !c.DynamicMainModel && c.MainContextWindow > 0 && !(c.LowTarget() < c.HighLimit() && c.HighLimit() < c.InputBudget()) {
 		return fmt.Errorf("compact watermarks do not produce strict limits")
 	}
 	return nil
+}
+
+// ForMainModel 应用会话当前模型的窗口与输出额度。
+func (c RuntimeConfig) ForMainModel(provider, model string, window, maxTokens int) RuntimeConfig {
+	c.MainProviderID, c.MainModelID = provider, model
+	c.MainContextWindow, c.MainMaxTokens = int64(window), maxTokens
+	c.ReservedOutputTokens = int64(maxTokens)
+	if c.ConfiguredOutputReserve > 0 {
+		c.ReservedOutputTokens = min(c.ReservedOutputTokens, c.ConfiguredOutputReserve)
+	}
+	if window > 0 && c.ReservedOutputTokens >= int64(window) {
+		c.ReservedOutputTokens = int64(window) / 2
+	}
+	c.Enabled = c.Enabled && c.LowTarget() < c.HighLimit() && c.HighLimit() < c.InputBudget()
+	c.Automatic = c.Automatic && c.Enabled
+	return c
 }
 
 func (c RuntimeConfig) InputBudget() int64 {
 	if c.MainContextWindow <= 0 {
 		return 0
 	}
-	return c.MainContextWindow - c.ReservedOutputTokens - c.ProviderMarginTokens
+	return max(0, c.MainContextWindow-c.ReservedOutputTokens-c.ProviderMarginTokens)
 }
 
 func (c RuntimeConfig) SummaryInputBudget() int64 {
@@ -251,6 +279,7 @@ type EnvironmentSnapshot struct {
 	Revision        uint64
 	Digest          string
 	ActiveRequestID string
+	Runtime         *RuntimeConfig
 	BuildRequest    func(context.Context, []store.Message, *store.ContextSummary) (llm.LLMRequest, error)
 }
 

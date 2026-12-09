@@ -11,6 +11,7 @@ import (
 )
 
 var validFaceScopes = map[protocol.FaceScope]struct{}{
+	protocol.FaceScopeModelsManage:  {},
 	protocol.FaceScopeChat:          {},
 	protocol.FaceScopeSessionsRead:  {},
 	protocol.FaceScopeSessionsWrite: {},

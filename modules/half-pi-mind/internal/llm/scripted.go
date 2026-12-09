@@ -108,5 +108,6 @@ func (p *ScriptedProvider) next(ctx context.Context, request *LLMRequest) (Scrip
 func copyScriptedResponse(source LLMResponse) *LLMResponse {
 	response := source
 	response.ToolCalls = append([]ToolCall(nil), source.ToolCalls...)
+	response.ReasoningBlocks = append([]ReasoningBlock(nil), source.ReasoningBlocks...)
 	return &response
 }

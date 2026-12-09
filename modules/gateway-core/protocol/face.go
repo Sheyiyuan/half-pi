@@ -20,6 +20,12 @@ const (
 	MaxFaceChatDeltaBytes = 4 << 10
 	// MaxFaceChatStreamBytes 限制单个 Chat 可恢复文本的总字节数。
 	MaxFaceChatStreamBytes = 2 << 20
+	// MaxFaceReasoningBytes 限制每条历史或流响应的思考文本。
+	MaxFaceReasoningBytes = 128 << 10
+	// MaxFaceThinkingStreamBytes 限制整个 Chat 的思考恢复缓存。
+	MaxFaceThinkingStreamBytes = 512 << 10
+	// MaxFaceThinkingStreamChunks 限制协商思考能力后整个双通道流的增量数量。
+	MaxFaceThinkingStreamChunks = 2 * MaxFaceChatStreamChunks
 	// MaxFaceChatStreamChunks 限制单个 Chat 的聚合增量数量。
 	MaxFaceChatStreamChunks = 2048
 	// MaxFaceToolArgsBytes 限制透明工具参数投影保留的 UTF-8 字节数。
@@ -94,6 +100,7 @@ const (
 type FaceScope string
 
 const (
+	FaceScopeModelsManage  FaceScope = "face:models:manage"
 	FaceScopeChat          FaceScope = "face:chat"
 	FaceScopeSessionsRead  FaceScope = "face:sessions:read"
 	FaceScopeSessionsWrite FaceScope = "face:sessions:write"
@@ -112,6 +119,8 @@ const (
 type FaceFeature string
 
 const (
+	FaceFeatureModels            FaceFeature = "models.v1"
+	FaceFeatureChatThinking      FaceFeature = "chat_thinking.v1"
 	FaceFeatureChatStream        FaceFeature = "chat_stream.v1"
 	FaceFeatureChatStreamResume  FaceFeature = "chat_stream_resume.v1"
 	FaceFeatureChatReceipts      FaceFeature = "chat_receipts.v1"
@@ -178,6 +187,7 @@ const (
 	FaceErrorUnauthorized         FaceErrorCode = "unauthorized"
 	FaceErrorForbidden            FaceErrorCode = "forbidden"
 	FaceErrorConversationNotFound FaceErrorCode = "conversation_not_found"
+	FaceErrorConflict             FaceErrorCode = "conflict"
 	FaceErrorRequestConflict      FaceErrorCode = "request_conflict"
 	FaceErrorRequestInProgress    FaceErrorCode = "request_in_progress"
 	FaceErrorApprovalNotFound     FaceErrorCode = "approval_not_found"
@@ -598,6 +608,7 @@ type FaceEvent struct {
 
 // FaceChatDelta 是一次 Chat 中用户可见文本的有界增量。
 type FaceChatDelta struct {
+	Kind           string `json:"kind,omitempty"`
 	ConversationID string `json:"conversation_id"`
 	RequestID      string `json:"request_id"`
 	ResponseIndex  int    `json:"response_index"`
@@ -639,13 +650,14 @@ type ConversationSummary struct {
 
 // FaceMessage 是对话快照中的一条历史消息。
 type FaceMessage struct {
-	ID        int64     `json:"id"`
-	Role      string    `json:"role"`
-	Content   string    `json:"content"`
-	RequestID string    `json:"request_id,omitempty"`
-	ToolID    string    `json:"tool_id,omitempty"`
-	Seq       int       `json:"seq"`
-	CreatedAt time.Time `json:"created_at"`
+	ReasoningContent string    `json:"reasoning_content,omitempty"`
+	ID               int64     `json:"id"`
+	Role             string    `json:"role"`
+	Content          string    `json:"content"`
+	RequestID        string    `json:"request_id,omitempty"`
+	ToolID           string    `json:"tool_id,omitempty"`
+	Seq              int       `json:"seq"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // ChatSummary 是快照中的活动 Chat 摘要。
@@ -720,6 +732,9 @@ type TaskSummary struct {
 
 // ConversationSnapshot 是断线恢复所需的对话权威状态。
 type ConversationSnapshot struct {
+	ModelID              string                     `json:"model_id,omitempty"`
+	ReasoningEffort      string                     `json:"reasoning_effort,omitempty"`
+	ContextWindow        int                        `json:"context_window,omitempty"`
 	ConversationID       string                     `json:"conversation_id"`
 	Name                 string                     `json:"name"`
 	Mode                 string                     `json:"mode"`
@@ -864,6 +879,7 @@ type FaceCompactStatus struct {
 
 // ChatStreamResponse 是一次 provider response 的可恢复可见文本。
 type ChatStreamResponse struct {
+	Thinking      string `json:"thinking,omitempty"`
 	ResponseIndex int    `json:"response_index"`
 	Content       string `json:"content"`
 	Complete      bool   `json:"complete"`

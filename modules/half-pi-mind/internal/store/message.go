@@ -7,10 +7,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
+// Message 是持久化会话中的一条消息。
 type Message struct {
+	ReasoningContent  string
 	ID                int64
 	SessionID         string
 	Role              string
@@ -24,9 +30,19 @@ type Message struct {
 	CreatedAt         time.Time
 }
 
+// GetMessages 读取会话的持久消息，包括有界的思考文本。
 func (s *Store) GetMessages(sessionID string) ([]Message, error) {
+	return s.getMessages(sessionID, "reasoning_content")
+}
+
+// GetContextMessages 读取模型历史，避免加载仅供展示的思考文本。
+func (s *Store) GetContextMessages(sessionID string) ([]Message, error) {
+	return s.getMessages(sessionID, "''")
+}
+
+func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error) {
 	rows, err := s.db.Query(
-		`SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, seq, created_at
+		`SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, seq, created_at
 		 FROM messages WHERE session_id = ? ORDER BY seq`, sessionID,
 	)
 	if err != nil {
@@ -38,7 +54,7 @@ func (s *Store) GetMessages(sessionID string) ([]Message, error) {
 	for rows.Next() {
 		var m Message
 		var ca string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.Seq, &ca); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &m.Seq, &ca); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		m.CreatedAt = parseTime(ca)
@@ -111,8 +127,8 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		return CompactPendingResult{}, fmt.Errorf("message sequence conflict: got %d, expected %d", lastSeq, expectedLastSeq)
 	}
 	stmt, err := tx.Prepare(`INSERT INTO messages
-		(session_id, role, content, request_id, tool_id, tool_calls, compact_projection, seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+		(session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return CompactPendingResult{}, fmt.Errorf("prepare append messages: %w", err)
 	}
@@ -120,7 +136,7 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 	outcomesSaved := false
 	for _, message := range messages {
 		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.RequestID, message.ToolID,
-			message.ToolCalls, message.CompactProjection, message.Seq); err != nil {
+			message.ToolCalls, message.CompactProjection, boundedMessageReasoning(message), message.Seq); err != nil {
 			return CompactPendingResult{}, fmt.Errorf("append message: %w", err)
 		}
 		if message.ToolOutput != nil {
@@ -223,11 +239,11 @@ func (s *Store) GetMessagesBefore(sessionID string, beforeSeq, limit int) ([]Mes
 	if sessionID == "" || beforeSeq < 0 || limit <= 0 {
 		return nil, false, fmt.Errorf("invalid message page query")
 	}
-	query := `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, seq, created_at
+	query := `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
 		FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?`
 	args := []any{sessionID, limit + 1}
 	if beforeSeq > 0 {
-		query = `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, seq, created_at
+		query = `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
 			FROM messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`
 		args = []any{sessionID, beforeSeq, limit + 1}
 	}
@@ -241,7 +257,7 @@ func (s *Store) GetMessagesBefore(sessionID string, beforeSeq, limit int) ([]Mes
 		var message Message
 		var createdAt string
 		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.RequestID,
-			&message.ToolID, &message.ToolCalls, &message.CompactProjection, &message.Seq, &createdAt); err != nil {
+			&message.ToolID, &message.ToolCalls, &message.CompactProjection, &message.ReasoningContent, &message.Seq, &createdAt); err != nil {
 			return nil, false, fmt.Errorf("scan message page: %w", err)
 		}
 		message.CreatedAt = parseTime(createdAt)
@@ -272,4 +288,19 @@ func (s *Store) GetLastSeq(sessionID string) (int, error) {
 		return 0, nil
 	}
 	return int(seq.Int64), nil
+}
+
+func boundedMessageReasoning(message Message) string {
+	if message.Role != "assistant" {
+		return ""
+	}
+	value := message.ReasoningContent
+	if len(value) > protocol.MaxFaceReasoningBytes {
+		end := protocol.MaxFaceReasoningBytes
+		for end > 0 && !utf8.RuneStart(value[end]) {
+			end--
+		}
+		value = value[:end]
+	}
+	return strings.ToValidUTF8(value, "")
 }

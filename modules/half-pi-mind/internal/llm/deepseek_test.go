@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestDeepSeekToolRequestsDisableThinking(t *testing.T) {
+func TestDefaultToolRequestsKeepNativeThinking(t *testing.T) {
 	for _, adapter := range []string{"deepseek", "openai"} {
 		t.Run(adapter, func(t *testing.T) {
 			provider, err := New(adapter, "https://api.deepseek.com", "", "deepseek-flash")
@@ -23,11 +23,7 @@ func TestDeepSeekToolRequestsDisableThinking(t *testing.T) {
 			if err := json.Unmarshal(data, &fields); err != nil {
 				t.Fatal(err)
 			}
-			var want string
-			if adapter == "deepseek" {
-				want = `{"type":"disabled"}`
-			}
-			if string(fields["thinking"]) != want || len(body.Tools) != 1 {
+			if fields["thinking"] != nil || fields["reasoning_effort"] != nil || len(body.Tools) != 1 {
 				t.Fatalf("unexpected request body %s", data)
 			}
 		})

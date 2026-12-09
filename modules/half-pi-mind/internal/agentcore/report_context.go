@@ -247,9 +247,10 @@ func (c *Core) projectModelReports(ctx context.Context, req *llm.LLMRequest, inp
 	}
 	result := modelReportContext{baseSystem: req.System}
 	c.stateMu.RLock()
-	storage, anchor, providerID, modelID := c.store, c.usageAnchor, c.providerID, c.modelID
+	storage, anchor := c.store, c.usageAnchor
 	disabled := c.disableReportContext
 	c.stateMu.RUnlock()
+	_, providerID, modelID := c.modelConfig(ctx)
 	if storage == nil || disabled {
 		return result
 	}
@@ -325,9 +326,8 @@ func (c *Core) modelReportContextUnchanged(ctx context.Context, preflight modelP
 	if preflight.reports.audit.Version == 0 {
 		return true
 	}
-	c.stateMu.RLock()
-	budget := c.compactRuntime.InputBudget()
-	c.stateMu.RUnlock()
+	runtime, _, _ := c.modelConfig(ctx)
+	budget := runtime.InputBudget()
 	copy := *preflight.request
 	copy.System = preflight.reports.baseSystem
 	latest := c.projectModelReports(ctx, &copy, budget)

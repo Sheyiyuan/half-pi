@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
 )
 
 const faceHTTPQueue = 32
@@ -30,7 +33,24 @@ func newFaceHTTPGateway(h *hub.Hub) *faceHTTPGateway {
 	return &faceHTTPGateway{hub: h, streams: make(map[string]*faceHTTPStream)}
 }
 
-func (g *faceHTTPGateway) routes() http.Handler {
+func (g *faceHTTPGateway) routes(cfg config.ServerConfig) (http.Handler, error) {
+	origins := make(map[string]bool, len(cfg.CORSAllowedOrigins))
+	for i, origin := range cfg.CORSAllowedOrigins {
+		normalized, ok := config.NormalizeCORSOrigin(origin)
+		if !ok {
+			return nil, fmt.Errorf("invalid server.cors_allowed_origins[%d]", i)
+		}
+		origins[normalized] = true
+	}
+	static := http.NotFoundHandler()
+	if cfg.WebDir != "" {
+		var err error
+		static, err = newWebStaticHandler(cfg.WebDir)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+facehttp.EventsPath, g.events)
 	mux.HandleFunc("GET "+facehttp.OpenAPIPath, func(w http.ResponseWriter, _ *http.Request) {
@@ -38,7 +58,40 @@ func (g *faceHTTPGateway) routes() http.Handler {
 		_, _ = w.Write(facehttp.OpenAPI())
 	})
 	mux.HandleFunc("POST /api/v1/", g.command)
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			serveFaceAPI(w, r, mux, origins)
+			return
+		}
+		static.ServeHTTP(w, r)
+	}), nil
+}
+
+func serveFaceAPI(w http.ResponseWriter, r *http.Request, next http.Handler, origins map[string]bool) {
+	headers := w.Header()
+	headers.Set("X-Content-Type-Options", "nosniff")
+	headers.Set("Cache-Control", "no-store")
+	if len(origins) > 0 {
+		headers.Add("Vary", "Origin")
+		if values := r.Header.Values("Origin"); len(values) == 1 {
+			if origin, ok := config.NormalizeCORSOrigin(values[0]); ok && origins[origin] {
+				headers.Set("Access-Control-Allow-Origin", values[0])
+				headers.Set("Access-Control-Expose-Headers", facehttp.SessionHeader)
+			}
+		}
+	}
+	if r.Method != http.MethodOptions {
+		next.ServeHTTP(w, r)
+		return
+	}
+	if headers.Get("Access-Control-Allow-Origin") == "" {
+		http.Error(w, "origin not allowed", http.StatusForbidden)
+		return
+	}
+	headers.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	headers.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+facehttp.SessionHeader+", Accept")
+	headers.Set("Access-Control-Max-Age", "600")
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (g *faceHTTPGateway) events(w http.ResponseWriter, r *http.Request) {
@@ -84,7 +137,7 @@ func (g *faceHTTPGateway) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", facehttp.EventStreamContentType)
-	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Cache-Control", "no-cache, no-store, no-transform")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.Header().Set(facehttp.SessionHeader, sessionID)
 	controller := http.NewResponseController(w)

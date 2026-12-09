@@ -11,6 +11,15 @@ import (
 )
 
 var commandPayloads = map[string]any{
+	protocol.TypeFaceModelList:               protocol.FaceModelList{},
+	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderUpsert{},
+	protocol.TypeFaceProviderDelete:          protocol.FaceProviderDelete{},
+	protocol.TypeFaceProviderTest:            protocol.FaceProviderTest{},
+	protocol.TypeFaceModelUpsert:             protocol.FaceModelUpsert{},
+	protocol.TypeFaceModelDelete:             protocol.FaceModelDelete{},
+	protocol.TypeFaceModelDefaultSet:         protocol.FaceModelDefaultSet{},
+	protocol.TypeFaceConversationSettingsSet: protocol.FaceConversationSettingsSet{},
+
 	protocol.TypeFaceApprovalResolve:         protocol.FaceApprovalResolve{},
 	protocol.TypeFaceCapabilitiesGet:         protocol.FaceCapabilitiesGet{},
 	protocol.TypeFaceChat:                    protocol.FaceChat{},
@@ -51,6 +60,17 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceWorkList:                protocol.FaceWorkList{},
 	protocol.TypeFaceWorkResume:              protocol.FaceWorkControl{},
 	protocol.TypeFaceWorkTakeover:            protocol.FaceWorkControl{},
+}
+
+var modelResultPayloads = map[string]any{
+	protocol.TypeFaceModelList:               protocol.FaceModelListResult{},
+	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderView{},
+	protocol.TypeFaceProviderDelete:          struct{}{},
+	protocol.TypeFaceProviderTest:            protocol.FaceProviderTestResult{},
+	protocol.TypeFaceModelUpsert:             protocol.FaceModelView{},
+	protocol.TypeFaceModelDelete:             struct{}{},
+	protocol.TypeFaceModelDefaultSet:         protocol.FaceModelView{},
+	protocol.TypeFaceConversationSettingsSet: protocol.FaceConversationSettingsResult{},
 }
 
 var eventPayloads = map[string]any{
@@ -141,11 +161,13 @@ func eventOperation() object {
 func commandOperation(typ string, dto reflect.Type) object {
 	schema := jsonSchema(dto)
 	switch typ {
+	case protocol.TypeFaceProviderUpsert:
+		schema["properties"].(object)["api_key"].(object)["writeOnly"] = true
 	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkGet, protocol.TypeFaceWorkList,
 		protocol.TypeFaceWorkResume, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkCancel:
 		schema["required"] = append(schema["required"].([]string), "conversation_id")
 	}
-	return object{
+	operation := object{
 		"operationId": typ,
 		"parameters": []object{{
 			"name": SessionHeader, "in": "header", "required": true, "schema": object{"type": "string"},
@@ -164,6 +186,14 @@ func commandOperation(typ string, dto reflect.Type) object {
 			"503": object{"description": "The stream command queue is full"},
 		},
 	}
+	if payload, ok := modelResultPayloads[typ]; ok {
+		operation["x-face-result-data"] = jsonSchema(reflect.TypeOf(payload))
+		operation["x-face-feature"] = protocol.FaceFeatureModels
+	}
+	if typ == protocol.TypeFaceChatStreamGet {
+		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.ChatStreamGetResult]())
+	}
+	return operation
 }
 
 func jsonSchema(typ reflect.Type) object {
@@ -221,7 +251,17 @@ func collectJSONFields(typ reflect.Type, properties object, required *[]string) 
 		if name == "" {
 			name = field.Name
 		}
-		properties[name] = jsonSchema(field.Type)
+		schema := jsonSchema(field.Type)
+		if typ == reflect.TypeFor[protocol.FaceModelUpsert]() || typ == reflect.TypeFor[protocol.FaceModelView]() {
+			switch name {
+			case "default_reasoning_effort":
+				schema["enum"] = []string{"", "none", "low", "medium", "high", "xhigh", "max"}
+			case "context_window_options":
+				schema["maxItems"], schema["uniqueItems"] = 16, true
+				schema["items"].(object)["minimum"] = 1
+			}
+		}
+		properties[name] = schema
 		if !strings.Contains(options, "omitempty") {
 			*required = append(*required, name)
 		}

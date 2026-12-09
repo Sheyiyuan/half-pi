@@ -47,6 +47,7 @@ type ChatResponse struct {
 // 不能注册安全策略或改变冻结后的 Action。
 type ChatTransport struct {
 	TextDelta         func(ChatTextDelta) error
+	ThinkingDelta     func(ChatTextDelta) error
 	ResponseCompleted func(ChatResponse) error
 	ToolCalled        func(ChatToolCall)
 	ToolCompleted     func(ChatToolResult)

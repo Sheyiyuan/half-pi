@@ -3,8 +3,70 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
+
+func TestLoadWebOptions(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		settings    string
+		wantOrigins []string
+		wantWebDir  string
+		invalid     bool
+	}{
+		{name: "default"},
+		{
+			name:        "valid options",
+			settings:    `cors_allowed_origins = ["https://example.com", "http://localhost:5173", "http://[::1]:5173"]` + "\n" + `web_dir = "web/dist"`,
+			wantOrigins: []string{"https://example.com", "http://localhost:5173", "http://[::1]:5173"},
+			wantWebDir:  "web/dist",
+		},
+		{name: "wildcard", settings: `cors_allowed_origins = ["*"]`, invalid: true},
+		{name: "wildcard host", settings: `cors_allowed_origins = ["https://*.example.com"]`, invalid: true},
+		{name: "empty", settings: `cors_allowed_origins = [""]`, invalid: true},
+		{name: "invalid URL", settings: `cors_allowed_origins = ["https://"]`, invalid: true},
+		{name: "invalid port", settings: `cors_allowed_origins = ["https://example.com:65536"]`, invalid: true},
+		{name: "invalid IP literal", settings: `cors_allowed_origins = ["https://[invalid]"]`, invalid: true},
+		{name: "scheme", settings: `cors_allowed_origins = ["ftp://example.com"]`, invalid: true},
+		{name: "path", settings: `cors_allowed_origins = ["https://example.com/page"]`, invalid: true},
+		{name: "trailing slash", settings: `cors_allowed_origins = ["https://example.com/"]`, invalid: true},
+		{name: "query", settings: `cors_allowed_origins = ["https://example.com?a=b"]`, invalid: true},
+		{name: "empty query", settings: `cors_allowed_origins = ["https://example.com?"]`, invalid: true},
+		{name: "fragment", settings: `cors_allowed_origins = ["https://example.com#fragment"]`, invalid: true},
+		{name: "empty fragment", settings: `cors_allowed_origins = ["https://example.com#"]`, invalid: true},
+		{name: "userinfo", settings: `cors_allowed_origins = ["https://user@example.com"]`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.toml")
+			if err := os.WriteFile(path, []byte("[server]\n"+tc.settings+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.invalid {
+				if err == nil || !strings.Contains(err.Error(), "server.cors_allowed_origins[0]") {
+					t.Fatalf("Load error = %v, want invalid origin", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(cfg.Server.CORSAllowedOrigins, tc.wantOrigins) {
+				t.Errorf("CORSAllowedOrigins = %q, want %q", cfg.Server.CORSAllowedOrigins, tc.wantOrigins)
+			}
+			wantWebDir := tc.wantWebDir
+			if wantWebDir != "" {
+				wantWebDir = filepath.Join(dir, wantWebDir)
+			}
+			if cfg.Server.WebDir != wantWebDir {
+				t.Errorf("WebDir = %q, want %q", cfg.Server.WebDir, wantWebDir)
+			}
+		})
+	}
+}
 
 func TestLoadContextEvidenceControls(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.toml")
@@ -17,6 +79,31 @@ func TestLoadContextEvidenceControls(t *testing.T) {
 	}
 	if !cfg.Server.DisableToolOutputCapture || !cfg.Server.DisableReportContext || !cfg.Server.ReconcileTasks {
 		t.Fatalf("server configuration = %+v", cfg.Server)
+	}
+}
+
+func TestLoadMaxToolSteps(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for _, tc := range []struct {
+		setting string
+		want    int
+		invalid bool
+	}{
+		{},
+		{setting: "max_tool_steps = 10", want: 10},
+		{setting: "max_tool_steps = -1", invalid: true},
+	} {
+		if err := os.WriteFile(path, []byte("[server]\n"+tc.setting+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if tc.invalid {
+			if err == nil || !strings.Contains(err.Error(), "server.max_tool_steps") {
+				t.Fatalf("Load(%q) should reject the negative cap: %v", tc.setting, err)
+			}
+		} else if err != nil || cfg.Server.MaxToolSteps != tc.want {
+			t.Fatalf("Load(%q) config = %+v, err = %v", tc.setting, cfg, err)
+		}
 	}
 }
 

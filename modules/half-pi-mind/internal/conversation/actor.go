@@ -222,7 +222,7 @@ func (a *Actor) ObserveModelBudget(ctx context.Context, observation agentcore.Bu
 	if observation.FirstRequest {
 		a.transition(OperationChatPreparing, OperationChatRunning)
 	}
-	if observation.EstimatedTokens < observation.HighLimit || !a.runtime.Automatic || a.compactor == nil {
+	if observation.HighLimit <= 0 || observation.EstimatedTokens < observation.HighLimit || !a.runtime.Automatic || a.compactor == nil {
 		return false, nil
 	}
 	automatic, ok := a.compactor.(compact.AutomaticCompactor)
@@ -368,7 +368,7 @@ func (a *Actor) runPendingWorker() {
 		return
 	}
 	pending := store.PendingExpectation{ID: status.PendingID, Attempt: status.PendingAttempt, Required: true}
-	if status.CurrentEstimatedTokens < status.HighLimit {
+	if !status.Enabled || status.CurrentEstimatedTokens < status.HighLimit {
 		_, _ = automatic.ClearAutomaticPending(ctx, a.core.SessionID(), pending)
 		if a.onChange != nil {
 			a.onChange()

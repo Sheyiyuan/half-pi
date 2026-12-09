@@ -20,6 +20,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/observer"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
@@ -37,6 +38,7 @@ var ErrBusy = errors.New("conversation busy")
 type Config struct {
 	GroupID                  string
 	Provider                 llm.Provider
+	Models                   *modelregistry.Registry
 	ProviderID               string
 	ModelID                  string
 	Reviewer                 mindlifecycle.Reviewer
@@ -46,6 +48,7 @@ type Config struct {
 	Approvals                *approval.Broker
 	Authority                *remoteexec.Authority
 	Tasks                    *remoteexec.TaskService
+	MaxToolSteps             int
 	DisableToolOutputCapture bool
 	DisableReportContext     bool
 }
@@ -158,7 +161,7 @@ func NewManager(config Config) (*Manager, error) {
 	if config.GroupID == "" {
 		return nil, fmt.Errorf("conversation group ID is required")
 	}
-	if config.Provider == nil {
+	if config.Provider == nil && config.Models == nil {
 		return nil, fmt.Errorf("LLM provider is required")
 	}
 	if config.Store == nil {
@@ -361,7 +364,9 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 		return nil, fmt.Errorf("create Agent Core: %w", err)
 	}
 	core.Bus = m.config.Bus
+	core.MaxToolSteps = m.config.MaxToolSteps
 	core.SetModelIdentity(m.config.ProviderID, m.config.ModelID)
+	core.SetModelRegistry(m.config.Models)
 	core.SetContextEvidenceControls(m.config.DisableToolOutputCapture, m.config.DisableReportContext)
 	coordinator, err := mindlifecycle.NewCoordinator(mindlifecycle.Config{
 		Bus: m.config.Bus, Auditor: mindlifecycle.NewStoreAuditor(m.config.Store),
@@ -483,4 +488,23 @@ func (m *Manager) cachedActor(id string) *Actor {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.actors[id]
+}
+
+// SetModelSettings 在 Actor 空闲时更新会话模型设置。
+func (m *Manager) SetModelSettings(ctx context.Context, cmd protocol.FaceConversationSettingsSet, audit store.ManagementAudit) (protocol.FaceConversationSettingsResult, error) {
+	var settings protocol.FaceConversationSettingsResult
+	actor, err := m.Get(cmd.ConversationID)
+	if err != nil {
+		return settings, err
+	}
+	lease, ok := actor.acquireLease(OperationMutatingContext, cmd.RequestID)
+	if !ok {
+		return settings, ErrBusy
+	}
+	defer lease.Release()
+	settings, err = m.config.Store.SetSessionModelSettings(ctx, cmd, audit)
+	if err == nil {
+		m.notify(cmd.ConversationID)
+	}
+	return settings, err
 }

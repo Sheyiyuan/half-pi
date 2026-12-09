@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
@@ -82,6 +84,66 @@ func TestHTTPSFaceConnection(t *testing.T) {
 	}
 }
 
+func TestSendContextCancellationAndCloseWipeCredentials(t *testing.T) {
+	credentials := Credentials{Label: "face", Token: strings.Repeat("a", 32), ApplicationKey: strings.Repeat("b", 32)}
+	started := make(chan struct{}, 1)
+	network := &http.Client{Transport: fixtureTransport(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Path == EventsPath {
+			headers := make(http.Header)
+			headers.Set("Content-Type", EventStreamContentType)
+			headers.Set(SessionHeader, "session")
+			body := strings.NewReader("event: registered\ndata: {\"session_id\":\"session\",\"client_id\":\"face\",\"server_id\":\"mind\"}\n\n")
+			return &http.Response{StatusCode: http.StatusOK, Header: headers, Body: io.NopCloser(body)}, nil
+		}
+		started <- struct{}{}
+		<-request.Context().Done()
+		return nil, request.Context().Err()
+	})}
+	client, err := Dial(t.Context(), network, "https://mind.example", credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	env := protocol.Envelope{Type: protocol.TypeFaceCapabilitiesGet, Payload: []byte(`{}`)}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	result := make(chan error, 1)
+	go func() { result <- client.SendContext(ctx, env) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("send did not reach the transport")
+	}
+	cancel()
+	select {
+	case err := <-result:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled send: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("transport did not observe caller cancellation")
+	}
+	go func() { result <- client.Send(env) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("second send did not reach the transport")
+	}
+	if err := client.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("connection closed during send: %v", err)
+	}
+	var zero [32]byte
+	if !bytes.Equal(client.token, zero[:]) || !bytes.Equal(client.applicationKey, zero[:]) {
+		t.Fatal("client still holds credentials after close")
+	}
+	if err := client.Send(env); !errors.Is(err, context.Canceled) {
+		t.Fatalf("send after close: %v", err)
+	}
+}
+
 func TestOpenAPICommandAndEventRoutes(t *testing.T) {
 	var spec struct {
 		OpenAPI string                     `json:"openapi"`
@@ -116,5 +178,40 @@ func TestEventReaderRejectsOversizedPayload(t *testing.T) {
 	input := "event: face.result\n" + part + strings.Repeat("a", MaxPayloadBytes) + "\n" + part + "b\n\n"
 	if _, _, err := NewEventReader(strings.NewReader(input)).Read(); err == nil {
 		t.Fatal("accepted an oversized multi-line SSE event")
+	}
+}
+
+func TestOpenAPIModelOptions(t *testing.T) {
+	type modelSchema struct {
+		Required   []string                   `json:"required"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				RequestBody struct {
+					Content map[string]struct {
+						Schema modelSchema `json:"schema"`
+					} `json:"content"`
+				} `json:"requestBody"`
+				Result modelSchema `json:"x-face-result-data"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(OpenAPI(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	path, _ := CommandPath(protocol.TypeFaceModelUpsert)
+	operation := spec.Paths[path].Post
+	for _, schema := range []modelSchema{operation.RequestBody.Content["application/json"].Schema, operation.Result} {
+		if !bytes.Contains(schema.Properties["default_reasoning_effort"], []byte(`"max"`)) ||
+			!bytes.Contains(schema.Properties["context_window_options"], []byte(`"maxItems": 16`)) {
+			t.Fatalf("missing model option constraints: %+v", schema.Properties)
+		}
+		for _, name := range schema.Required {
+			if name == "default_reasoning_effort" || name == "context_window_options" {
+				t.Fatalf("%s must be optional", name)
+			}
+		}
 	}
 }

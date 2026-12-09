@@ -120,6 +120,7 @@ func llmMsgToStore(msgs []llm.Message) []store.Message {
 		tcJSON, _ := json.Marshal(m.ToolCalls)
 		result[i] = store.Message{
 			Role:              string(m.Role),
+			ReasoningContent:  m.ReasoningContent,
 			Content:           m.Content,
 			RequestID:         m.RequestID,
 			ToolID:            m.ToolID,

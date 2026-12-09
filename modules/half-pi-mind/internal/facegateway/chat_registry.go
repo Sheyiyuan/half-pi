@@ -46,6 +46,9 @@ type requestRecord struct {
 	streamResponses []streamResponseState
 	streamSeq       int64
 	streamBytes     int
+	thinkingBytes   int
+	thinkingChunks  int64
+	thinkingClosed  bool
 	lease           *conversation.OperationLease
 	compactErrors   bool
 	detailMode      protocol.FaceDetailMode
@@ -75,6 +78,7 @@ func (record *requestRecord) correlationAlias() string {
 
 type streamResponseState struct {
 	content  string
+	thinking string
 	complete bool
 }
 
@@ -238,52 +242,78 @@ func (r *chatRegistry) beginCompact(identity protocol.FaceIdentity, request prot
 	return requestAdmission{record: record}
 }
 
-func (r *chatRegistry) appendStreamText(record *requestRecord, responseIndex int, delta string) (int64, error) {
+func (r *chatRegistry) appendStreamDelta(record *requestRecord, responseIndex, pendingBytes int, kind, delta string) (int64, string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.requests[record.key] != record || record.terminal {
-		return 0, fmt.Errorf("Chat stream is no longer active")
+		return 0, "", fmt.Errorf("Chat stream is no longer active")
 	}
 	if responseIndex <= 0 || responseIndex > len(record.streamResponses)+1 {
-		return 0, fmt.Errorf("response index is not contiguous")
+		return 0, "", fmt.Errorf("response index is not contiguous")
 	}
 	if responseIndex == len(record.streamResponses)+1 {
 		record.streamResponses = append(record.streamResponses, streamResponseState{})
 	}
 	response := &record.streamResponses[responseIndex-1]
 	if response.complete {
-		return 0, fmt.Errorf("response is already complete")
+		return 0, "", fmt.Errorf("response is already complete")
 	}
-	if delta == "" || record.streamBytes > protocol.MaxFaceChatStreamBytes-len(delta) {
-		return 0, fmt.Errorf("Chat stream exceeds %d bytes", protocol.MaxFaceChatStreamBytes)
+	if kind == "thinking" {
+		if record.thinkingClosed {
+			return 0, "", nil
+		}
+		roomChunks := protocol.MaxFaceThinkingStreamChunks - protocol.MaxFaceChatStreamChunks - int(record.thinkingChunks)
+		// 最长 Unicode 码点最多向前缩短三个字节的分块边界。
+		roomBytes := roomChunks*(protocol.MaxFaceChatDeltaBytes-3) - pendingBytes
+		remaining := max(0, min(roomBytes, protocol.MaxFaceThinkingStreamBytes-record.thinkingBytes))
+		if len(delta) > remaining {
+			delta = historyUTF8Prefix(delta, remaining)
+			record.thinkingClosed = true
+		}
+		offset := int64(len(response.thinking))
+		response.thinking += delta
+		record.thinkingBytes += len(delta)
+		return offset, delta, nil
+	}
+	if record.streamBytes > protocol.MaxFaceChatStreamBytes-len(delta) {
+		return 0, "", fmt.Errorf("Chat stream exceeds %d bytes", protocol.MaxFaceChatStreamBytes)
 	}
 	offset := int64(len(response.content))
 	response.content += delta
 	record.streamBytes += len(delta)
-	return offset, nil
+	return offset, delta, nil
 }
 
-func (r *chatRegistry) emitStreamChunk(record *requestRecord, responseIndex int, offset int64, delta string) (protocol.FaceChatDelta, error) {
+func (r *chatRegistry) emitStreamChunk(record *requestRecord, responseIndex int, offset int64, kind, delta string) (protocol.FaceChatDelta, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	empty := protocol.FaceChatDelta{}
 	if r.requests[record.key] != record || record.terminal {
-		return protocol.FaceChatDelta{}, fmt.Errorf("Chat stream is no longer active")
+		return empty, 0, fmt.Errorf("Chat stream is no longer active")
 	}
 	if responseIndex <= 0 || responseIndex > len(record.streamResponses) || delta == "" || len(delta) > protocol.MaxFaceChatDeltaBytes {
-		return protocol.FaceChatDelta{}, fmt.Errorf("invalid Chat stream chunk")
+		return empty, 0, fmt.Errorf("invalid Chat stream chunk")
 	}
 	response := record.streamResponses[responseIndex-1]
-	if offset < 0 || offset > int64(len(response.content))-int64(len(delta)) || response.content[offset:offset+int64(len(delta))] != delta {
-		return protocol.FaceChatDelta{}, fmt.Errorf("Chat stream chunk does not match retained content")
+	retained := response.content
+	if kind == "thinking" {
+		retained = response.thinking
 	}
-	if record.streamSeq >= protocol.MaxFaceChatStreamChunks {
-		return protocol.FaceChatDelta{}, fmt.Errorf("Chat stream exceeds %d chunks", protocol.MaxFaceChatStreamChunks)
+	if offset < 0 || offset > int64(len(retained))-int64(len(delta)) || retained[offset:offset+int64(len(delta))] != delta {
+		return empty, 0, fmt.Errorf("Chat stream chunk does not match retained content")
 	}
-	record.streamSeq++
+	if kind == "thinking" {
+		record.thinkingChunks++
+	} else {
+		if record.streamSeq >= protocol.MaxFaceChatStreamChunks {
+			return empty, 0, fmt.Errorf("Chat stream exceeds %d chunks", protocol.MaxFaceChatStreamChunks)
+		}
+		record.streamSeq++
+	}
 	return protocol.FaceChatDelta{
-		ConversationID: record.conversationID, RequestID: record.correlationID(),
-		ResponseIndex: responseIndex, Seq: record.streamSeq, Offset: offset, Delta: delta,
-	}, nil
+		ConversationID: record.conversationID, RequestID: record.correlationID(), Kind: kind,
+		ResponseIndex: responseIndex, Seq: record.streamSeq + record.thinkingChunks, Offset: offset, Delta: delta,
+	}, record.streamSeq, nil
 }
 
 func (r *chatRegistry) completeStreamResponse(record *requestRecord, responseIndex int, content string) error {
@@ -303,7 +333,7 @@ func (r *chatRegistry) completeStreamResponse(record *requestRecord, responseInd
 	return nil
 }
 
-func (r *chatRegistry) streamSnapshot(conversationID, requestID, legacyPrincipalID string) (protocol.ChatStreamGetResult, bool) {
+func (r *chatRegistry) streamSnapshot(conversationID, requestID, legacyPrincipalID string, includeThinking bool) (protocol.ChatStreamGetResult, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.pruneLocked(time.Now().UTC())
@@ -319,9 +349,15 @@ func (r *chatRegistry) streamSnapshot(conversationID, requestID, legacyPrincipal
 			Responses: make([]protocol.ChatStreamResponse, len(record.streamResponses)),
 			Terminal:  record.terminal,
 		}
+		if includeThinking {
+			result.LastSeq += record.thinkingChunks
+		}
 		for index, response := range record.streamResponses {
 			result.Responses[index] = protocol.ChatStreamResponse{
 				ResponseIndex: index + 1, Content: response.content, Complete: response.complete,
+			}
+			if includeThinking {
+				result.Responses[index].Thinking = response.thinking
 			}
 		}
 		if record.terminal {

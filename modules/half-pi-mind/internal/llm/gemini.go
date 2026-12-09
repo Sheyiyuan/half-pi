@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -24,6 +25,8 @@ type geminiContent struct {
 }
 
 type geminiPart struct {
+	Thought          bool                    `json:"thought,omitempty"`
+	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
 	Text             string                  `json:"text,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
@@ -55,9 +58,16 @@ type geminiFunctionDecl struct {
 	Parameters  any    `json:"parameters,omitempty"`
 }
 
+type geminiThinkingConfig struct {
+	IncludeThoughts bool   `json:"includeThoughts,omitempty"`
+	ThinkingBudget  *int   `json:"thinkingBudget,omitempty"`
+	ThinkingLevel   string `json:"thinkingLevel,omitempty"`
+}
+
 type geminiGenConfig struct {
-	Temperature float32 `json:"temperature,omitempty"`
-	MaxTokens   int     `json:"maxOutputTokens,omitempty"`
+	ThinkingConfig *geminiThinkingConfig `json:"thinkingConfig,omitempty"`
+	Temperature    float32               `json:"temperature,omitempty"`
+	MaxTokens      int                   `json:"maxOutputTokens,omitempty"`
 }
 
 // ── Gemini 响应体结构 ──
@@ -104,7 +114,7 @@ func (p *geminiProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMRespons
 		return nil, fmt.Errorf("failed to serialize request: %w", err)
 	}
 
-	url := fmt.Sprintf("%s/models/%s:generateContent", p.BaseURL, p.Model)
+	url := fmt.Sprintf("%s/models/%s:generateContent", p.BaseURL, url.PathEscape(p.Model))
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
@@ -112,7 +122,7 @@ func (p *geminiProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMRespons
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("x-goog-api-key", p.APIKey)
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -128,12 +138,17 @@ func (p *geminiProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMRespons
 
 // ChatStream 使用 Gemini streamGenerateContent SSE 接口返回文本和函数调用。
 func (p *geminiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelta TextDeltaFunc) (*LLMResponse, error) {
+	return p.ChatStreamWithCallbacks(ctx, req, StreamCallbacks{OnText: onDelta})
+}
+
+// ChatStreamWithCallbacks 传输可见文本和思考增量。
+func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRequest, callbacks StreamCallbacks) (*LLMResponse, error) {
 	body := p.buildRequestBody(req)
 	jsonBytes, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize request: %w", err)
 	}
-	url := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", p.BaseURL, p.Model)
+	url := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", p.BaseURL, url.PathEscape(p.Model))
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
@@ -141,7 +156,7 @@ func (p *geminiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("x-goog-api-key", p.APIKey)
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -153,6 +168,7 @@ func (p *geminiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 
 	result := &LLMResponse{}
 	seenTools := make(map[string]ToolCall)
+	var reasoning strings.Builder
 	gotCandidate := false
 	err = decodeSSE(resp.Body, func(event sseEvent) error {
 		if event.Data == "[DONE]" {
@@ -173,11 +189,14 @@ func (p *geminiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 		}
 		gotCandidate = true
 		for _, part := range chunk.Candidates[0].Content.Parts {
-			if part.Text != "" {
-				if onDelta != nil {
-					if err := onDelta(part.Text); err != nil {
-						return err
-					}
+			if part.Thought {
+				reasoning.WriteString(part.Text)
+				if err := emitDelta(callbacks.OnThinking, part.Text); err != nil {
+					return err
+				}
+			} else if part.Text != "" {
+				if err := emitDelta(callbacks.OnText, part.Text); err != nil {
+					return err
 				}
 				result.Content += part.Text
 			}
@@ -199,7 +218,7 @@ func (p *geminiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 			if key == "" {
 				key = part.FunctionCall.Name + "\x00" + args
 			}
-			call := ToolCall{ID: part.FunctionCall.ID, Name: part.FunctionCall.Name, Args: args}
+			call := ToolCall{ID: part.FunctionCall.ID, Name: part.FunctionCall.Name, Args: args, ReasoningSignature: part.ThoughtSignature}
 			if previous, ok := seenTools[key]; ok {
 				if previous.Name != call.Name || previous.Args != call.Args {
 					return fmt.Errorf("Gemini function call %q changed during stream", key)
@@ -218,6 +237,7 @@ func (p *geminiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 	if !gotCandidate {
 		return nil, fmt.Errorf("Gemini stream contains no candidates")
 	}
+	result.ReasoningContent = reasoning.String()
 	return result, nil
 }
 
@@ -238,7 +258,8 @@ func (p *geminiProvider) buildRequestBody(req *LLMRequest) *geminiRequestBody {
 		RoleSystem:    "user",
 	}
 
-	for _, msg := range req.Messages {
+	turn := CurrentUserTurn(req.Messages)
+	for i, msg := range req.Messages {
 		gemRole := roleMap[msg.Role]
 		var parts []geminiPart
 
@@ -255,12 +276,14 @@ func (p *geminiProvider) buildRequestBody(req *LLMRequest) *geminiRequestBody {
 				if args == nil {
 					args = map[string]any{}
 				}
-				parts = append(parts, geminiPart{
-					FunctionCall: &geminiFunctionCall{
-						Name: tc.Name,
-						Args: args,
-					},
-				})
+				part := geminiPart{FunctionCall: &geminiFunctionCall{Name: tc.Name, Args: args}}
+				if !strings.HasPrefix(tc.ID, syntheticGeminiToolIDPrefix) {
+					part.FunctionCall.ID = tc.ID
+				}
+				if i >= turn {
+					part.ThoughtSignature = tc.ReasoningSignature
+				}
+				parts = append(parts, part)
 			}
 
 		case RoleTool:
@@ -299,13 +322,44 @@ func (p *geminiProvider) buildRequestBody(req *LLMRequest) *geminiRequestBody {
 		body.Tools = []geminiToolDecl{{FunctionDeclarations: decls}}
 	}
 
-	if req.Temperature != 0 || req.MaxTokens != 0 {
+	budget := thinkingBudget(req.ReasoningEffort)
+	if req.Temperature != 0 || req.MaxTokens != 0 || budget > 0 || req.ReasoningEffort == "none" {
 		body.GenerationConfig = &geminiGenConfig{
 			Temperature: req.Temperature,
 			MaxTokens:   req.MaxTokens,
 		}
 	}
 
+	gemini4 := strings.HasPrefix(p.Model, "gemini-4")
+	gemini3 := strings.HasPrefix(p.Model, "gemini-3")
+	if req.ReasoningEffort == "none" {
+		thinking := &geminiThinkingConfig{}
+		if gemini3 || gemini4 {
+			thinking.ThinkingLevel = "MINIMAL"
+		} else {
+			zero := 0
+			thinking.ThinkingBudget = &zero
+		}
+		body.GenerationConfig.ThinkingConfig = thinking
+	} else if budget > 0 {
+		thinking := &geminiThinkingConfig{IncludeThoughts: true}
+		switch {
+		case gemini4:
+			thinking.ThinkingLevel = strings.ToUpper(req.ReasoningEffort)
+			if req.ReasoningEffort == "max" {
+				thinking.ThinkingLevel = "XHIGH"
+			}
+		case gemini3:
+			thinking.ThinkingLevel = "HIGH"
+			if req.ReasoningEffort == "low" || req.ReasoningEffort == "medium" && strings.Contains(p.Model, "flash") {
+				thinking.ThinkingLevel = strings.ToUpper(req.ReasoningEffort)
+			}
+		default:
+			b := min(budget, 24576)
+			thinking.ThinkingBudget = &b
+		}
+		body.GenerationConfig.ThinkingConfig = thinking
+	}
 	return body
 }
 
@@ -340,7 +394,9 @@ func (p *geminiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 	result := &LLMResponse{}
 
 	for _, part := range candidate.Content.Parts {
-		if part.Text != "" {
+		if part.Thought {
+			result.ReasoningContent += part.Text
+		} else if part.Text != "" {
 			result.Content += part.Text
 		}
 		if part.FunctionCall != nil {
@@ -351,9 +407,10 @@ func (p *geminiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 				}
 			}
 			result.ToolCalls = append(result.ToolCalls, ToolCall{
-				ID:   p.toolCallID(part.FunctionCall, len(result.ToolCalls)),
-				Name: part.FunctionCall.Name,
-				Args: argsJSON,
+				ID:                 p.toolCallID(part.FunctionCall, len(result.ToolCalls)),
+				Name:               part.FunctionCall.Name,
+				Args:               argsJSON,
+				ReasoningSignature: part.ThoughtSignature,
 			})
 		}
 	}

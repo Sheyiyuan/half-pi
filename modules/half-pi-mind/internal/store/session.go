@@ -9,15 +9,18 @@ import (
 
 // Session 是持久化 conversation 的权威元数据。
 type Session struct {
-	ID          string
-	GroupID     string
-	Name        string
-	Description string
-	SoulPath    string
-	Mode        string
-	ActiveHand  string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	ModelID         string
+	ReasoningEffort string
+	ContextWindow   int
+	ID              string
+	GroupID         string
+	Name            string
+	Description     string
+	SoulPath        string
+	Mode            string
+	ActiveHand      string
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // CreateSession 创建一个未命名 conversation。
@@ -128,14 +131,14 @@ func (s *Store) GetMessageCount(sessionID string) (int, error) {
 
 func getSession(db *sql.DB, id string) (*Session, error) {
 	row := db.QueryRow(
-		`SELECT id, group_id, name, description, soul_path, mode, active_hand, created_at, updated_at
+		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id,
 	)
 	var sess Session
 	var createdAt, updatedAt string
 	err := row.Scan(
 		&sess.ID, &sess.GroupID, &sess.Name, &sess.Description, &sess.SoulPath,
-		&sess.Mode, &sess.ActiveHand, &createdAt, &updatedAt,
+		&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &createdAt, &updatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -150,7 +153,7 @@ func getSession(db *sql.DB, id string) (*Session, error) {
 
 func listSessions(db *sql.DB, groupID string) ([]Session, error) {
 	rows, err := db.Query(
-		`SELECT id, group_id, name, description, soul_path, mode, active_hand, created_at, updated_at
+		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, created_at, updated_at
 		 FROM sessions WHERE group_id = ? ORDER BY updated_at DESC, id DESC`, groupID,
 	)
 	if err != nil {
@@ -164,7 +167,7 @@ func listSessions(db *sql.DB, groupID string) ([]Session, error) {
 		var createdAt, updatedAt string
 		if err := rows.Scan(
 			&sess.ID, &sess.GroupID, &sess.Name, &sess.Description, &sess.SoulPath,
-			&sess.Mode, &sess.ActiveHand, &createdAt, &updatedAt,
+			&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}

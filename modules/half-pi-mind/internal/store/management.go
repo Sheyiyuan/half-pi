@@ -286,7 +286,7 @@ func validateManagementAudit(record ManagementAudit) error {
 		return fmt.Errorf("management audit fields are required")
 	}
 	switch record.Source {
-	case "repl", "ipc", "offline_cli":
+	case "repl", "ipc", "offline_cli", "face":
 	default:
 		return fmt.Errorf("management audit source is invalid")
 	}

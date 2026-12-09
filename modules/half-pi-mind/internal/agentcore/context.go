@@ -51,6 +51,25 @@ func (c *Core) rawContextView(ctx context.Context) ([]llm.Message, int64, compac
 	if err != nil {
 		return nil, 0, "", fmt.Errorf("build compact context view: %w", err)
 	}
+	if reasoning, ok := ctx.Value(turnReasoningKey{}).(map[int]llm.Message); ok && len(reasoning) > 0 {
+		// Provider 续轮只使用仍在本轮内存中的完整签名和思考文本。
+		i := len(view) - 1
+		for j := len(snapshot.Messages) - 1; i >= 0 && j >= 0; j-- {
+			row := snapshot.Messages[j]
+			if row.Role == string(llm.RoleUser) || active != nil && row.Seq <= active.ToSeq {
+				break
+			}
+			if row.Role == string(llm.RoleSystem) {
+				continue
+			}
+			if reply, ok := reasoning[row.Seq]; ok {
+				view[i].ReasoningContent, view[i].ReasoningSignature = reply.ReasoningContent, reply.ReasoningSignature
+				view[i].ReasoningBlocks = reply.ReasoningBlocks
+				view[i].ToolCalls = reply.ToolCalls
+			}
+			i--
+		}
+	}
 	return view, snapshot.Runtime.HistoryViewGeneration, degraded, nil
 }
 
@@ -99,6 +118,12 @@ func (c *Core) CompactEnvironmentSnapshot(ctx context.Context) (compact.Environm
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx, err := c.resolveChatModel(ctx, false)
+	if err != nil {
+		return compact.EnvironmentSnapshot{}, err
+	}
+	// Compact 只处理公开消息和工具投影。
+	ctx = context.WithValue(ctx, turnReasoningKey{}, (map[int]llm.Message)(nil))
 	messages, contextVersion, _, err := c.rawContextView(ctx)
 	if err != nil {
 		return compact.EnvironmentSnapshot{}, err
@@ -109,11 +134,16 @@ func (c *Core) CompactEnvironmentSnapshot(ctx context.Context) (compact.Environm
 		return compact.EnvironmentSnapshot{}, err
 	}
 	token := c.captureModelEnvironment(contextVersion)
+	var runtime *compact.RuntimeConfig
+	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
+		runtime = &model.runtime
+	}
 	encoded, err := json.Marshal(struct {
-		Token  modelEnvironmentToken `json:"token"`
-		System string                `json:"system"`
-		Tools  []llm.ToolDef         `json:"tools"`
-	}{Token: token, System: request.System, Tools: request.Tools})
+		Token   modelEnvironmentToken  `json:"token"`
+		System  string                 `json:"system"`
+		Tools   []llm.ToolDef          `json:"tools"`
+		Runtime *compact.RuntimeConfig `json:"model_runtime,omitempty"`
+	}{Token: token, System: request.System, Tools: request.Tools, Runtime: runtime})
 	if err != nil {
 		return compact.EnvironmentSnapshot{}, fmt.Errorf("encode compact request environment: %w", err)
 	}
@@ -123,7 +153,13 @@ func (c *Core) CompactEnvironmentSnapshot(ctx context.Context) (compact.Environm
 	return compact.EnvironmentSnapshot{
 		System: request.System, Tools: request.Tools,
 		Revision: uint64(contextVersion), Digest: "sha256:" + hex.EncodeToString(hash.Sum(nil)),
-		BuildRequest: c.CompactContextRequest,
+		Runtime: runtime,
+		BuildRequest: func(buildCtx context.Context, rows []store.Message, active *store.ContextSummary) (llm.LLMRequest, error) {
+			if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
+				buildCtx = context.WithValue(buildCtx, chatModelKey{}, model)
+			}
+			return c.CompactContextRequest(buildCtx, rows, active)
+		},
 	}, nil
 }
 
@@ -143,9 +179,10 @@ func (c *Core) CompactContextRequest(ctx context.Context, messages []store.Messa
 
 func (c *Core) prepareToolBatchPending(ctx context.Context, batch []llm.Message) *ToolBatchPending {
 	c.stateMu.RLock()
-	runtime, coordinator := c.compactRuntime, c.compaction
+	coordinator := c.compaction
 	storage, sessionID := c.store, c.sessionID
 	c.stateMu.RUnlock()
+	runtime, _, _ := c.modelConfig(ctx)
 	preparer, ok := coordinator.(ToolBatchCompactionCoordinator)
 	if storage == nil || sessionID == "" || !ok || !runtime.Automatic || runtime.MainContextWindow == 0 {
 		return nil

@@ -16,7 +16,9 @@ import (
 // IsFaceCommandType 判断消息类型是否为 Face 发往 Mind 的 command。
 func IsFaceCommandType(typ string) bool {
 	switch typ {
-	case TypeFaceChat, TypeFaceChatCancel,
+	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest,
+		TypeFaceModelUpsert, TypeFaceModelDelete, TypeFaceModelDefaultSet, TypeFaceConversationSettingsSet,
+		TypeFaceChat, TypeFaceChatCancel,
 		TypeFaceChatStreamGet, TypeFaceChatReceiptGet, TypeFaceCapabilitiesGet,
 		TypeFaceConversationList, TypeFaceConversationCreate,
 		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
@@ -54,6 +56,9 @@ func IsFaceMessageType(typ string) bool {
 func ValidateFacePayload(typ string, payload json.RawMessage) error {
 	var err error
 	switch typ {
+	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest,
+		TypeFaceModelUpsert, TypeFaceModelDelete, TypeFaceModelDefaultSet, TypeFaceConversationSettingsSet:
+		err = validateFaceModelCommand(typ, payload)
 	case TypeFaceChat:
 		var v FaceChat
 		err = decodeFacePayload(payload, &v)
@@ -721,6 +726,9 @@ func containsControlRune(value string) bool {
 func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error {
 	var err error
 	switch operation {
+	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest,
+		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet:
+		err = validateFaceModelResult(operation, data)
 	case FaceOperationConversationList:
 		var v ConversationListResult
 		err = decodeFacePayload(data, &v)
@@ -1038,8 +1046,13 @@ func validateFaceCapabilities(v FaceCapabilitiesResult) error {
 		}
 	}
 	limits := v.Limits
+	streamBytes, streamChunks := MaxFaceChatStreamBytes, MaxFaceChatStreamChunks
+	if _, thinking := seen[FaceFeatureChatThinking]; thinking {
+		streamBytes += MaxFaceThinkingStreamBytes
+		streamChunks = MaxFaceThinkingStreamChunks
+	}
 	if limits.MaxChatContentBytes != MaxFaceChatContentBytes || limits.MaxChatDeltaBytes != MaxFaceChatDeltaBytes ||
-		limits.MaxChatStreamBytes != MaxFaceChatStreamBytes || limits.MaxChatStreamChunks != MaxFaceChatStreamChunks ||
+		limits.MaxChatStreamBytes != streamBytes || limits.MaxChatStreamChunks != streamChunks ||
 		limits.MaxMessageListLimit != MaxFaceMessageListLimit || limits.MaxToolArgsBytes != MaxFaceToolArgsBytes ||
 		limits.MaxToolOutputBytes != MaxFaceToolOutputBytes {
 		return fmt.Errorf("limits do not match protocol constants")
@@ -1229,19 +1242,26 @@ func validateChatStreamGetResult(v ChatStreamGetResult) error {
 	if err := requireFields(v.TargetRequestID, "target_request_id"); err != nil {
 		return err
 	}
-	if v.LastSeq < 0 || v.LastSeq > MaxFaceChatStreamChunks {
+	if v.LastSeq < 0 || v.LastSeq > MaxFaceThinkingStreamChunks {
 		return fmt.Errorf("last_seq is outside the stream limit")
 	}
 	if v.Responses == nil {
 		return fmt.Errorf("responses is required")
 	}
-	totalBytes := 0
+	totalBytes, thinkingBytes := 0, 0
 	for i, response := range v.Responses {
 		if response.ResponseIndex != i+1 {
 			return fmt.Errorf("responses must have contiguous response_index values")
 		}
 		if !utf8.ValidString(response.Content) {
 			return fmt.Errorf("response content must be valid UTF-8")
+		}
+		if len(response.Thinking) > MaxFaceReasoningBytes || !utf8.ValidString(response.Thinking) {
+			return fmt.Errorf("response thinking exceeds the UTF-8 limit")
+		}
+		thinkingBytes += len(response.Thinking)
+		if thinkingBytes > MaxFaceThinkingStreamBytes {
+			return fmt.Errorf("responses exceed thinking stream byte limit")
 		}
 		totalBytes += len(response.Content)
 		if totalBytes > MaxFaceChatStreamBytes {
@@ -1287,6 +1307,10 @@ func validateConversationMessagesResult(v ConversationMessagesResult) error {
 }
 
 func validateFaceMessage(v FaceMessage) error {
+	if len(v.ReasoningContent) > MaxFaceReasoningBytes || !utf8.ValidString(v.ReasoningContent) ||
+		(v.ReasoningContent != "" && v.Role != "assistant") {
+		return fmt.Errorf("invalid message reasoning_content")
+	}
 	if v.ID <= 0 || v.Seq <= 0 || v.CreatedAt.IsZero() {
 		return fmt.Errorf("message id, seq and created_at are required")
 	}
@@ -1334,6 +1358,9 @@ func validateRemoteRunSummary(v RemoteRunSummary, activeOnly bool) error {
 }
 
 func validateConversationSnapshot(v ConversationSnapshot) error {
+	if !ValidFaceReasoningEffort(v.ReasoningEffort) || v.ContextWindow < 0 {
+		return fmt.Errorf("invalid snapshot model settings")
+	}
 	if err := requireFields(v.ConversationID, "snapshot.conversation_id", v.Name, "snapshot.name", v.Mode, "snapshot.mode"); err != nil {
 		return err
 	}
@@ -1801,13 +1828,21 @@ func validateFaceChatDelta(v FaceChatDelta) error {
 	if err := requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id", v.Delta, "delta"); err != nil {
 		return err
 	}
-	if v.ResponseIndex <= 0 || v.Seq <= 0 || v.Seq > MaxFaceChatStreamChunks || v.Offset < 0 {
+	if v.ResponseIndex <= 0 || v.Seq <= 0 || v.Seq > MaxFaceThinkingStreamChunks || v.Offset < 0 {
 		return fmt.Errorf("response_index, seq or offset is invalid")
 	}
 	if !utf8.ValidString(v.Delta) || len(v.Delta) > MaxFaceChatDeltaBytes {
 		return fmt.Errorf("delta must be valid UTF-8 and at most %d bytes", MaxFaceChatDeltaBytes)
 	}
-	if v.Offset > MaxFaceChatStreamBytes-int64(len(v.Delta)) {
+	limit := MaxFaceChatStreamBytes
+	switch v.Kind {
+	case "", "text":
+	case "thinking":
+		limit = MaxFaceReasoningBytes
+	default:
+		return fmt.Errorf("invalid Chat delta kind")
+	}
+	if v.Offset > int64(limit-len(v.Delta)) {
 		return fmt.Errorf("delta exceeds stream byte limit")
 	}
 	return nil
@@ -1817,7 +1852,7 @@ func validateFaceChatStreamEnd(v FaceChatStreamEnd) error {
 	if err := requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id"); err != nil {
 		return err
 	}
-	if v.LastSeq < 0 || v.LastSeq > MaxFaceChatStreamChunks || v.ResponseCount < 0 {
+	if v.LastSeq < 0 || v.LastSeq > MaxFaceThinkingStreamChunks || v.ResponseCount < 0 {
 		return fmt.Errorf("last_seq or response_count is invalid")
 	}
 	if !validFaceResultStatus(v.Status) {
@@ -2004,7 +2039,7 @@ func validFaceErrorCode(code FaceErrorCode) bool {
 	case FaceErrorToolOutputNotFound, FaceErrorDelegationNotFound:
 		return true
 	case FaceErrorInvalidRequest, FaceErrorUnauthorized, FaceErrorForbidden,
-		FaceErrorConversationNotFound, FaceErrorRequestConflict, FaceErrorRequestInProgress,
+		FaceErrorConversationNotFound, FaceErrorConflict, FaceErrorRequestConflict, FaceErrorRequestInProgress,
 		FaceErrorApprovalNotFound, FaceErrorApprovalExpired, FaceErrorRunNotFound,
 		FaceErrorHandNotFound, FaceErrorTaskFailed, FaceErrorTaskCancelled, FaceErrorTaskTimedOut,
 		FaceErrorTaskLost, FaceErrorTaskStale, FaceErrorTaskNotFound, FaceErrorHandOffline,
@@ -2025,7 +2060,7 @@ func validFaceScope(scope FaceScope) bool {
 	switch scope {
 	case FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead,
 		FaceScopeRunsCancel, FaceScopeRunsOutput, FaceScopeApprove, FaceScopeHandsRead, FaceScopeTasksRead,
-		FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse, FaceScopeRulesManage:
+		FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse, FaceScopeRulesManage, FaceScopeModelsManage:
 		return true
 	default:
 		return false
@@ -2034,7 +2069,7 @@ func validFaceScope(scope FaceScope) bool {
 
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
-	case FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
+	case FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
@@ -2099,7 +2134,9 @@ func validFaceEventLevel(level FaceEventLevel) bool {
 
 func validFaceOperation(operation FaceOperation) bool {
 	switch operation {
-	case FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
+	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest,
+		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet,
+		FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
 		FaceOperationChatStreamGet, FaceOperationChatReceiptGet, FaceOperationCapabilitiesGet,
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
 		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationReportList, FaceOperationSubscribe, FaceOperationApprovalResolve,

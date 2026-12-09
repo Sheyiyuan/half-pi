@@ -3,8 +3,12 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,16 +99,20 @@ type SecurityReviewConfig struct {
 	Profile       string `toml:"profile" json:"profile"`
 }
 
+// ServerConfig 配置 Face HTTPS、Hand gRPC 及可选的静态 WebUI。
 type ServerConfig struct {
-	Host                     string `toml:"host" json:"host"`
-	Port                     int    `toml:"port" json:"port"`
-	HandGRPCPort             int    `toml:"hand_grpc_port" json:"hand_grpc_port"`
-	TLSCertFile              string `toml:"tls_cert_file" json:"tls_cert_file"`
-	TLSKeyFile               string `toml:"tls_key_file" json:"tls_key_file"`
-	Enabled                  bool   `toml:"enabled" json:"enabled"`
-	ReconcileTasks           bool   `toml:"reconcile_tasks" json:"reconcile_tasks"`
-	DisableToolOutputCapture bool   `toml:"disable_tool_output_capture" json:"disable_tool_output_capture"`
-	DisableReportContext     bool   `toml:"disable_report_context" json:"disable_report_context"`
+	Host                     string   `toml:"host" json:"host"`
+	Port                     int      `toml:"port" json:"port"`
+	HandGRPCPort             int      `toml:"hand_grpc_port" json:"hand_grpc_port"`
+	TLSCertFile              string   `toml:"tls_cert_file" json:"tls_cert_file"`
+	TLSKeyFile               string   `toml:"tls_key_file" json:"tls_key_file"`
+	Enabled                  bool     `toml:"enabled" json:"enabled"`
+	CORSAllowedOrigins       []string `toml:"cors_allowed_origins" json:"cors_allowed_origins"`
+	WebDir                   string   `toml:"web_dir" json:"web_dir"`
+	ReconcileTasks           bool     `toml:"reconcile_tasks" json:"reconcile_tasks"`
+	MaxToolSteps             int      `toml:"max_tool_steps" json:"max_tool_steps"`
+	DisableToolOutputCapture bool     `toml:"disable_tool_output_capture" json:"disable_tool_output_capture"`
+	DisableReportContext     bool     `toml:"disable_report_context" json:"disable_report_context"`
 }
 
 type LLMConfig struct {
@@ -120,18 +128,31 @@ type ProviderCfg struct {
 	BaseURL    string `toml:"base_url" json:"base_url"`
 	APIKey     string `toml:"api_key" json:"api_key"`
 	ScriptPath string `toml:"script_path" json:"script_path"`
+	fileAPIKey *string
+}
+
+// ConfiguredAPIKey 返回文件配置中的密钥，不把环境密钥复制到持久目录。
+func (p ProviderCfg) ConfiguredAPIKey() string {
+	if p.fileAPIKey != nil {
+		return *p.fileAPIKey
+	}
+	return p.APIKey
 }
 
 type ModelCfg struct {
-	ID            string   `toml:"id" json:"id"`
-	Name          string   `toml:"name,omitempty" json:"name,omitempty"`
-	Provider      string   `toml:"provider" json:"provider"`
-	Capabilities  []string `toml:"capabilities" json:"capabilities"`
-	ContextWindow int      `toml:"context_window" json:"context_window"`
-	MaxTokens     int      `toml:"max_tokens" json:"max_tokens"`
-	Temperature   float64  `toml:"temperature" json:"temperature"`
-	InputPrice    float64  `toml:"input_price_per_1k" json:"input_price_per_1k"`
-	OutputPrice   float64  `toml:"output_price_per_1k" json:"output_price_per_1k"`
+	SupportsReasoning      bool     `toml:"supports_reasoning" json:"supports_reasoning,omitempty"`
+	ReasoningLevels        []string `toml:"reasoning_levels" json:"reasoning_levels,omitempty"`
+	DefaultReasoningEffort string   `toml:"default_reasoning_effort" json:"default_reasoning_effort,omitempty"`
+	ContextWindowOptions   []int    `toml:"context_window_options" json:"context_window_options,omitempty"`
+	ID                     string   `toml:"id" json:"id"`
+	Name                   string   `toml:"name,omitempty" json:"name,omitempty"`
+	Provider               string   `toml:"provider" json:"provider"`
+	Capabilities           []string `toml:"capabilities" json:"capabilities"`
+	ContextWindow          int      `toml:"context_window" json:"context_window"`
+	MaxTokens              int      `toml:"max_tokens" json:"max_tokens"`
+	Temperature            float64  `toml:"temperature" json:"temperature"`
+	InputPrice             float64  `toml:"input_price_per_1k" json:"input_price_per_1k"`
+	OutputPrice            float64  `toml:"output_price_per_1k" json:"output_price_per_1k"`
 }
 
 type StorageConfig struct {
@@ -169,17 +190,26 @@ type ResolvedModel struct {
 
 // ── 配置加载 ──
 
+// Load 读取并校验 TOML 配置文件。
 func Load(path string) (*Config, error) {
 	cfg := Config{Compact: DefaultCompactCfg(), Server: ServerConfig{HandGRPCPort: 15708, ReconcileTasks: true}}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
 	}
+	if cfg.Server.MaxToolSteps < 0 {
+		return nil, fmt.Errorf("server.max_tool_steps must be non-negative")
+	}
 	if cfg.Delegation.WorkEnabled && (!cfg.Delegation.Enabled || cfg.Delegation.ApproveDetails) {
 		return nil, fmt.Errorf("delegation.work_enabled requires enabled delegation with approve_details disabled")
 	}
-	for _, file := range []*string{&cfg.Server.TLSCertFile, &cfg.Server.TLSKeyFile} {
-		if *file != "" && !filepath.IsAbs(*file) {
-			*file = filepath.Join(filepath.Dir(path), *file)
+	for i, origin := range cfg.Server.CORSAllowedOrigins {
+		if _, ok := NormalizeCORSOrigin(origin); !ok {
+			return nil, fmt.Errorf("server.cors_allowed_origins[%d] must be an HTTP(S) origin with only a host and optional port", i)
+		}
+	}
+	for _, setting := range []*string{&cfg.Server.TLSCertFile, &cfg.Server.TLSKeyFile, &cfg.Server.WebDir} {
+		if *setting != "" && !filepath.IsAbs(*setting) {
+			*setting = filepath.Join(filepath.Dir(path), *setting)
 		}
 	}
 
@@ -190,11 +220,46 @@ func Load(path string) (*Config, error) {
 		}
 		envKey := fmt.Sprintf("LLM_%s_API_KEY", strings.ToUpper(strings.ReplaceAll(cfg.LLM.Providers[i].Name, "-", "_")))
 		if v := os.Getenv(envKey); v != "" {
+			fileKey := cfg.LLM.Providers[i].APIKey
+			cfg.LLM.Providers[i].fileAPIKey = &fileKey
 			cfg.LLM.Providers[i].APIKey = v
 		}
 	}
 
 	return &cfg, nil
+}
+
+var corsHostname = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+
+// NormalizeCORSOrigin 校验 HTTP(S) 源并返回用于精确匹配的规范形式。
+func NormalizeCORSOrigin(origin string) (string, bool) {
+	u, err := url.Parse(origin)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" ||
+		u.ForceQuery || u.RawQuery != "" || strings.Contains(origin, "#") || u.User != nil || strings.HasSuffix(u.Host, ":") {
+		return "", false
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() || addr.Zone() != "" {
+			return "", false
+		}
+		host = "[" + addr.String() + "]"
+	} else if !corsHostname.MatchString(host) {
+		return "", false
+	}
+	normalized := u.Scheme + "://" + strings.ToLower(host)
+	if port := u.Port(); port != "" {
+		number, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return "", false
+		}
+		if (u.Scheme == "http" && number == 80) || (u.Scheme == "https" && number == 443) {
+			return normalized, true
+		}
+		normalized += ":" + strconv.FormatUint(number, 10)
+	}
+	return normalized, true
 }
 
 // ── 模型 / 提供商解析 ──

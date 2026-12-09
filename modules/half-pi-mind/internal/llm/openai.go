@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -14,14 +15,16 @@ import (
 
 // openaiRequestBody 对应 POST /chat/completions 的请求体。
 type openaiRequestBody struct {
-	Model         string               `json:"model"`
-	Messages      []openaiMessage      `json:"messages"`
-	Tools         []openaiTool         `json:"tools,omitempty"`
-	Temperature   float32              `json:"temperature,omitempty"`
-	MaxTokens     int                  `json:"max_tokens,omitempty"`
-	Stream        bool                 `json:"stream,omitempty"`
-	StreamOptions *openaiStreamOptions `json:"stream_options,omitempty"`
-	Thinking      *openaiThinking      `json:"thinking,omitempty"`
+	Model               string               `json:"model"`
+	Messages            []openaiMessage      `json:"messages"`
+	Tools               []openaiTool         `json:"tools,omitempty"`
+	Temperature         float32              `json:"temperature,omitempty"`
+	MaxTokens           int                  `json:"max_tokens,omitempty"`
+	Stream              bool                 `json:"stream,omitempty"`
+	StreamOptions       *openaiStreamOptions `json:"stream_options,omitempty"`
+	ReasoningEffort     string               `json:"reasoning_effort,omitempty"`
+	MaxCompletionTokens int                  `json:"max_completion_tokens,omitempty"`
+	Thinking            *openaiThinking      `json:"thinking,omitempty"`
 }
 
 type openaiThinking struct {
@@ -33,10 +36,11 @@ type openaiStreamOptions struct {
 }
 
 type openaiMessage struct {
-	Role       string           `json:"role"`
-	Content    string           `json:"content"`
-	ToolCallID string           `json:"tool_call_id,omitempty"`
-	ToolCalls  []openaiToolCall `json:"tool_calls,omitempty"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	Role             string           `json:"role"`
+	Content          string           `json:"content"`
+	ToolCallID       string           `json:"tool_call_id,omitempty"`
+	ToolCalls        []openaiToolCall `json:"tool_calls,omitempty"`
 }
 
 type openaiTool struct {
@@ -62,8 +66,10 @@ type openaiChoice struct {
 }
 
 type openaiResponseMessage struct {
-	Content   string           `json:"content"`
-	ToolCalls []openaiToolCall `json:"tool_calls,omitempty"`
+	ReasoningContent string           `json:"reasoning_content,omitempty"`
+	Reasoning        string           `json:"reasoning,omitempty"`
+	Content          string           `json:"content"`
+	ToolCalls        []openaiToolCall `json:"tool_calls,omitempty"`
 }
 
 type openaiToolCall struct {
@@ -92,8 +98,10 @@ type openaiStreamChoice struct {
 }
 
 type openaiStreamDelta struct {
-	Content   string                 `json:"content"`
-	ToolCalls []openaiStreamToolCall `json:"tool_calls,omitempty"`
+	ReasoningContent string                 `json:"reasoning_content,omitempty"`
+	Reasoning        string                 `json:"reasoning,omitempty"`
+	Content          string                 `json:"content"`
+	ToolCalls        []openaiStreamToolCall `json:"tool_calls,omitempty"`
 }
 
 type openaiStreamToolCall struct {
@@ -109,10 +117,10 @@ type openaiStreamToolCallFunc struct {
 
 // openaiProvider 适配 OpenAI 兼容 API（deepseek、groq、openrouter 等）。
 type openaiProvider struct {
-	BaseURL         string
-	APIKey          string
-	Model           string
-	disableThinking bool
+	BaseURL  string
+	APIKey   string
+	Model    string
+	deepseek bool
 }
 
 // NewOpenAI 创建一个 OpenAI 兼容的 provider。
@@ -143,7 +151,7 @@ func (p *openaiProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMRespons
 	httpReq.Header.Set("Authorization", "Bearer "+p.APIKey)
 
 	// 发送请求
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -160,6 +168,11 @@ func (p *openaiProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMRespons
 
 // ChatStream 使用 OpenAI compatible SSE 接口返回文本增量并组装工具调用。
 func (p *openaiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelta TextDeltaFunc) (*LLMResponse, error) {
+	return p.ChatStreamWithCallbacks(ctx, req, StreamCallbacks{OnText: onDelta})
+}
+
+// ChatStreamWithCallbacks 传输可见文本和思考增量。
+func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRequest, callbacks StreamCallbacks) (*LLMResponse, error) {
 	body := p.buildRequestBody(req)
 	body.Stream = true
 	body.StreamOptions = &openaiStreamOptions{IncludeUsage: true}
@@ -174,7 +187,7 @@ func (p *openaiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("Authorization", "Bearer "+p.APIKey)
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -186,6 +199,7 @@ func (p *openaiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 
 	result := &LLMResponse{}
 	tools := make(map[int]*openaiStreamToolBuilder)
+	var reasoning strings.Builder
 	done := false
 	err = decodeSSE(resp.Body, func(event sseEvent) error {
 		if event.Data == "[DONE]" {
@@ -200,11 +214,14 @@ func (p *openaiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 			result.Usage = Usage{InputTokens: chunk.Usage.PromptTokens, OutputTokens: chunk.Usage.CompletionTokens}
 		}
 		for _, choice := range chunk.Choices {
+			thought := cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning)
+			if err := emitDelta(callbacks.OnThinking, thought); err != nil {
+				return err
+			}
+			reasoning.WriteString(thought)
 			if choice.Delta.Content != "" {
-				if onDelta != nil {
-					if err := onDelta(choice.Delta.Content); err != nil {
-						return err
-					}
+				if err := emitDelta(callbacks.OnText, choice.Delta.Content); err != nil {
+					return err
 				}
 				result.Content += choice.Delta.Content
 			}
@@ -254,6 +271,7 @@ func (p *openaiProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelt
 		}
 		result.ToolCalls = append(result.ToolCalls, ToolCall{ID: builder.id, Name: builder.name.String(), Args: args})
 	}
+	result.ReasoningContent = reasoning.String()
 	return result, nil
 }
 
@@ -270,9 +288,28 @@ func (p *openaiProvider) buildRequestBody(req *LLMRequest) *openaiRequestBody {
 		Temperature: req.Temperature,
 		MaxTokens:   req.MaxTokens,
 	}
-	if p.disableThinking {
-		// DeepSeek 的思考模式要求工具调用续轮回传 reasoning_content。
-		body.Thinking = &openaiThinking{Type: "disabled"}
+	effort := req.ReasoningEffort
+	if p.deepseek {
+		switch effort {
+		case "none":
+			body.Thinking = &openaiThinking{Type: "disabled"}
+		case "low", "medium", "high", "xhigh", "max":
+			body.Thinking = &openaiThinking{Type: "enabled"}
+			switch effort {
+			case "medium":
+				effort = "high"
+			case "xhigh":
+				effort = "max"
+			}
+			body.ReasoningEffort = effort
+			body.Temperature = 0
+		}
+	} else if effort == "none" {
+		body.ReasoningEffort = effort
+	} else if thinkingBudget(effort) > 0 {
+		body.ReasoningEffort = effort
+		body.MaxCompletionTokens, body.MaxTokens = body.MaxTokens, 0
+		body.Temperature = 0
 	}
 
 	// system prompt 作为 messages 的第一条
@@ -284,10 +321,14 @@ func (p *openaiProvider) buildRequestBody(req *LLMRequest) *openaiRequestBody {
 	}
 
 	// 逐条映射对话消息
-	for _, msg := range req.Messages {
+	turn := CurrentUserTurn(req.Messages)
+	for i, msg := range req.Messages {
 		om := openaiMessage{
 			Role:    string(msg.Role),
 			Content: msg.Content,
+		}
+		if msg.Role == RoleAssistant && i >= turn {
+			om.ReasoningContent = msg.ReasoningContent
 		}
 		if msg.Role == RoleTool {
 			om.ToolCallID = msg.ToolID
@@ -336,7 +377,8 @@ func (p *openaiProvider) parseResponse(body []byte) (*LLMResponse, error) {
 	choice := resp.Choices[0]
 
 	result := &LLMResponse{
-		Content: choice.Message.Content,
+		Content:          choice.Message.Content,
+		ReasoningContent: cmp.Or(choice.Message.ReasoningContent, choice.Message.Reasoning),
 	}
 
 	// 映射工具调用

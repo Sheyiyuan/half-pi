@@ -13,6 +13,7 @@ import (
 // ── Anthropic 请求体结构 ──
 
 type anthropicRequestBody struct {
+	Thinking    *anthropicThinking `json:"thinking,omitempty"`
 	Model       string             `json:"model"`
 	MaxTokens   int                `json:"max_tokens"`
 	System      string             `json:"system,omitempty"`
@@ -22,12 +23,20 @@ type anthropicRequestBody struct {
 	Stream      bool               `json:"stream,omitempty"`
 }
 
+type anthropicThinking struct {
+	Type         string `json:"type"`
+	BudgetTokens int    `json:"budget_tokens"`
+}
+
 type anthropicMessage struct {
 	Role    string           `json:"role"`
 	Content []anthropicBlock `json:"content"`
 }
 
 type anthropicBlock struct {
+	Thinking  *string        `json:"thinking,omitempty"`
+	Data      string         `json:"data,omitempty"`
+	Signature string         `json:"signature,omitempty"`
 	Type      string         `json:"type"`
 	Text      string         `json:"text,omitempty"`
 	ID        string         `json:"id,omitempty"`
@@ -64,7 +73,6 @@ type anthropicStreamEvent struct {
 	ContentBlock *anthropicBlock         `json:"content_block,omitempty"`
 	Delta        *anthropicStreamDelta   `json:"delta,omitempty"`
 	Usage        *anthropicUsage         `json:"usage,omitempty"`
-	Error        *anthropicStreamError   `json:"error,omitempty"`
 }
 
 type anthropicStreamMessage struct {
@@ -72,14 +80,11 @@ type anthropicStreamMessage struct {
 }
 
 type anthropicStreamDelta struct {
+	Thinking    string `json:"thinking,omitempty"`
+	Signature   string `json:"signature,omitempty"`
 	Type        string `json:"type"`
 	Text        string `json:"text,omitempty"`
 	PartialJSON string `json:"partial_json,omitempty"`
-}
-
-type anthropicStreamError struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
 }
 
 // ── Provider ──
@@ -102,6 +107,9 @@ func NewAnthropic(baseURL, apiKey, model string) Provider {
 // Chat 向 Anthropic API 发送请求并返回解析后的响应。
 func (p *anthropicProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMResponse, error) {
 	body := p.buildRequestBody(req)
+	if body.Thinking != nil && body.Thinking.BudgetTokens < 1024 {
+		return nil, fmt.Errorf("Anthropic thinking requires max_tokens of at least 1025")
+	}
 	jsonBytes, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize request: %w", err)
@@ -116,7 +124,7 @@ func (p *anthropicProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMResp
 	httpReq.Header.Set("x-api-key", p.APIKey)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -132,7 +140,15 @@ func (p *anthropicProvider) Chat(ctx context.Context, req *LLMRequest) (*LLMResp
 
 // ChatStream 使用 Anthropic Messages SSE 接口返回可见文本并组装 tool_use。
 func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onDelta TextDeltaFunc) (*LLMResponse, error) {
+	return p.ChatStreamWithCallbacks(ctx, req, StreamCallbacks{OnText: onDelta})
+}
+
+// ChatStreamWithCallbacks 传输可见文本和思考增量。
+func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRequest, callbacks StreamCallbacks) (*LLMResponse, error) {
 	body := p.buildRequestBody(req)
+	if body.Thinking != nil && body.Thinking.BudgetTokens < 1024 {
+		return nil, fmt.Errorf("Anthropic thinking requires max_tokens of at least 1025")
+	}
 	body.Stream = true
 	jsonBytes, err := json.Marshal(body)
 	if err != nil {
@@ -146,7 +162,7 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 	httpReq.Header.Set("Accept", "text/event-stream")
 	httpReq.Header.Set("x-api-key", p.APIKey)
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
-	resp, err := http.DefaultClient.Do(httpReq)
+	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}
@@ -158,6 +174,7 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 
 	result := &LLMResponse{}
 	tools := make(map[int]*anthropicStreamToolBuilder)
+	thoughts := make(map[int]*anthropicThoughtBuilder)
 	stopped := false
 	err = decodeSSE(resp.Body, func(raw sseEvent) error {
 		var event anthropicStreamEvent
@@ -174,7 +191,20 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 				result.Usage.OutputTokens = event.Message.Usage.OutputTokens
 			}
 		case "content_block_start":
-			if event.ContentBlock == nil || event.ContentBlock.Type != "tool_use" {
+			if event.ContentBlock == nil {
+				return nil
+			}
+			if event.ContentBlock.Type == "thinking" || event.ContentBlock.Type == "redacted_thinking" {
+				builder := &anthropicThoughtBuilder{redacted: event.ContentBlock.Data}
+				thoughts[event.Index] = builder
+				builder.signature.WriteString(event.ContentBlock.Signature)
+				if event.ContentBlock.Thinking != nil {
+					builder.text.WriteString(*event.ContentBlock.Thinking)
+					return emitDelta(callbacks.OnThinking, *event.ContentBlock.Thinking)
+				}
+				return nil
+			}
+			if event.ContentBlock.Type != "tool_use" {
 				return nil
 			}
 			builder := &anthropicStreamToolBuilder{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
@@ -195,12 +225,19 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 				if event.Delta.Text == "" {
 					return nil
 				}
-				if onDelta != nil {
-					if err := onDelta(event.Delta.Text); err != nil {
-						return err
-					}
+				if err := emitDelta(callbacks.OnText, event.Delta.Text); err != nil {
+					return err
 				}
 				result.Content += event.Delta.Text
+			case "thinking_delta", "signature_delta":
+				builder := thoughts[event.Index]
+				if builder == nil {
+					builder = &anthropicThoughtBuilder{}
+					thoughts[event.Index] = builder
+				}
+				builder.text.WriteString(event.Delta.Thinking)
+				builder.signature.WriteString(event.Delta.Signature)
+				return emitDelta(callbacks.OnThinking, event.Delta.Thinking)
 			case "input_json_delta":
 				builder := tools[event.Index]
 				if builder == nil {
@@ -222,10 +259,7 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 		case "message_stop":
 			stopped = true
 		case "error":
-			if event.Error == nil {
-				return fmt.Errorf("Anthropic stream returned an error")
-			}
-			return fmt.Errorf("Anthropic stream error %s: %s", event.Error.Type, event.Error.Message)
+			return fmt.Errorf("Anthropic stream returned an error")
 		}
 		return nil
 	})
@@ -257,7 +291,27 @@ func (p *anthropicProvider) ChatStream(ctx context.Context, req *LLMRequest, onD
 		}
 		result.ToolCalls = append(result.ToolCalls, ToolCall{ID: builder.id, Name: builder.name, Args: args})
 	}
+	indices = indices[:0]
+	for index := range thoughts {
+		indices = append(indices, index)
+	}
+	sort.Ints(indices)
+	var reasoning, signature strings.Builder
+	for _, index := range indices {
+		builder := thoughts[index]
+		reasoning.WriteString(builder.text.String())
+		signature.WriteString(builder.signature.String())
+		result.ReasoningBlocks = append(result.ReasoningBlocks, ReasoningBlock{
+			Text: builder.text.String(), Signature: builder.signature.String(), Redacted: builder.redacted,
+		})
+	}
+	result.ReasoningContent, result.ReasoningSignature = reasoning.String(), signature.String()
 	return result, nil
+}
+
+type anthropicThoughtBuilder struct {
+	text, signature strings.Builder
+	redacted        string
 }
 
 type anthropicStreamToolBuilder struct {
@@ -280,12 +334,33 @@ func (p *anthropicProvider) buildRequestBody(req *LLMRequest) *anthropicRequestB
 		body.MaxTokens = 4096
 	}
 
+	if budget := thinkingBudget(req.ReasoningEffort); budget > 0 {
+		if req.MaxTokens <= 0 && body.MaxTokens <= budget {
+			body.MaxTokens = budget + 4096
+		}
+		body.Thinking = &anthropicThinking{Type: "enabled", BudgetTokens: min(budget, body.MaxTokens-1)}
+		body.Temperature = 0
+	}
+	turn := CurrentUserTurn(req.Messages)
 	for i := 0; i < len(req.Messages); i++ {
 		msg := req.Messages[i]
 		var blocks []anthropicBlock
 
 		switch msg.Role {
 		case RoleAssistant:
+			if body.Thinking != nil && i >= turn {
+				for _, thought := range msg.ReasoningBlocks {
+					if thought.Redacted != "" {
+						blocks = append(blocks, anthropicBlock{Type: "redacted_thinking", Data: thought.Redacted})
+					} else if thought.Signature != "" {
+						text := thought.Text
+						blocks = append(blocks, anthropicBlock{Type: "thinking", Thinking: &text, Signature: thought.Signature})
+					}
+				}
+				if len(msg.ReasoningBlocks) == 0 && msg.ReasoningSignature != "" {
+					blocks = append(blocks, anthropicBlock{Type: "thinking", Thinking: &msg.ReasoningContent, Signature: msg.ReasoningSignature})
+				}
+			}
 			if msg.Content != "" {
 				blocks = append(blocks, anthropicBlock{
 					Type: "text",
@@ -359,6 +434,16 @@ func (p *anthropicProvider) parseResponse(bodyData []byte) (*LLMResponse, error)
 
 	for _, block := range resp.Content {
 		switch block.Type {
+		case "thinking":
+			text := ""
+			if block.Thinking != nil {
+				text = *block.Thinking
+			}
+			result.ReasoningContent += text
+			result.ReasoningSignature += block.Signature
+			result.ReasoningBlocks = append(result.ReasoningBlocks, ReasoningBlock{Text: text, Signature: block.Signature})
+		case "redacted_thinking":
+			result.ReasoningBlocks = append(result.ReasoningBlocks, ReasoningBlock{Redacted: block.Data})
 		case "text":
 			result.Content += block.Text
 		case "tool_use":

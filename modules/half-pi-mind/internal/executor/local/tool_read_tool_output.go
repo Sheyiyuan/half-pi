@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
@@ -18,7 +19,7 @@ func init() {
 			Properties: []executor.PropertySchema{
 				{Name: "output_id", Type: "string", Description: "工具结果提供的证据 ID"},
 				{Name: "offset", Type: "integer", Description: "字节偏移，默认 0"},
-				{Name: "limit", Type: "integer", Description: "每页字节上限，默认及最大为 512"},
+				{Name: "limit", Type: "integer", Description: fmt.Sprintf("每页字节上限，默认及最大为 %d", tooloutput.ModelPageBytes)},
 			},
 			Required: []string{"output_id"},
 		},

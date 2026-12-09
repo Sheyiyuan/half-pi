@@ -13,7 +13,7 @@ import (
 const ReadToolName = "read_tool_output"
 
 // ModelPageBytes 将一页正文限制在模型单条工具结果预算内。
-const ModelPageBytes = 512
+const ModelPageBytes = 8 << 10
 
 type recallAccessKey struct{}
 

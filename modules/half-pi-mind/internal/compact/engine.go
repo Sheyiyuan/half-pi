@@ -53,7 +53,7 @@ func (e *Engine) Compact(ctx context.Context, request CompactRequest) (CompactRe
 	if err := validateCompactRequest(request); err != nil {
 		return CompactResult{}, err
 	}
-	if !e.cfg.Enabled || e.cfg.MainContextWindow == 0 {
+	if !e.cfg.Enabled {
 		return CompactResult{}, compactError(ErrUnavailable, nil)
 	}
 	if request.TraceID == "" {
@@ -77,6 +77,10 @@ func (e *Engine) Compact(ctx context.Context, request CompactRequest) (CompactRe
 	environment, err := e.environment.Snapshot(ctx, request.SessionID)
 	if err != nil {
 		return CompactResult{}, e.fail(ctx, request, startedAt, rangePlan{}, compactError(ErrInternal, err))
+	}
+	e = e.withEnvironment(environment)
+	if !e.cfg.Enabled || e.cfg.MainContextWindow == 0 {
+		return CompactResult{}, compactError(ErrUnavailable, nil)
 	}
 	protection, err := e.protectionSnapshot(request.SessionID)
 	if err != nil {
@@ -227,6 +231,7 @@ func (e *Engine) Status(ctx context.Context, request CompactStatusRequest) (Comp
 	if err != nil {
 		return CompactStatus{}, compactError(ErrInternal, err)
 	}
+	e = e.withEnvironment(environment)
 	active, degradedReason := validateActiveSummary(snapshot)
 	view, err := e.mainRequest(ctx, snapshot.Messages, active, environment)
 	if err != nil {
@@ -327,9 +332,18 @@ func (e *Engine) Status(ctx context.Context, request CompactStatusRequest) (Comp
 	return status, nil
 }
 
+func (e *Engine) withEnvironment(environment EnvironmentSnapshot) *Engine {
+	if environment.Runtime == nil {
+		return e
+	}
+	engine := *e
+	engine.cfg = *environment.Runtime
+	return &engine
+}
+
 // EnsureAutomaticPending 原子建立 durable 自动压缩需求；重复调用只合并。
 func (e *Engine) EnsureAutomaticPending(ctx context.Context, sessionID string) (store.CompactPendingResult, error) {
-	if sessionID == "" || !e.cfg.Enabled || !e.cfg.Automatic || e.cfg.MainContextWindow == 0 {
+	if sessionID == "" || !e.cfg.Enabled || !e.cfg.Automatic || e.cfg.MainContextWindow == 0 && !e.cfg.DynamicMainModel {
 		return store.CompactPendingResult{}, compactError(ErrUnavailable, nil)
 	}
 	pendingID := newUUIDv7()

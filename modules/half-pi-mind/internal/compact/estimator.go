@@ -89,6 +89,13 @@ func (TokenEstimator) EstimateText(text string) int64 {
 // EstimateMessage 估算单条 provider-visible 消息及固定 framing。
 func (e TokenEstimator) EstimateMessage(message llm.Message) int64 {
 	tokens := e.EstimateText(message.Content) + e.EstimateText(string(message.Role)) + e.EstimateText(message.ToolID) + 12
+	tokens += e.EstimateText(message.ReasoningContent) + e.EstimateText(message.ReasoningSignature)
+	for _, block := range message.ReasoningBlocks {
+		tokens += e.EstimateText(block.Redacted)
+	}
+	for _, call := range message.ToolCalls {
+		tokens += e.EstimateText(call.ReasoningSignature)
+	}
 	if len(message.ToolCalls) > 0 {
 		encoded, _ := json.Marshal(message.ToolCalls)
 		tokens += e.EstimateText(string(encoded))
@@ -163,6 +170,23 @@ func writeMessageDigest(writer interface{ Write([]byte) (int, error) }, message 
 	writeDigestField(writer, message.ToolID)
 	toolCalls, _ := json.Marshal(message.ToolCalls)
 	writeDigestField(writer, string(toolCalls))
+	if message.ReasoningContent != "" || message.ReasoningSignature != "" {
+		writeDigestField(writer, "reasoning")
+		writeDigestField(writer, message.ReasoningContent)
+		writeDigestField(writer, message.ReasoningSignature)
+	}
+	for _, block := range message.ReasoningBlocks {
+		writeDigestField(writer, "reasoning_block")
+		writeDigestField(writer, block.Text)
+		writeDigestField(writer, block.Signature)
+		writeDigestField(writer, block.Redacted)
+	}
+	for i, call := range message.ToolCalls {
+		if call.ReasoningSignature != "" {
+			writeDigestField(writer, fmt.Sprintf("signature:%d", i))
+			writeDigestField(writer, call.ReasoningSignature)
+		}
+	}
 }
 
 func writeDigestField(writer interface{ Write([]byte) (int, error) }, value string) {

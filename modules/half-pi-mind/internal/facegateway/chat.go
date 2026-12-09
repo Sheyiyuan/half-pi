@@ -10,9 +10,11 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -116,6 +118,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	ctx = agentcore.WithChatReportWatermark(ctx, record.reportWatermark)
 	transport := agentcore.ChatTransport{
 		TextDelta:         stream.Write,
+		ThinkingDelta:     stream.WriteThinking,
 		ResponseCompleted: stream.Complete,
 		ToolCalled: func(call agentcore.ChatToolCall) {
 			ordinal := record.toolOrdinal.Add(1)
@@ -163,7 +166,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 			if !record.resultBlocks {
 				blocks = nil
 			}
-			view := coreexec.ProjectDisplayOutputWithBlocks(result.Stdout, result.Stderr, blocks)
+			view := projectChatToolOutput(result.Stdout, result.Stderr, blocks)
 			projectionVersion := ""
 			warnings := view.Warnings
 			if record.detailMode == protocol.FaceDetailModeTransparent {
@@ -192,7 +195,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	}
 	result := chatResult(record, reply, err)
 	result, waiters, completed, commitErr := g.chats.completeChat(record, boundedChatResult(result), func(finalResult protocol.FaceResult) {
-		g.publishChatStreamEnd(streamEndLocked(record, finalResult))
+		g.publishChatStreamEnd(streamEndLocked(record, finalResult), record.thinkingChunks)
 		finalResult.RequestID = chatID
 		eventType, message, level, data := chatTerminalEvent(finalResult)
 		g.publishChatEvent(record.conversationID, chatID, eventType, message, level, data)
@@ -240,6 +243,12 @@ func chatResult(record *requestRecord, reply string, err error) protocol.FaceRes
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		result.Status, result.ErrorCode, result.Error = protocol.FaceResultTimedOut, protocol.FaceErrorTimeout, "Chat timed out"
+		result.Content = ""
+		return result
+	}
+	var missingKey *modelregistry.MissingAPIKeyError
+	if errors.As(err, &missingKey) {
+		result.Status, result.ErrorCode, result.Error = protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, missingKey.Error()
 		result.Content = ""
 		return result
 	}
@@ -376,6 +385,36 @@ func protocolToolOutputView(view coreexec.DisplayOutput) *protocol.ToolOutputVie
 		})
 	}
 	return result
+}
+
+func projectChatToolOutput(stdout, stderr string, blocks []coreexec.ResultBlock) coreexec.DisplayOutput {
+	safeStdout, safeStderr := security.RedactSensitiveText(stdout), security.RedactSensitiveText(stderr)
+	changed := safeStdout.Found || safeStderr.Found
+	var safeBlocks []coreexec.ResultBlock
+	for _, block := range blocks {
+		title, content := security.RedactSensitiveText(block.Title), security.RedactSensitiveText(block.Content)
+		if title.Found || content.Found {
+			changed = true
+			// 文件列表是结构化 JSON，正文脱敏后省略整块以保留协议契约。
+			if block.Kind == coreexec.ResultBlockFileList && content.Found {
+				continue
+			}
+			block.Title = historyUTF8Prefix(title.Text, 1024)
+			block.Content = historyUTF8Prefix(content.Text, coreexec.MaxResultBlockBytes)
+			block.Truncated = block.Truncated || len(block.Content) < len(content.Text)
+		}
+		safeBlocks = append(safeBlocks, block)
+	}
+	if !changed {
+		return coreexec.ProjectDisplayOutputWithBlocks(stdout, stderr, blocks)
+	}
+	// 在有界投影前脱敏，避免显示跨截断边界的凭据片段。
+	view := coreexec.ProjectDisplayOutputWithBlocks(safeStdout.Text, safeStderr.Text, safeBlocks)
+	original := coreexec.ProjectDisplayOutputWithBlocks(stdout, stderr, blocks)
+	view.StdoutBytes, view.StderrBytes = original.StdoutBytes, original.StderrBytes
+	view.OutputBytes, view.Digest = original.OutputBytes, original.Digest
+	view.Warnings = append(view.Warnings, "sensitive_output_redacted")
+	return view
 }
 
 func (g *Gateway) publishToolProgress(record *requestRecord, progress agentcore.ChatToolProgress) {

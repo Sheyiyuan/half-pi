@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -12,6 +15,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/skill"
@@ -19,13 +23,22 @@ import (
 )
 
 func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService) (*conversation.Manager, error) {
-	modelID := cfg.LLM.DefaultModel
-	if modelID == "" && len(cfg.LLM.Models) > 0 {
-		modelID = cfg.LLM.Models[0].ID
+	models := modelregistry.New(db)
+	ctx := context.Background()
+	if err := models.Seed(ctx, cfg.LLM); err != nil {
+		return nil, fmt.Errorf("initialize model catalog: %w", err)
 	}
-	model, err := cfg.ResolveModel(modelID)
-	if err != nil {
-		return nil, err
+	defaultModel, err := models.Default(ctx)
+	var missingKey *modelregistry.MissingAPIKeyError
+	if err != nil && !(cfg.Server.Enabled && (errors.Is(err, sql.ErrNoRows) || errors.As(err, &missingKey))) {
+		return nil, fmt.Errorf("resolve default model: %w", err)
+	}
+	model := &config.ResolvedModel{
+		ID: defaultModel.ID, Provider: defaultModel.Provider,
+		ContextWindow: defaultModel.ContextWindow, MaxTokens: defaultModel.MaxTokens,
+	}
+	if model.ID == "" {
+		model.ID, model.Provider = "unconfigured", "unconfigured"
 	}
 	var reviewer mindlifecycle.Reviewer
 	if cfg.Security.Review.Enabled {
@@ -61,15 +74,6 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 			return nil, err
 		}
 	}
-	var provider llm.Provider
-	if model.Adapter == "scripted" {
-		provider, err = llm.NewScriptedProviderFromFile(model.ScriptPath)
-	} else {
-		provider, err = llm.New(model.Adapter, model.Endpoint, model.APIKey, model.Name)
-	}
-	if err != nil {
-		return nil, err
-	}
 	skills, err := skill.LoadFromDir(env.SkillsDir)
 	if err != nil {
 		return nil, fmt.Errorf("load skills: %w", err)
@@ -84,9 +88,10 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 		return nil, fmt.Errorf("initialize conversation group: %w", err)
 	}
 	manager, err := conversation.NewManager(conversation.Config{
-		GroupID: group.ID, Provider: provider, ProviderID: model.Provider, ModelID: model.ID,
+		GroupID: group.ID, Models: models, ProviderID: model.Provider, ModelID: model.ID,
 		Reviewer: reviewer, Store: db, Bus: bus,
 		Skills: skills, Approvals: approvals, Authority: authority, Tasks: tasks,
+		MaxToolSteps:             cfg.Server.MaxToolSteps,
 		DisableToolOutputCapture: cfg.Server.DisableToolOutputCapture, DisableReportContext: cfg.Server.DisableReportContext,
 	})
 	if err != nil {
@@ -111,7 +116,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 			return nil, fmt.Errorf("create Compact summary provider: %w", err)
 		}
 	}
-	runtime, err := compactpkg.ResolveRuntimeConfig(cfg.Compact, model, summaryModel)
+	runtime, err := compactpkg.ResolveDynamicRuntimeConfig(cfg.Compact, model, summaryModel)
 	if err != nil {
 		return nil, fmt.Errorf("resolve Compact runtime: %w", err)
 	}

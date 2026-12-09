@@ -402,6 +402,9 @@ func (s *Store) migrate() error {
 			last_error TEXT NOT NULL DEFAULT ''
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_lifecycle_outbox_due ON lifecycle_outbox(delivered_at, dead_letter_at, available_at)`,
+		llmProvidersSchema,
+		llmModelsSchema,
+		`CREATE UNIQUE INDEX IF NOT EXISTS idx_llm_models_default ON llm_models(is_default) WHERE is_default = 1`,
 		delegationsSchema,
 		workSchema,
 	}
@@ -409,6 +412,9 @@ func (s *Store) migrate() error {
 		if _, err := s.db.Exec(stmt); err != nil {
 			return fmt.Errorf("migration failed: %w", err)
 		}
+	}
+	if err := s.migrateLLMModelOptions(); err != nil {
+		return fmt.Errorf("migrate model options: %w", err)
 	}
 	if err := s.migrateDelegationExecution(); err != nil {
 		return err
@@ -434,6 +440,16 @@ func (s *Store) migrate() error {
 	}
 	if err := s.addColumnIfNotExists("messages", "request_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate message request ID: %w", err)
+	}
+	for _, column := range []struct{ table, name, definition string }{
+		{"sessions", "model_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "context_window", "INTEGER NOT NULL DEFAULT 0"},
+		{"messages", "reasoning_content", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := s.addColumnIfNotExists(column.table, column.name, column.definition); err != nil {
+			return fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
+		}
 	}
 	if err := s.addColumnIfNotExists("messages", "compact_projection", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate message compact projection: %w", err)

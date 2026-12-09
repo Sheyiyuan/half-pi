@@ -2,12 +2,14 @@ package agentcore
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/events"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
@@ -18,6 +20,18 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/tooloutput"
 )
+
+const (
+	doomLoopRepeats = 4
+	doomLoopNotice  = "\n[notice: identical tool call and result repeated multiple times; try a different approach or summarize findings for the user.]"
+)
+
+type toolStepSignature struct {
+	name         string
+	argsDigest   [sha256.Size]byte
+	success      bool
+	resultDigest [sha256.Size]byte
+}
 
 func loadSoul(mode string) string {
 	return fmt.Sprintf(`你是 half-pi，一个远程设备操控系统的智能核心。
@@ -73,7 +87,22 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	}
 	c.chatMu.Lock()
 	defer c.chatMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	ctx, err = c.resolveChatModel(ctx, true)
+	if err != nil {
+		return "", err
+	}
+	_, providerID, modelID := c.modelConfig(ctx)
+	provider := c.llm
+	if current, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
+		provider = current.resolution.Provider
+	}
+	turnReasoning := make(map[int]llm.Message)
+	ctx = context.WithValue(ctx, turnReasoningKey{}, turnReasoning)
 	ctx = c.withToolOutputState(ctx)
+	outputState := toolOutputState(ctx)
 	requestID := requestctx.RequestID(ctx)
 	traceMeta := c.newChatMeta(ctx)
 	c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseChatReceived, corelifecycle.RedactedEvent{})
@@ -99,8 +128,15 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		InputLength: len(input), InputDigest: corelifecycle.HashString(input),
 	})
 
-	var callSeq int
-	for step := 0; step < maxToolCallSteps; step++ {
+	var previous toolStepSignature
+	var repeats int
+	for step := 0; ; step++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if c.MaxToolSteps > 0 && step >= c.MaxToolSteps {
+			return "", fmt.Errorf("tool call loop exceeded max steps")
+		}
 		responseIndex := step + 1
 		modelMeta := traceMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind")
 		preflight, prepareErr := c.preflightModelRequest(ctx, modelMeta)
@@ -125,11 +161,10 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				return "", err
 			}
 		}
-		if budgetErr := c.enforceModelBudget(preflight); budgetErr != nil {
+		if budgetErr := c.enforceModelBudget(ctx, preflight); budgetErr != nil {
 			err = budgetErr
 			return "", err
 		}
-		outputState := toolOutputState(ctx)
 		if outputState.expanded && !tooloutput.CanRead(ctx, outputState.expandedTaskEvidence) {
 			err = fmt.Errorf("tool output authorization changed before provider dispatch")
 			return "", err
@@ -142,7 +177,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		registry := c.lifecycleRegistry()
 		buffered := registry != nil && registry.RequiresBufferedDelivery(modelMeta)
 		c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelRequested, corelifecycle.RedactedEvent{
-			InputLength: len(req.Messages), ProviderID: c.modelProviderID(), ModelID: c.modelName(),
+			InputLength: len(req.Messages), ProviderID: providerID, ModelID: modelID,
 		})
 		if !c.modelReportContextUnchanged(ctx, preflight) {
 			err = fmt.Errorf("model report authorization changed before provider dispatch")
@@ -152,24 +187,49 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			err = fmt.Errorf("tool output authorization changed before provider dispatch")
 			return "", err
 		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 
 		var streamed strings.Builder
-		resp, callErr := llm.ChatWithStreaming(ctx, c.llm, req, func(delta string) error {
+		var thinking strings.Builder
+		thinkingFull := false
+		resp, callErr := llm.ChatWithCallbacks(ctx, provider, req, llm.StreamCallbacks{OnThinking: func(delta string) error {
+			if thinkingFull {
+				return nil
+			}
+			remaining := protocol.MaxFaceReasoningBytes - thinking.Len()
+			if len(delta) > remaining {
+				thinkingFull = true
+				for remaining > 0 && !utf8.RuneStart(delta[remaining]) {
+					remaining--
+				}
+				delta = delta[:remaining]
+			}
+			thinking.WriteString(delta)
+			if delta != "" && !buffered && transport.ThinkingDelta != nil {
+				return transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: delta})
+			}
+			return nil
+		}, OnText: func(delta string) error {
 			streamed.WriteString(delta)
 			c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelDelta, corelifecycle.RedactedEvent{
-				OutputLength: len(delta), ProviderID: c.modelProviderID(), ModelID: c.modelName(),
+				OutputLength: len(delta), ProviderID: providerID, ModelID: modelID,
 				Sensitive: map[string]any{"delta": delta},
 			})
 			if !buffered && transport.TextDelta != nil {
 				return transport.TextDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: delta})
 			}
 			return nil
-		})
+		}})
 		if callErr != nil {
 			c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelFailed, corelifecycle.RedactedEvent{
 				Outcome: lifecycleOutcome(ctx, callErr), ReasonCode: "provider_error",
 			})
 			err = fmt.Errorf("LLM call failed: %w", callErr)
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		if resp == nil || streamed.String() != resp.Content {
@@ -181,23 +241,27 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		}
 		c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelResponseReceived, corelifecycle.RedactedEvent{
 			OutputLength: len(resp.Content), InputDigest: corelifecycle.HashString(resp.Content),
-			ProviderID: c.modelProviderID(), ModelID: c.modelName(),
+			ProviderID: providerID, ModelID: modelID,
 			Sensitive: map[string]any{"content": resp.Content},
 		})
-		c.recordUsageAnchor(preflight, resp.Usage)
-		content, deliveryErr := c.prepareAssistantDelivery(ctx, modelMeta, resp.Content)
+		c.recordUsageAnchor(ctx, preflight, resp.Usage)
+		content, reasoningView, deliveryErr := c.prepareAssistantDelivery(ctx, modelMeta, resp.Content, thinking.String())
 		if deliveryErr != nil {
 			err = deliveryErr
 			return "", err
 		}
 		resp.Content = content
-		assistantMsg := llm.Message{Role: llm.RoleAssistant, Content: content, RequestID: requestID}
-		for _, call := range resp.ToolCalls {
-			assistantMsg.ToolCalls = append(assistantMsg.ToolCalls, llm.ToolCall{ID: call.ID, Name: call.Name, Args: call.Args})
+		assistantMsg := llm.Message{
+			Role: llm.RoleAssistant, Content: content, RequestID: requestID,
+			ReasoningContent: reasoningView, ToolCalls: resp.ToolCalls,
 		}
 		var outputBudget *toolOutputBudget
 		if len(resp.ToolCalls) > 0 {
-			outputBudget, err = c.newToolOutputBudget(ctx, preflight, resp.Usage, assistantMsg)
+			notice := ""
+			if len(resp.ToolCalls) == 1 && repeats == doomLoopRepeats-1 {
+				notice = doomLoopNotice
+			}
+			outputBudget, err = c.newToolOutputBudget(ctx, preflight, resp.Usage, assistantMsg, notice)
 			if err != nil {
 				return "", err
 			}
@@ -205,6 +269,11 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		if len(resp.ToolCalls) == 0 {
 			if err = c.saveFinalReplyLocked(ctx, assistantMsg); err != nil {
 				return "", err
+			}
+		}
+		if buffered && transport.ThinkingDelta != nil && reasoningView != "" {
+			if callbackErr := transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: reasoningView}); callbackErr != nil {
+				return "", callbackErr
 			}
 		}
 		if buffered && transport.TextDelta != nil && content != "" {
@@ -223,18 +292,23 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		}
 		c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseAssistantDelivered, corelifecycle.RedactedEvent{
 			OutputLength: len(content), InputDigest: corelifecycle.HashString(content),
-			ProviderID: c.modelProviderID(), ModelID: c.modelName(),
+			ProviderID: providerID, ModelID: modelID,
 			Sensitive: map[string]any{"content": content},
 		})
 		if len(resp.ToolCalls) == 0 {
 			return content, nil
 		}
-		clear(toolOutputState(ctx).pages)
+		if len(resp.ToolCalls) != 1 {
+			repeats = 0
+		}
 		batch := make([]llm.Message, 1, 1+len(resp.ToolCalls))
 		batch[0] = assistantMsg
 		evidence := make(map[int]*pendingToolOutput)
 		for _, call := range resp.ToolCalls {
-			callSeq++
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			outputState.callSeq++
 			cleanArgs, forceApproval := c.prepareToolArgs(call.Name, call.Args)
 			if c.Debug {
 				c.publish(events.LevelDebug, events.TypeToolCall, fmt.Sprintf("%s(%s)", call.Name, corelifecycle.HashDigest(cleanArgs)))
@@ -248,7 +322,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			}
 			toolCtx := executor.WithCatalogVersion(ctx, catalogVersion)
 			if call.Name == delegation.ToolName {
-				toolCtx = delegation.WithCallSequence(toolCtx, callSeq, catalogVersion)
+				toolCtx = delegation.WithCallSequence(toolCtx, outputState.callSeq, catalogVersion)
 			}
 			const captureLimit = store.MaxToolOutputCaptureBytes / 2
 			if limit := executor.FinalOutputLimit(toolCtx); limit == 0 || limit > captureLimit {
@@ -260,6 +334,20 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				})
 			}
 			result := c.executeToolWithMeta(toolCtx, call.Name, cleanArgs, forceApproval, input, toolMeta)
+			if len(resp.ToolCalls) == 1 {
+				signature := toolStepSignature{
+					name: call.Name, argsDigest: sha256.Sum256(cleanArgs),
+					success: result.Success, resultDigest: sha256.Sum256([]byte(toolResultText(result))),
+				}
+				if signature != previous {
+					previous, repeats = signature, 0
+				}
+				repeats++
+				if repeats == doomLoopRepeats {
+					outputState.loopNotices[outputState.callSeq] = true
+					repeats = 0
+				}
+			}
 			output, artifact := outputBudget.project(toolCtx, call, result)
 			ref := ""
 			if artifact != nil {
@@ -268,30 +356,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			}
 			if transport.ToolCompleted != nil {
 				stdout, stderr := result.Output, result.Error
-				blocks := result.Blocks
-				rawOutput := result.Output
-				if !result.Success {
-					rawOutput = result.Error
-				}
-				if output != rawOutput {
-					stdout, stderr, blocks = "", "", nil
-					visible := output
-					if artifact != nil {
-						// 证据目录只在整个工具批次落库后公开引用。
-						visible = "Tool output summarized. See the conversation tool output list for evidence."
-					}
-					if result.Success {
-						stdout = visible
-					} else {
-						stderr = visible
-					}
-				}
 				if stdout == stderr {
 					stdout = ""
 				}
 				transport.ToolCompleted(ChatToolResult{
 					Tool: call.Name, Success: result.Success, Stdout: stdout, Stderr: stderr,
-					Blocks: append([]executor.ResultBlock(nil), blocks...),
+					Blocks: append([]executor.ResultBlock(nil), result.Blocks...),
 				})
 			}
 			if c.Debug {
@@ -305,9 +375,14 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		if err = c.saveToolBatch(ctx, batch, evidence); err != nil {
 			return "", err
 		}
+		assistantMsg.ReasoningContent, assistantMsg.ReasoningSignature = resp.ReasoningContent, resp.ReasoningSignature
+		assistantMsg.ReasoningBlocks = resp.ReasoningBlocks
+		if c.store == nil {
+			c.history[len(c.history)-len(batch)] = assistantMsg
+		} else {
+			turnReasoning[c.persistedSeq-len(batch)+1] = assistantMsg
+		}
 	}
-	err = fmt.Errorf("tool call loop exceeded max steps")
-	return "", err
 }
 
 func (c *Core) admitMessage(ctx context.Context, meta corelifecycle.Meta, input string) (string, error) {
@@ -353,11 +428,14 @@ func (c *Core) transformModelRequest(ctx context.Context, meta corelifecycle.Met
 }
 
 func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message) (*llm.LLMRequest, modelReportContext, error) {
-	c.stateMu.RLock()
-	runtime := c.compactRuntime
-	c.stateMu.RUnlock()
+	runtime, _, _ := c.modelConfig(ctx)
 	tools := toolsToDefs(c.Catalog().Tools())
 	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: visibleModelTools(ctx, tools)}
+	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
+		req.ReasoningEffort = model.resolution.ReasoningEffort
+		req.Temperature = float32(model.resolution.Model.Temperature)
+	}
+	selectTurnReasoning(req.Messages)
 	if runtime.MainMaxTokens > 0 {
 		req.MaxTokens = runtime.MainMaxTokens
 		if reserved := int(runtime.ReservedOutputTokens); reserved > 0 && reserved < req.MaxTokens {
@@ -384,6 +462,7 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 		return nil, modelReportContext{}, fmt.Errorf("model request transformer returned invalid messages")
 	}
 	req.Messages = cloneMessages(req.Messages)
+	selectTurnReasoning(req.Messages)
 	if req.Tools, ok = action.Fields["tools"].([]llm.ToolDef); !ok {
 		return nil, modelReportContext{}, fmt.Errorf("model request transformer returned invalid tools")
 	}
@@ -425,8 +504,8 @@ func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Met
 	}
 	c.stateMu.RLock()
 	anchor := c.usageAnchor
-	providerID, modelID := c.providerID, c.modelID
 	c.stateMu.RUnlock()
+	_, providerID, modelID := c.modelConfig(ctx)
 	estimator := compact.TokenEstimator{}
 	estimated, _ := estimator.EstimateWithAnchor(*req, providerID, modelID, anchor)
 	return modelPreflight{
@@ -440,8 +519,9 @@ func (c *Core) admitModelRequest(ctx context.Context, meta corelifecycle.Meta, p
 		(compact.TokenEstimator{}).Fingerprint(*preflight.request) != preflight.fingerprint {
 		return fmt.Errorf("model request context changed before admission")
 	}
+	_, providerID, modelID := c.modelConfig(ctx)
 	details := map[string]any{
-		"provider_id": c.modelProviderID(), "model_id": c.modelName(),
+		"provider_id": providerID, "model_id": modelID,
 		"tool_catalog_revision": preflight.environment.ToolRevision, "tool_catalog_digest": preflight.environment.ToolDigest,
 	}
 	if preflight.reports.audit.Version != 0 {
@@ -459,8 +539,9 @@ func (c *Core) admitModelRequest(ctx context.Context, meta corelifecycle.Meta, p
 
 func (c *Core) observeModelBudget(ctx context.Context, first bool, preflight modelPreflight) (bool, error) {
 	c.stateMu.RLock()
-	runtime, coordinator := c.compactRuntime, c.compaction
+	coordinator := c.compaction
 	c.stateMu.RUnlock()
+	runtime, _, _ := c.modelConfig(ctx)
 	if coordinator == nil {
 		return false, nil
 	}
@@ -470,10 +551,8 @@ func (c *Core) observeModelBudget(ctx context.Context, first bool, preflight mod
 	})
 }
 
-func (c *Core) enforceModelBudget(preflight modelPreflight) error {
-	c.stateMu.RLock()
-	runtime := c.compactRuntime
-	c.stateMu.RUnlock()
+func (c *Core) enforceModelBudget(ctx context.Context, preflight modelPreflight) error {
+	runtime, _, _ := c.modelConfig(ctx)
 	if runtime.MainContextWindow == 0 || preflight.estimated <= runtime.InputBudget() {
 		return nil
 	}
@@ -483,28 +562,17 @@ func (c *Core) enforceModelBudget(preflight modelPreflight) error {
 	return compact.NewError(compact.ErrContextLimit)
 }
 
-func (c *Core) recordUsageAnchor(preflight modelPreflight, usage llm.Usage) {
+func (c *Core) recordUsageAnchor(ctx context.Context, preflight modelPreflight, usage llm.Usage) {
 	if usage.InputTokens <= 0 {
 		return
 	}
+	_, providerID, modelID := c.modelConfig(ctx)
 	c.stateMu.Lock()
 	c.usageAnchor = &compact.UsageAnchor{
-		ProviderID: c.providerID, ModelID: c.modelID,
+		ProviderID: providerID, ModelID: modelID,
 		Fingerprint: preflight.fingerprint, InputTokens: int64(usage.InputTokens),
 	}
 	c.stateMu.Unlock()
-}
-
-func (c *Core) modelProviderID() string {
-	c.stateMu.RLock()
-	defer c.stateMu.RUnlock()
-	return c.providerID
-}
-
-func (c *Core) modelName() string {
-	c.stateMu.RLock()
-	defer c.stateMu.RUnlock()
-	return c.modelID
 }
 
 type coreModelContextTransformer struct{ core *Core }
@@ -535,6 +603,7 @@ func cloneMessages(source []llm.Message) []llm.Message {
 	clone := append([]llm.Message(nil), source...)
 	for i := range clone {
 		clone[i].ToolCalls = append([]llm.ToolCall(nil), source[i].ToolCalls...)
+		clone[i].ReasoningBlocks = slices.Clone(source[i].ReasoningBlocks)
 	}
 	return clone
 }
@@ -577,7 +646,13 @@ func validateModelRequest(request *llm.LLMRequest) error {
 		if !utf8.ValidString(message.Content) || len(message.Content) > maxChatMessageBytes {
 			return fmt.Errorf("model request contains invalid message content")
 		}
-		total += len(message.Content)
+		total += len(message.Content) + len(message.ReasoningContent) + len(message.ReasoningSignature)
+		for _, block := range message.ReasoningBlocks {
+			total += len(block.Redacted)
+		}
+		for _, call := range message.ToolCalls {
+			total += len(call.ReasoningSignature)
+		}
 	}
 	for _, tool := range request.Tools {
 		if tool.Name == "" || !utf8.ValidString(tool.Name) || !utf8.ValidString(tool.Description) {
@@ -595,35 +670,53 @@ func validateModelRequest(request *llm.LLMRequest) error {
 	return nil
 }
 
-func (c *Core) prepareAssistantDelivery(ctx context.Context, meta corelifecycle.Meta, content string) (string, error) {
+func (c *Core) prepareAssistantDelivery(ctx context.Context, meta corelifecycle.Meta, content, thinking string) (string, string, error) {
 	registry := c.lifecycleRegistry()
 	if registry == nil {
-		return content, nil
+		return content, thinking, nil
+	}
+	fields := map[string]any{"content": content}
+	if thinking != "" {
+		fields["reasoning_content"] = thinking
 	}
 	action, err := registry.Transform(ctx, corelifecycle.PhaseAssistantBeforeDeliver, corelifecycle.MutableAction{
-		Meta: meta, Kind: "assistant_response", Fields: map[string]any{"content": content},
+		Meta: meta, Kind: "assistant_response", Fields: fields,
 	})
 	if err != nil {
-		return "", fmt.Errorf("assistant response transform failed: %w", err)
+		return "", "", fmt.Errorf("assistant response transform failed: %w", err)
 	}
 	transformed, ok := action.Fields["content"].(string)
 	if !ok || !utf8.ValidString(transformed) {
-		return "", fmt.Errorf("assistant response transformer returned invalid content")
+		return "", "", fmt.Errorf("assistant response transformer returned invalid content")
+	}
+	reasoning := ""
+	checked := map[string]any{"content": transformed}
+	digest := corelifecycle.HashString(transformed)
+	if value, present := action.Fields["reasoning_content"]; present {
+		reasoning, ok = value.(string)
+		if !ok || !utf8.ValidString(reasoning) || len(reasoning) > protocol.MaxFaceReasoningBytes {
+			return "", "", fmt.Errorf("assistant response transformer returned invalid reasoning_content")
+		}
+		if reasoning != "" {
+			checked["reasoning_content"] = reasoning
+			encoded, _ := json.Marshal(checked)
+			digest = corelifecycle.HashDigest(encoded)
+		}
 	}
 	verdict, err := registry.Guard(ctx, corelifecycle.PhaseAssistantBeforeDeliver, corelifecycle.FrozenAction{
 		Meta: meta, Kind: "assistant_response", Resource: "llm",
-		ArgsDigest: corelifecycle.HashString(transformed), Sensitive: map[string]any{"content": transformed},
+		ArgsDigest: digest, Sensitive: checked,
 	})
 	if err != nil || verdict == corelifecycle.VerdictDeny || verdict == corelifecycle.VerdictRequireApproval {
-		return "", fmt.Errorf("assistant response denied")
+		return "", "", fmt.Errorf("assistant response denied")
 	}
 	if err := c.commitLifecycleAudit(ctx, meta, corelifecycle.PhaseAssistantDelivered, corelifecycle.AuditMutation{
 		ActionKind: "assistant_response", ResourceName: "llm",
-		InputDigest: corelifecycle.HashString(transformed), Decision: "allow", ReasonCode: "assistant_delivery_admitted",
+		InputDigest: digest, Decision: "allow", ReasonCode: "assistant_delivery_admitted",
 	}); err != nil {
-		return "", fmt.Errorf("assistant delivery audit failed: %w", err)
+		return "", "", fmt.Errorf("assistant delivery audit failed: %w", err)
 	}
-	return transformed, nil
+	return transformed, reasoning, nil
 }
 
 func (c *Core) prepareToolArgs(toolName, encoded string) (json.RawMessage, bool) {

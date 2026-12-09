@@ -28,6 +28,8 @@ type faceHistoryView struct {
 	detailMode          protocol.FaceDetailMode
 	resultBlocks        bool
 	paging              bool
+	thinking            bool
+	models              bool
 	delegationApprovals bool
 }
 
@@ -36,6 +38,8 @@ func (g *Gateway) historyView(state *connection, identity protocol.FaceIdentity)
 		detailMode:          g.connectionDetailMode(state),
 		resultBlocks:        g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks),
 		paging:              g.connectionHasFeature(state, protocol.FaceFeatureHistoryPaging),
+		thinking:            g.connectionHasFeature(state, protocol.FaceFeatureChatThinking),
+		models:              g.connectionHasFeature(state, protocol.FaceFeatureModels),
 		delegationApprovals: g.connectionHasFeature(state, protocol.FaceFeatureDelegationApprovals) && canResolveDelegationApproval(identity),
 	}
 	if identity.Profile != protocol.FaceProfileOperator {
@@ -79,7 +83,7 @@ func (g *Gateway) fillSnapshotHistory(requestID string, snapshot protocol.Conver
 	if err != nil {
 		return protocol.ConversationSnapshot{}, err
 	}
-	messages, more, err := g.historyMessagePage(snapshot.ConversationID, 0, snapshotMessageLimit, faceHistoryBudget-size-messagePaginationBytes)
+	messages, more, err := g.historyMessagePage(snapshot.ConversationID, 0, snapshotMessageLimit, faceHistoryBudget-size-messagePaginationBytes, view.thinking)
 	if err != nil {
 		return protocol.ConversationSnapshot{}, err
 	}
@@ -90,10 +94,10 @@ func (g *Gateway) fillSnapshotHistory(requestID string, snapshot protocol.Conver
 	return snapshot, nil
 }
 
-func (g *Gateway) historyMessagePage(conversationID string, beforeSeq, limit, budget int) ([]protocol.FaceMessage, bool, error) {
+func (g *Gateway) historyMessagePage(conversationID string, beforeSeq, limit, budget int, thinking bool) ([]protocol.FaceMessage, bool, error) {
 	messages := make([]protocol.FaceMessage, 0, limit)
 	var projectionErr error
-	more, err := g.store.VisitFaceMessagesBefore(conversationID, beforeSeq, limit, faceHistoryBudget+1, func(row store.Message) bool {
+	more, err := g.store.VisitFaceMessagesBefore(conversationID, beforeSeq, limit, faceHistoryBudget+1, thinking, func(row store.Message) bool {
 		message := projectMessage(row)
 		size, err := historyJSONSize(message)
 		if err != nil {
@@ -104,10 +108,12 @@ func (g *Gateway) historyMessagePage(conversationID string, beforeSeq, limit, bu
 			if len(messages) != 0 {
 				return false
 			}
+			message.ReasoningContent = historyUTF8Prefix(message.ReasoningContent, historyPreviewBytes)
 			message.Content = strings.ToValidUTF8(historyUTF8Prefix(message.Content, historyPreviewBytes), "\uFFFD") +
 				"\n[Message truncated for history]"
 			size, err = historyJSONSize(message)
 			if err != nil || size+1 > budget {
+				message.ReasoningContent = ""
 				message.Content = "[Message truncated for history]"
 				size, err = historyJSONSize(message)
 				if err != nil || size+1 > budget {

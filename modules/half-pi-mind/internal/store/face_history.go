@@ -3,9 +3,13 @@ package store
 import "fmt"
 
 // VisitFaceMessagesBefore 从最新到最旧读取 Face 历史，直到达到条数上限或访问者停止。
-func (s *Store) VisitFaceMessagesBefore(sessionID string, beforeSeq, limit, contentBytes int, visit func(Message) bool) (bool, error) {
-	query := `SELECT id, role, CASE WHEN role = 'tool' THEN '' ELSE COALESCE(substr(CAST(content AS BLOB), 1, ?), '') END,
-		request_id, tool_id, seq, created_at FROM messages WHERE session_id = ?`
+func (s *Store) VisitFaceMessagesBefore(sessionID string, beforeSeq, limit, contentBytes int, includeThinking bool, visit func(Message) bool) (bool, error) {
+	reasoning := "''"
+	if includeThinking {
+		reasoning = "reasoning_content"
+	}
+	query := `SELECT id, role,  CASE WHEN role = 'tool' THEN '' ELSE COALESCE(substr(CAST(content AS BLOB), 1, ?), '') END,
+		request_id, tool_id, seq, created_at, ` + reasoning + ` FROM messages WHERE session_id = ?`
 	args := []any{contentBytes, sessionID}
 	if beforeSeq > 0 {
 		query += " AND seq < ?"
@@ -25,7 +29,7 @@ func (s *Store) VisitFaceMessagesBefore(sessionID string, beforeSeq, limit, cont
 		var message Message
 		var createdAt string
 		if err := rows.Scan(&message.ID, &message.Role, &message.Content, &message.RequestID, &message.ToolID,
-			&message.Seq, &createdAt); err != nil {
+			&message.Seq, &createdAt, &message.ReasoningContent); err != nil {
 			return false, fmt.Errorf("scan Face message history: %w", err)
 		}
 		message.CreatedAt = parseTime(createdAt)
