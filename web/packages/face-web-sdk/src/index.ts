@@ -1,14 +1,14 @@
 import { Engine, type FaceWebSDKOptions } from "./engine/sdk.js";
 import type { FaceSDKExtension } from "./extensions/registry.js";
 import type { ChatActions } from "./stores/chat.js";
-import type { DomainActions, ModelsActions as EngineModelsActions } from "./stores/actions.js";
+import type { DomainActions, ModelsActions as EngineModelsActions, ProjectsActions, SettingsActions } from "./stores/actions.js";
 import type { FaceSDKState } from "./stores/state.js";
 import type { ConnectCredentials } from "./transport/transport.js";
 import type { SessionInfo } from "./engine/session.js";
 
 export type * from "./protocol/wire.js";
 export type { CommandType, CommandPayload, Operation, ResultOperation, ResultData, DomainEvent, DomainEventType, ServerMessageType, ServerMessage, ServerPayload } from "./protocol/validators.js";
-export { FaceFeature } from "./protocol/wire.js";
+export { FaceFeature, FaceSecurityMode } from "./protocol/wire.js";
 export { commandPath, validateCommand, validateResultData, validateServerMessage, serverMessageTypes } from "./protocol/validators.js";
 export { sanitizeControlChars } from "./protocol/schema.js";
 export { DirectMindTransport } from "./transport/direct.js";
@@ -30,6 +30,8 @@ export type ExecutionActions = DomainActions["executions"];
 export type WorkActions = DomainActions["work"];
 export type ModelsActions = Pick<EngineModelsActions, "refresh" | "upsertProvider" | "deleteProvider" |
   "testProvider" | "upsertModel" | "deleteModel" | "setDefaultModel" | "setConversationSettings">;
+export type ProjectActions = Pick<ProjectsActions, "refresh" | "upsert" | "delete">;
+export type WorkspaceSettingsActions = Pick<SettingsActions, "refresh" | "update">;
 export type ReportActions = DomainActions["reports"];
 export type { ChatActions } from "./stores/chat.js";
 
@@ -49,6 +51,8 @@ export interface FaceWebSDK {
   readonly work: WorkActions;
   readonly reports: ReportActions;
   readonly models: ModelsActions;
+  readonly projects: ProjectActions;
+  readonly settings: WorkspaceSettingsActions;
 }
 
 export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
@@ -63,6 +67,8 @@ export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
       testProvider: engine.models.testProvider, upsertModel: engine.models.upsertModel, deleteModel: engine.models.deleteModel,
       setDefaultModel: engine.models.setDefaultModel, setConversationSettings: engine.models.setConversationSettings,
     },
+    projects: { refresh: engine.projects.refresh, upsert: engine.projects.upsert, delete: engine.projects.delete },
+    settings: { refresh: engine.settings.refresh, update: engine.settings.update },
     chat: { send: chats.send, cancel: chats.cancel, updateDraft: chats.updateDraft, saveScrollAnchor: chats.saveScrollAnchor },
     approvals: domains.approvals, hands: domains.hands, executions: domains.executions, work: domains.work, reports: domains.reports,
   };

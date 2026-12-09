@@ -2,7 +2,7 @@ import { utf8Bytes } from "../protocol/schema.js";
 import {
   FaceFeature, MAX_CHAT_STREAM_BYTES, MAX_REASONING_BYTES, MAX_THINKING_STREAM_BYTES,
   type ConversationSnapshot, type FaceCapabilitiesResult, type FaceChatDelta, type FaceChatToolProgress,
-  type FaceConversationSettingsResult, type FaceRunProgress, type FaceScope,
+  type FaceConversationSettingsResult, type FaceRunProgress, type FaceScope, type FaceUsage,
   type FaceReportListResult, type FaceMessage, type ToolHistoryProjection,
 } from "../protocol/wire.js";
 import type { DomainEvent } from "../protocol/validators.js";
@@ -24,7 +24,7 @@ export type Action =
   | { type: "capabilities"; capabilities: FaceCapabilitiesResult; summaryOnly: boolean }
   | { type: "timeline"; id: string; update: (value: Timeline) => Timeline }
   | { type: "snapshot"; snapshot: ConversationSnapshot }
-  | { type: "conversation_settings"; id: string; settings: FaceConversationSettingsResult }
+  | { type: "conversation_settings"; id: string; settings: FaceConversationSettingsResult; projectUpdated: boolean }
   | { type: "event"; event: DomainEvent }
   | { type: "delta"; delta: FaceChatDelta }
   | { type: "run_progress"; progress: FaceRunProgress }
@@ -57,17 +57,27 @@ export function mergeToolHistory(a: ToolHistoryProjection[], b: ToolHistoryProje
 
 function applyCapabilities(state: State, capabilities: FaceCapabilitiesResult, summaryOnly: boolean): State {
   const next: State = { ...state, capabilities, detailMode: summaryOnly ? "summary" : "transparent" };
-  if (!capabilities.features.includes(FaceFeature.Models) ||
-    (!hasScope(next, "face:chat") && !hasScope(next, "face:sessions:read"))) next.modelCatalog = undefined;
-  if (!hasScope(next, "face:sessions:read")) {
+  const canReadSessions = hasScope(next, "face:sessions:read");
+  const canChat = hasScope(next, "face:chat");
+  const hasProjects = capabilities.features.includes(FaceFeature.Projects);
+  if (!capabilities.features.includes(FaceFeature.Models) || (!canChat && !canReadSessions)) next.modelCatalog = undefined;
+  if (!capabilities.features.includes(FaceFeature.Settings) || (!canChat && !canReadSessions)) next.workspaceSettings = undefined;
+  if (!hasProjects || !canReadSessions) next.projects = [];
+  if (!canReadSessions) {
     next.conversationSettings = dict();
     next.conversations = [];
     next.timelines = dict();
     next.selection = { ...next.selection, isDraftNew: true };
     next.reports = dict();
     next.work = dict();
+  } else if (!hasProjects) {
+    next.conversations = next.conversations.map(({ project_id: _project, ...conversation }) => conversation);
+    next.conversationSettings = updateDict(next.conversationSettings, ({ project_id: _project, ...settings }) => settings);
   }
-  if (!hasScope(next, "face:chat")) {
+  if (!capabilities.features.includes(FaceFeature.ChatUsage)) {
+    next.timelines = updateDict(next.timelines, ({ usage: _usage, ...timeline }) => timeline);
+  }
+  if (!canChat) {
     next.timelines = updateDict(next.timelines, timeline => ({ ...timeline, stream: undefined }));
   }
   if (!hasScope(next, "face:approve")) {
@@ -139,6 +149,11 @@ export const summaryTool = (t: ToolHistoryProjection): ToolHistoryProjection =>
 function applySnapshot(state: State, s: ConversationSnapshot): State {
   const id = s.conversation_id;
   const old = state.timelines[id] ?? emptyTimeline();
+  const canReadSessions = hasScope(state, "face:sessions:read");
+  const projects = state.capabilities?.features.includes(FaceFeature.Projects);
+  const projectId = projects && canReadSessions ? s.project_id || undefined : undefined;
+  const latestUsage = old.usage && (!s.usage || old.usage.turns > s.usage.turns) ? old.usage : s.usage;
+  const usage = canReadSessions && state.capabilities?.features.includes(FaceFeature.ChatUsage) ? latestUsage : undefined;
   const summaryOnly = state.detailMode === "summary";
   const approvals = updateDict(state.approvals, a => a.conversationId === id && !a.resolution ? undefined : a);
   if (hasScope(state, "face:approve")) {
@@ -166,13 +181,15 @@ function applySnapshot(state: State, s: ConversationSnapshot): State {
   }
   const conversations = state.conversations.map(c => c.conversation_id === id ? {
     ...c, name: s.name, mode: s.mode, active_hand: hasScope(state, "face:hands:read") ? s.active_hand : undefined,
+    ...(projects && { project_id: projectId }),
   } : c);
   const messages = summaryOnly ? s.messages.map(summaryMessage) : s.messages;
   const tools = summaryOnly ? (s.tool_history ?? []).map(summaryTool) : s.tool_history ?? [];
   return {
     ...state, conversations, approvals, runs, tasks,
-    conversationSettings: hasScope(state, "face:sessions:read") ? put(state.conversationSettings, id, {
+    conversationSettings: canReadSessions ? put(state.conversationSettings, id, {
       model_id: s.model_id ?? "", reasoning_effort: s.reasoning_effort ?? "", context_window: s.context_window ?? 0,
+      ...(projectId && { project_id: projectId }),
     }) : state.conversationSettings,
     approvalConversationIds: hasScope(state, "face:approve")
       ? [...new Set([...state.approvalConversationIds, id])] : [],
@@ -183,6 +200,7 @@ function applySnapshot(state: State, s: ConversationSnapshot): State {
       toolHistory: mergeToolHistory(old.toolHistory, tools),
       toolCursor: old.toolHistory.length > tools.length ? old.toolCursor : s.history?.tool_next_cursor,
       pendingChats: s.pending_chats, snapshotVersion: s.snapshot_version,
+      usage,
     }),
   };
 }
@@ -237,6 +255,15 @@ function applyEvent(state: State, event: DomainEvent): State {
     }
     case "chat.tool_called":
     case "chat.tool_completed": return hasScope(state, "face:chat") ? applyToolEvent(state, event) : state;
+    case "chat.usage": {
+      if (!state.capabilities?.features.includes(FaceFeature.ChatUsage) || !hasScope(state, "face:sessions:read")) return state;
+      const { turn, cumulative, turns, context_window } = event.data;
+      const withContext = (usage: FaceUsage) => usage.context_window === undefined && context_window !== undefined
+        ? { ...usage, context_window } : usage;
+      return timelineUpdate(state, id, timeline => (timeline.usage?.turns ?? 0) > turns ? timeline : {
+        ...timeline, usage: { last_turn: withContext(turn), cumulative: withContext(cumulative), turns },
+      });
+    }
     default: return state;
   }
 }
@@ -350,9 +377,20 @@ export function reduce(state: State, action: Action): State {
     case "capabilities": return applyCapabilities(state, action.capabilities, action.summaryOnly);
     case "timeline": return timelineUpdate(state, action.id, action.update);
     case "snapshot": return applySnapshot(state, action.snapshot);
-    case "conversation_settings": return hasScope(state, "face:sessions:read") ? {
-      ...state, conversationSettings: put(state.conversationSettings, action.id, action.settings),
-    } : state;
+    case "conversation_settings": {
+      if (!hasScope(state, "face:sessions:read")) return state;
+      const { id, settings: { project_id, ...settings }, projectUpdated } = action;
+      const projects = state.capabilities?.features.includes(FaceFeature.Projects);
+      return {
+        ...state,
+        conversationSettings: put(state.conversationSettings, id, projects && project_id ? { ...settings, project_id } : settings),
+        conversations: state.conversations.map(c => c.conversation_id === id ? {
+          ...c,
+          ...(settings.mode && { mode: settings.mode }),
+          ...(projects && (projectUpdated || project_id !== undefined) && { project_id: project_id || undefined }),
+        } : c),
+      };
+    }
     case "event": return applyEvent(state, action.event);
     case "delta": return applyDelta(state, action.delta);
     case "run_progress": return applyRunProgress(state, action.progress);

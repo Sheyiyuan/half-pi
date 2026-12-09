@@ -136,9 +136,22 @@ function validTool(v: p.ToolHistoryProjection): boolean {
     (!!v.args || !!v.result || !v.projection_version) && validArgsProjection(v, true) && validOutputProjection(v, true);
 }
 
+function validUsage(v: p.FaceUsage): boolean {
+  return v.cache_read_tokens <= v.input_tokens &&
+    (v.cache_write_tokens ?? 0) <= v.input_tokens - v.cache_read_tokens;
+}
+
+function validSessionUsage(last: p.FaceUsage, cumulative: p.FaceUsage): boolean {
+  return validUsage(last) && validUsage(cumulative) &&
+    cumulative.input_tokens >= last.input_tokens && cumulative.output_tokens >= last.output_tokens &&
+    cumulative.cache_read_tokens >= last.cache_read_tokens &&
+    (cumulative.cache_write_tokens ?? 0) >= (last.cache_write_tokens ?? 0);
+}
+
 export function validSnapshot(v: p.ConversationSnapshot): boolean {
   const terminalTasks = v.tasks.filter(t => t.finished_at).length;
-  return msgOrder(v.messages) && v.task_history_limit <= 500 && terminalTasks <= v.task_history_limit &&
+  return validOptionalLabel(v.project_id) && (!v.usage || validSessionUsage(v.usage.last_turn, v.usage.cumulative)) &&
+    msgOrder(v.messages) && v.task_history_limit <= 500 && terminalTasks <= v.task_history_limit &&
     (!v.task_history_truncated || !v.task_history_limit || terminalTasks === v.task_history_limit) &&
     v.pending_approvals.every(a => a.conversation_id === v.conversation_id && validApproval(a)) &&
     v.active_runs.every(r => validRun(r, true)) &&
@@ -244,8 +257,10 @@ const compactCodes = new Set([
 const controlRune = /[\u0000-\u001f\u007f-\u009f]/;
 // Go strings.TrimSpace uses Unicode White_Space, which differs from JavaScript trim.
 const edgeWhitespace = /^\p{White_Space}|\p{White_Space}$/u;
+const nonWhitespace = /[^\p{White_Space}]/u;
 const validModelLabel = (value: string) =>
   !!value && utf8Bytes(value) <= 256 && !edgeWhitespace.test(value) && !controlRune.test(value);
+const validOptionalLabel = (value?: string) => !value || validModelLabel(value);
 
 function validProviderBaseURL(value: string): boolean {
   if (utf8Bytes(value) > 2048 || /[\u0000-\u001f\u007f?#]/.test(value) || /%(?![0-9a-f]{2})/i.test(value)) return false;
@@ -273,7 +288,7 @@ function validProviderBaseURL(value: string): boolean {
   }
 }
 
-function validModelFields(v: p.FaceModelUpsert | p.FaceModelView): boolean {
+function validModelFields(v: Omit<p.FaceModelUpsert, "request_id">): boolean {
   const capabilities = v.capabilities ?? [];
   const levels = v.reasoning_levels ?? [];
   const temperature = v.temperature ?? 0;
@@ -288,7 +303,28 @@ function validModelFields(v: p.FaceModelUpsert | p.FaceModelView): boolean {
     tiers.length <= 16 && unique(tiers) && (window === 0 || tiers.every(size => size <= window));
 }
 
-const validSettingsModel = (v?: string) => !v || validModelLabel(v);
+function validProjectFields(v: Omit<p.FaceProjectUpsert, "request_id">): boolean {
+  const defaultHand = v.default_hand_id ?? "";
+  const workspaces = v.workspaces ?? [];
+  if (!validOptionalLabel(v.id) || !nonWhitespace.test(v.name) || utf8Bytes(v.name) > 128 ||
+    controlRune.test(v.name) || utf8Bytes(v.description ?? "") > 1024 || workspaces.length > 64 ||
+    utf8Bytes(defaultHand) > 128 || controlRune.test(defaultHand) || !validOptionalLabel(v.default_model_id)) return false;
+  const seen = new Set<string>();
+  for (const { hand_id, work_dir, label = "" } of workspaces) {
+    const key = JSON.stringify([hand_id, work_dir]);
+    if (!nonWhitespace.test(hand_id) || utf8Bytes(hand_id) > 128 || controlRune.test(hand_id) ||
+      !nonWhitespace.test(work_dir) || utf8Bytes(work_dir) > 1024 || controlRune.test(work_dir) ||
+      utf8Bytes(label) > 128 || controlRune.test(label) || seen.has(key)) return false;
+    seen.add(key);
+  }
+  return true;
+}
+
+function validProject(v: p.FaceProject): boolean {
+  const zeroTime = "0001-01-01T00:00:00Z";
+  return validModelLabel(v.id) && orderTime(v.created_at, zeroTime) !== 0 &&
+    orderTime(v.updated_at, zeroTime) !== 0 && validProjectFields(v);
+}
 
 type CommandChecks = { [K in CommandType]?: (data: Infer<(typeof p.commandSchemas)[K]>) => boolean };
 const commandChecks: CommandChecks = {
@@ -298,12 +334,16 @@ const commandChecks: CommandChecks = {
       !controlRune.test(apiKey) && (!apiKey || (!edgeWhitespace.test(apiKey) && !v.clear_api_key));
   },
   "face.provider.delete": v => validModelLabel(v.name),
-  "face.provider.test": v => validModelLabel(v.name) && validSettingsModel(v.model_id),
+  "face.provider.test": v => validModelLabel(v.name) && validOptionalLabel(v.model_id),
   "face.model.upsert": validModelFields,
   "face.model.delete": v => validModelLabel(v.id),
   "face.model.default.set": v => validModelLabel(v.model_id),
+  "face.project.upsert": validProjectFields,
+  "face.project.delete": v => validModelLabel(v.id),
+  "face.conversation.create": v => validOptionalLabel(v.project_id),
   "face.conversation.settings.set": v =>
-    (v.model_id !== undefined || v.reasoning_effort !== undefined || v.context_window !== undefined) && validSettingsModel(v.model_id),
+    (v.model_id !== undefined || v.reasoning_effort !== undefined || v.context_window !== undefined ||
+      v.mode !== undefined || v.project_id !== undefined) && validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id),
 };
 
 export function validCommandData(type: CommandType, data: unknown): boolean {
@@ -315,9 +355,19 @@ function validProviderView(v: p.FaceProviderView): boolean {
   return validModelLabel(v.name) && orderTime(v.updated_at, "0001-01-01T00:00:00Z") !== 0;
 }
 
+function validOfficialCatalog(v: p.FaceOfficialCatalog): boolean {
+  const providers = new Set(v.providers.map(p => p.name));
+  return nonWhitespace.test(v.updated_at) && providers.size === v.providers.length &&
+    v.providers.every(p => validModelLabel(p.name) && validModelLabel(p.display_name) &&
+      validProviderBaseURL(p.base_url) && validModelLabel(p.env_key)) &&
+    unique(v.models.map(m => m.id)) && v.models.every(m =>
+      validModelLabel(m.display_name) && providers.has(m.provider) && validModelFields(m));
+}
+
 function validModelCatalog(v: p.FaceModelListResult): boolean {
   const defaults = v.models.filter(model => model.is_default);
-  return v.providers.every(validProviderView) && v.models.every(validModelFields) &&
+  return (!v.presets || validOfficialCatalog(v.presets)) &&
+    v.providers.every(validProviderView) && v.models.every(validModelFields) &&
     defaults.length === (v.models.length ? 1 : 0) && (defaults[0]?.id ?? "") === v.default_model_id;
 }
 
@@ -344,7 +394,12 @@ const checks: Checks = {
   "model.default.set": validModelFields,
   "provider.upsert": validProviderView,
   "provider.test": v => !!v.message && utf8Bytes(v.message) <= 1024,
-  "conversation.settings.set": v => validSettingsModel(v.model_id),
+  "project.list": v => v.projects.every(validProject),
+  "project.upsert": validProject,
+  "conversation.list": v => v.conversations.every(c => validOptionalLabel(c.project_id)),
+  "conversation.create": v => validOptionalLabel(v.conversation.project_id),
+  "conversation.rename": v => validOptionalLabel(v.conversation.project_id),
+  "conversation.settings.set": v => validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id),
   "conversation.messages": v => v.messages.length <= 500 && msgOrder(v.messages) &&
     (v.has_more ? !!v.next_before_seq && v.next_before_seq === v.messages[0]?.seq : !v.next_before_seq),
   "conversation.tool_history": v => v.tool_history.length <= 128 && (!v.next_cursor || !!v.tool_history.length) &&
@@ -410,6 +465,8 @@ export function validDomainEvent(event: DomainEvent): boolean {
       return (!!event.data.args || !event.data.projection_version) && validArgsProjection(event.data);
     case "chat.tool_completed":
       return (!!event.data.result || !event.data.projection_version) && validOutputProjection(event.data);
+    case "chat.usage":
+      return event.data.turns > 0 && validSessionUsage(event.data.turn, event.data.cumulative);
     case "conversation.changed":
     case "task.changed":
       return event.data.conversation_id === event.conversation_id && (event.type !== "task.changed" || validTask(event.data));

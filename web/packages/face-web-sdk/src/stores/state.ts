@@ -1,7 +1,8 @@
 import type {
   ApprovalRequest, ApprovalResolvedEventData, ChatStreamResponse, ConversationSummary, ConversationSnapshot,
   FaceCapabilitiesResult, FaceConversationSettingsResult, FaceModelListResult, FaceChat, FaceChatToolProgress, FaceMessage, FaceReport, FaceErrorCode, FaceResultStatus,
-  FaceRunProgress, FaceWork, HandSummary, RemoteRunChangedEventData, RemoteRunSummary, TaskLogResult,
+  FaceProject, FaceRunProgress, FaceSessionUsage, FaceSettingsResult, FaceWork, HandSummary,
+  RemoteRunChangedEventData, RemoteRunSummary, TaskLogResult,
   TaskSummary, ToolHistoryProjection, ToolOutputPage, ToolOutputReference, ToolResultBlock,
 } from "../protocol/wire.js";
 import type { DomainEvent, ServerMessageType } from "../protocol/validators.js";
@@ -73,6 +74,7 @@ export interface Timeline {
   lastChatFailure?: { requestId: string; chatId?: string; code?: FaceErrorCode; message?: string };
   pendingChats: ConversationSnapshot["pending_chats"];
   snapshotVersion: number;
+  usage?: FaceSessionUsage;
 }
 export interface ReportFeed {
   items: FaceReport[];
@@ -101,6 +103,8 @@ export interface State {
   lastSyncedAt?: number;
   capabilities?: FaceCapabilitiesResult;
   modelCatalog?: FaceModelListResult;
+  projects: FaceProject[];
+  workspaceSettings?: FaceSettingsResult;
   conversationSettings: Dict<FaceConversationSettingsResult>;
   detailMode: "summary" | "transparent";
   selection: { id: string; isDraftNew: boolean };
@@ -156,7 +160,7 @@ export function initialState(tabId: string, draftId: string, connectionGeneratio
   return {
     authenticated: false, browserStatus: "disconnected", mindStatus: "disconnected", tabStatus: "inactive",
     tabId, connectionGeneration, upstreamGeneration: 0, leaseEpoch: 0, detailMode: "summary",
-    selection: { id: draftId, isDraftNew: true }, conversations: [],
+    selection: { id: draftId, isDraftNew: true }, conversations: [], projects: [], workspaceSettings: undefined,
     timelines: dict(), drafts: dict(), conversationSettings: dict(), approvals: dict(), approvalConversationIds: [],
     hands: dict(), handSelections: dict(), runs: dict(), tasks: dict(), taskLogs: dict(), taskResults: dict(),
     toolOutputs: dict(), toolOutputPages: dict(), work: dict(), reports: dict(), diagnostics: [],

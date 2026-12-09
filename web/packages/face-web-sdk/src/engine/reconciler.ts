@@ -16,6 +16,8 @@ export async function reconcile(engine: Engine, generation: number): Promise<voi
     await engine.domains.listConversations();
   }
   if (engine.hasFeature(F.Models) && engine.models.canRead()) await engine.models.loadCatalog();
+  if (engine.hasFeature(F.Projects) && hasScope(engine.state(), "face:sessions:read")) await engine.projects.loadProjects();
+  if (engine.hasFeature(F.Settings) && engine.settings.canRead()) await engine.settings.loadSettings();
   if (hasScope(engine.state(), "face:hands:read")) await engine.domains.listHands();
   const selection = engine.state().selection;
   if (!selection.isDraftNew && hasScope(engine.state(), "face:sessions:read")) {

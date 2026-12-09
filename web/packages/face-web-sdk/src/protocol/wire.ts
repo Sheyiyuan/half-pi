@@ -9,6 +9,9 @@ export const MAX_THINKING_STREAM_CHUNKS = 4096;
 
 export const FaceFeature = {
   Models: 'models.v1',
+  ChatUsage: 'chat_usage.v1',
+  Projects: 'projects.v1',
+  Settings: 'settings.v1',
   ChatThinking: 'chat_thinking.v1',
   ChatStream: 'chat_stream.v1',
   ChatStreamResume: 'chat_stream_resume.v1',
@@ -37,7 +40,7 @@ export const FaceFeature = {
 } as const;
 export type FaceFeature = typeof FaceFeature[keyof typeof FaceFeature];
 
-export const FaceEventType = enumOf('chat.started', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed');
+export const FaceEventType = enumOf('chat.started', 'chat.usage', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed');
 export type FaceEventType = Infer<typeof FaceEventType>;
 
 export const FaceCommandMeta = object({
@@ -189,12 +192,17 @@ export type FaceModelDelete = Infer<typeof FaceModelDelete>;
 export const FaceModelDefaultSet = object({ request_id: nonempty, model_id: str });
 export type FaceModelDefaultSet = Infer<typeof FaceModelDefaultSet>;
 
+export const FaceSecurityMode = enumOf('strict', 'normal', 'review', 'yolo');
+export type FaceSecurityMode = Infer<typeof FaceSecurityMode>;
+
 export const FaceConversationSettingsSet = object({
   request_id: nonempty,
   conversation_id: nonempty,
   model_id: optional(str),
   reasoning_effort: optional(FaceReasoningEffort),
   context_window: optional(uint),
+  mode: optional(FaceSecurityMode),
+  project_id: optional(str),
 });
 export type FaceConversationSettingsSet = Infer<typeof FaceConversationSettingsSet>;
 
@@ -228,7 +236,39 @@ export const FaceModelView = object({
 });
 export type FaceModelView = Infer<typeof FaceModelView>;
 
+export const FaceOfficialProviderPreset = object({
+  name: str,
+  display_name: str,
+  adapter: FaceProviderAdapter,
+  base_url: str,
+  env_key: str,
+  doc_url: optional(str),
+});
+export type FaceOfficialProviderPreset = Infer<typeof FaceOfficialProviderPreset>;
+
+export const FaceOfficialModelPreset = object({
+  ...modelFields,
+  display_name: str,
+  context_window: uint,
+  max_tokens: uint,
+  context_window_options: optional(array(positive)),
+  long_context_threshold: optional(uint),
+  supports_reasoning: bool,
+  reasoning_levels: optional(array(FaceReasoningLevel)),
+  default_reasoning_effort: optional(FaceReasoningEffort),
+  doc_url: optional(str),
+});
+export type FaceOfficialModelPreset = Infer<typeof FaceOfficialModelPreset>;
+
+export const FaceOfficialCatalog = object({
+  updated_at: nonempty,
+  providers: array(FaceOfficialProviderPreset),
+  models: array(FaceOfficialModelPreset),
+});
+export type FaceOfficialCatalog = Infer<typeof FaceOfficialCatalog>;
+
 export const FaceModelListResult = object({
+  presets: optional(FaceOfficialCatalog),
   providers: array(FaceProviderView),
   models: array(FaceModelView),
   default_model_id: str,
@@ -240,13 +280,68 @@ export const FaceConversationSettingsResult = object({
   model_id: str,
   reasoning_effort: FaceReasoningEffort,
   context_window: uint,
+  mode: optional(maybeEmpty(FaceSecurityMode)),
+  project_id: optional(str),
 });
 export type FaceConversationSettingsResult = Infer<typeof FaceConversationSettingsResult>;
+
+export const FaceProjectWorkspace = object({
+  hand_id: str,
+  work_dir: str,
+  label: optional(str),
+});
+export type FaceProjectWorkspace = Infer<typeof FaceProjectWorkspace>;
+
+const projectFields = {
+  name: str,
+  description: optional(str),
+  default_hand_id: optional(str),
+  default_mode: optional(maybeEmpty(FaceSecurityMode)),
+  default_model_id: optional(str),
+};
+
+export const FaceProject = object({
+  id: str,
+  ...projectFields,
+  workspaces: array(FaceProjectWorkspace),
+  created_at: timestamp,
+  updated_at: timestamp,
+});
+export type FaceProject = Infer<typeof FaceProject>;
+export type FaceProjectView = FaceProject;
+
+export const FaceProjectList = object({ request_id: nonempty });
+export type FaceProjectList = Infer<typeof FaceProjectList>;
+
+export const FaceProjectListResult = object({ projects: array(FaceProject) });
+export type FaceProjectListResult = Infer<typeof FaceProjectListResult>;
+
+export const FaceProjectUpsert = object({
+  request_id: nonempty,
+  id: optional(str),
+  ...projectFields,
+  workspaces: optional(nullable(array(FaceProjectWorkspace))),
+});
+export type FaceProjectUpsert = Infer<typeof FaceProjectUpsert>;
+
+export const FaceProjectDelete = object({ request_id: nonempty, id: str });
+export type FaceProjectDelete = Infer<typeof FaceProjectDelete>;
+
+export const FaceSettingsGet = object({ request_id: nonempty });
+export type FaceSettingsGet = Infer<typeof FaceSettingsGet>;
+
+export const FaceSettingsSet = object({ request_id: nonempty, default_mode: FaceSecurityMode });
+export type FaceSettingsSet = Infer<typeof FaceSettingsSet>;
+
+export const FaceSettingsResult = object({ default_mode: FaceSecurityMode, can_manage: bool });
+export type FaceSettingsResult = Infer<typeof FaceSettingsResult>;
+export type FaceWorkspaceSettingsResult = FaceSettingsResult;
 
 export const FaceConversationCreate = object({
   request_id: nonempty,
   name: optional(str),
   active_hand_id: optional(str),
+  project_id: optional(str),
 });
 export type FaceConversationCreate = Infer<typeof FaceConversationCreate>;
 
@@ -485,7 +580,7 @@ export const FaceWorkList = object({
 });
 export type FaceWorkList = Infer<typeof FaceWorkList>;
 
-export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set');
+export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set');
 export type FaceOperation = Infer<typeof FaceOperation>;
 
 export const FaceAccepted = object({
@@ -685,7 +780,34 @@ export const ConversationHistoryWindow = object({
 });
 export type ConversationHistoryWindow = Infer<typeof ConversationHistoryWindow>;
 
+export const FaceUsage = object({
+  input_tokens: uint,
+  cache_read_tokens: uint,
+  cache_write_tokens: optional(uint),
+  output_tokens: uint,
+  context_window: optional(uint),
+});
+export type FaceUsage = Infer<typeof FaceUsage>;
+
+export const FaceSessionUsage = object({
+  last_turn: FaceUsage,
+  cumulative: FaceUsage,
+  turns: uint,
+});
+export type FaceSessionUsage = Infer<typeof FaceSessionUsage>;
+
+export const ChatUsageEventData = object({
+  request_id: nonempty,
+  turn: FaceUsage,
+  cumulative: FaceUsage,
+  turns: uint,
+  context_window: optional(uint),
+});
+export type ChatUsageEventData = Infer<typeof ChatUsageEventData>;
+
 export const ConversationSnapshot = object({
+  project_id: optional(str),
+  usage: optional(FaceSessionUsage),
   model_id: optional(str),
   reasoning_effort: optional(FaceReasoningEffort),
   context_window: optional(uint),
@@ -775,6 +897,7 @@ export const FaceChatToolProgress = object({
 export type FaceChatToolProgress = Infer<typeof FaceChatToolProgress>;
 
 export const ConversationSummary = object({
+  project_id: optional(str),
   conversation_id: nonempty,
   name: nonempty,
   mode: nonempty,
@@ -1381,6 +1504,9 @@ export const commandSchemas = {
   'face.model.list': FaceModelList,
   'face.model.upsert': FaceModelUpsert,
   'face.path.complete': FacePathComplete,
+  'face.project.delete': FaceProjectDelete,
+  'face.project.list': FaceProjectList,
+  'face.project.upsert': FaceProjectUpsert,
   'face.provider.delete': FaceProviderDelete,
   'face.provider.test': FaceProviderTest,
   'face.provider.upsert': FaceProviderUpsert,
@@ -1388,6 +1514,8 @@ export const commandSchemas = {
   'face.rule.analysis.set': FaceRuleAnalysisSet,
   'face.run.cancel': FaceRunCancel,
   'face.run.get': FaceRunGet,
+  'face.settings.get': FaceSettingsGet,
+  'face.settings.set': FaceSettingsSet,
   'face.skill.list': FaceSkillList,
   'face.subscribe': FaceSubscribe,
   'face.task.cancel': FaceTaskCancel,
@@ -1440,12 +1568,17 @@ export const resultSchemas = {
   'model.list': FaceModelListResult,
   'model.upsert': FaceModelView,
   'path.complete': PathCompleteResult,
+  'project.delete': object({}),
+  'project.list': FaceProjectListResult,
+  'project.upsert': FaceProject,
   'provider.delete': object({}),
   'provider.test': FaceProviderTestResult,
   'provider.upsert': FaceProviderView,
   'report.list': FaceReportListResult,
   'rule.analysis.set': FaceRuleAnalysisSetResult,
   'run.get': RunGetResult,
+  'settings.get': FaceSettingsResult,
+  'settings.set': FaceSettingsResult,
   'skill.list': SkillListResult,
   'task.cancel': FaceTaskCancelResult,
   'task.get': TaskGetResult,
@@ -1471,6 +1604,7 @@ export const eventDataSchemas = {
   'chat.started': ChatStartedEventData,
   'chat.tool_called': ChatToolCalledEventData,
   'chat.tool_completed': ChatToolCompletedEventData,
+  'chat.usage': ChatUsageEventData,
   'compact.completed': CompactCompletedEventData,
   'compact.failed': CompactFailedEventData,
   'compact.requested': CompactRequestedEventData,

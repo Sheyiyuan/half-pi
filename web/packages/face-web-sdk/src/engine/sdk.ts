@@ -7,7 +7,7 @@ import {
 } from "../protocol/validators.js";
 import { FaceFeature as F, type FaceCapabilitiesResult, type FaceEvent, type FaceScope, type FaceSnapshot } from "../protocol/wire.js";
 import { ChatActions } from "../stores/chat.js";
-import { DomainActions, ModelsActions } from "../stores/actions.js";
+import { DomainActions, ModelsActions, ProjectsActions, SettingsActions } from "../stores/actions.js";
 import { hasScope, reduce, scrubProjection, type Action } from "../stores/reducer.js";
 import { dict, freezeState, initialState, updateDict, type Diagnostic, type FaceSDKState, type State } from "../stores/state.js";
 import { CommandChannel, type CommandHooks } from "../transport/commands.js";
@@ -60,6 +60,8 @@ export class Engine {
   readonly chats: ChatActions;
   readonly domains: DomainActions;
   readonly models: ModelsActions;
+  readonly projects: ProjectsActions;
+  readonly settings: SettingsActions;
   readonly chatTimeout: number;
 
   constructor(options: FaceWebSDKOptions) {
@@ -86,6 +88,8 @@ export class Engine {
     this.chats = new ChatActions(this);
     this.domains = new DomainActions(this);
     this.models = new ModelsActions(this);
+    this.projects = new ProjectsActions(this);
+    this.settings = new SettingsActions(this);
   }
 
   readonly getState = (): FaceSDKState => this.current;
@@ -293,6 +297,7 @@ export class Engine {
     const generation = this.generation() + 1;
     this.patch({
       connectionGeneration: generation, mindStatus: "reconnecting", handSelections: dict(), modelCatalog: undefined,
+      projects: [], workspaceSettings: undefined,
       approvals: updateDict(this.current.approvals, a => a.submitting ? { ...a, submitting: false } : a),
       work: updateDict(this.current.work, w => ({
         ...w, submitting: false, phase: w.detail.control_state === "stopping" ? "pausing" :

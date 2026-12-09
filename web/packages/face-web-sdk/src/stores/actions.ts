@@ -2,11 +2,12 @@ import type { Engine } from "../engine/sdk.js";
 import type { DomainEvent } from "../protocol/validators.js";
 import {
   FaceFeature as F, type FaceConversationSettingsSet, type FaceModelUpsert, type FaceProviderUpsert,
-  type FaceReportList, type FaceTaskList, type FaceWork, type WorkControlState,
+  type FaceProjectUpsert, type FaceReportList, type FaceSecurityMode, type FaceSettingsResult,
+  type FaceTaskList, type FaceWork, type WorkControlState,
 } from "../protocol/wire.js";
 import { SDKError, errorCode } from "../transport/transport.js";
 import { hasScope, mergeMessages, mergeToolHistory, summaryMessage, summaryTool } from "./reducer.js";
-import { dict, indexBy, put, type State, type WorkView } from "./state.js";
+import { dict, indexBy, put, updateDict, type State, type WorkView } from "./state.js";
 
 interface Watch {
   conversationId: string;
@@ -22,6 +23,7 @@ export interface WorkWatchOptions {
 type TaskQuery = Omit<FaceTaskList, "request_id" | "conversation_id">;
 type ReportQuery = Pick<FaceReportList, "before" | "after" | "limit">;
 type WorkOperation = "work.takeover" | "work.resume" | "work.cancel";
+type ConversationCreateOptions = { name?: string; activeHandId?: string; projectId?: string };
 
 function phase(control?: WorkControlState): WorkView["phase"] {
   return control === "stopping" ? "pausing" : control === "cancelling" ? "cancelling" : undefined;
@@ -38,6 +40,13 @@ export class DomainActions {
     list: async () => {
       this.engine.ready("face:sessions:read");
       return this.listConversations();
+    },
+    create: async (options: ConversationCreateOptions = {}) => {
+      const generation = this.engine.generation();
+      const conversation = await this.createConversation(options);
+      this.engine.checkGeneration(generation);
+      this.upsertConversation(conversation);
+      return conversation;
     },
     select: async (id: string) => {
       const generation = this.engine.ready("face:sessions:read");
@@ -76,7 +85,7 @@ export class DomainActions {
       this.engine.ready("face:sessions:write");
       const { conversation } = await this.engine.data("conversation.rename", { conversation_id: id, name });
       if (conversation.conversation_id !== id) throw new SDKError("invalid_response");
-      this.upsertConversation(conversation);
+      this.upsertConversation(this.visibleConversation(conversation));
       return conversation;
     },
     loadOlderMessages: async (id = this.selectedId(), limit?: number) => {
@@ -302,10 +311,18 @@ export class DomainActions {
     },
   };
 
+  async createConversation({ name, activeHandId, projectId }: ConversationCreateOptions) {
+    this.engine.ready("face:sessions:write");
+    const { conversation } = await this.engine.data("conversation.create", {
+      name, active_hand_id: activeHandId,
+      ...(this.engine.hasFeature(F.Projects) && projectId !== undefined && { project_id: projectId }),
+    });
+    return this.visibleConversation(conversation);
+  }
+
   async listConversations() {
     const { conversations } = await this.engine.data("conversation.list", {});
-    const visible = hasScope(this.engine.state(), "face:hands:read") ? conversations :
-      conversations.map(({ active_hand: _hand, ...conversation }) => conversation);
+    const visible = conversations.map(conversation => this.visibleConversation(conversation));
     this.engine.patch({ conversations: visible });
     return visible;
   }
@@ -489,6 +506,17 @@ export class DomainActions {
     return selection.id;
   }
 
+  private visibleConversation(conversation: State["conversations"][number]): State["conversations"][number] {
+    const { active_hand, project_id, ...summary } = conversation;
+    const state = this.engine.state();
+    return {
+      ...summary,
+      ...(active_hand !== undefined && hasScope(state, "face:hands:read") && { active_hand }),
+      ...(project_id !== undefined && this.engine.hasFeature(F.Projects) &&
+        hasScope(state, "face:sessions:read") && { project_id }),
+    };
+  }
+
   private upsertConversation(conversation: State["conversations"][number]): void {
     const old = this.engine.state().conversations;
     this.engine.patch({ conversations: old.some(c => c.conversation_id === conversation.conversation_id)
@@ -552,10 +580,12 @@ export class ModelsActions {
 
   readonly setConversationSettings = async (conversationId: string, settings: ConversationSettings) => {
     const generation = this.engine.ready("face:sessions:write", F.Models);
+    const projectUpdated = settings.project_id !== undefined;
+    if (projectUpdated && !this.engine.hasFeature(F.Projects)) throw new SDKError("feature_unavailable");
     if (!hasScope(this.engine.state(), "face:chat")) throw new SDKError("not_permitted");
     const result = await this.engine.data("conversation.settings.set", { ...settings, conversation_id: conversationId });
     this.engine.checkGeneration(generation);
-    this.engine.dispatch({ type: "conversation_settings", id: conversationId, settings: result });
+    this.engine.dispatch({ type: "conversation_settings", id: conversationId, settings: result, projectUpdated });
     return result;
   };
 
@@ -565,5 +595,96 @@ export class ModelsActions {
     this.engine.checkGeneration(generation);
     if (this.canRead()) await this.loadCatalog();
     return result;
+  }
+}
+
+export class ProjectsActions {
+  private listRequest = 0;
+  private appliedListRequest = 0;
+
+  constructor(private readonly engine: Engine) {}
+
+  readonly refresh = async () => {
+    this.engine.ready("face:sessions:read", F.Projects);
+    return this.loadProjects();
+  };
+
+  async loadProjects() {
+    const request = ++this.listRequest;
+    const generation = this.engine.generation();
+    const { projects } = await this.engine.data("project.list", {});
+    this.engine.checkGeneration(generation);
+    if (request > this.appliedListRequest) {
+      this.appliedListRequest = request;
+      this.engine.patch({ projects });
+    }
+    return projects;
+  }
+
+  readonly upsert = async (input: Omit<FaceProjectUpsert, "request_id">) => {
+    const generation = this.engine.ready("face:sessions:write", F.Projects);
+    const project = await this.engine.data("project.upsert", input);
+    this.engine.checkGeneration(generation);
+    if (input.id && project.id !== input.id) throw new SDKError("invalid_response");
+    if (hasScope(this.engine.state(), "face:sessions:read")) await this.loadProjects();
+    return project;
+  };
+
+  readonly delete = async (id: string): Promise<void> => {
+    const generation = this.engine.ready("face:sessions:write", F.Projects);
+    await this.engine.data("project.delete", { id });
+    this.engine.checkGeneration(generation);
+    this.appliedListRequest = this.listRequest;
+    const state = this.engine.state();
+    this.engine.patch({
+      projects: state.projects.filter(p => p.id !== id),
+      conversations: state.conversations.map(c => c.project_id === id ? { ...c, project_id: undefined } : c),
+      conversationSettings: updateDict(state.conversationSettings, settings => {
+        if (settings.project_id !== id) return settings;
+        const { project_id: _project, ...rest } = settings;
+        return rest;
+      }),
+    });
+    this.engine.checkGeneration(generation);
+    if (hasScope(this.engine.state(), "face:sessions:read")) await this.loadProjects();
+  };
+}
+
+export class SettingsActions {
+  private request = 0;
+  private appliedRequest = 0;
+
+  constructor(private readonly engine: Engine) {}
+
+  canRead(): boolean {
+    const state = this.engine.state();
+    return hasScope(state, "face:chat") || hasScope(state, "face:sessions:read");
+  }
+
+  readonly refresh = async () => {
+    this.engine.ready(undefined, F.Settings);
+    if (!this.canRead()) throw new SDKError("not_permitted");
+    return this.loadSettings();
+  };
+
+  async loadSettings() {
+    return this.save(this.engine.data("settings.get", {}));
+  }
+
+  readonly update = async (defaultMode: FaceSecurityMode) => {
+    this.engine.ready("face:models:manage", F.Settings);
+    return this.save(this.engine.data("settings.set", { default_mode: defaultMode }));
+  };
+
+  private async save(reply: Promise<FaceSettingsResult>) {
+    const request = ++this.request;
+    const generation = this.engine.generation();
+    const settings = await reply;
+    this.engine.checkGeneration(generation);
+    if (request > this.appliedRequest) {
+      this.appliedRequest = request;
+      this.engine.patch({ workspaceSettings: settings });
+    }
+    return settings;
   }
 }

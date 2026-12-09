@@ -3,7 +3,7 @@ import { utf8Bytes } from "../protocol/schema.js";
 import type { DomainEvent } from "../protocol/validators.js";
 import {
   FaceFeature as F, FaceReasoningEffort, type FaceChat, type FaceChatDelta, type FaceChatStreamEnd,
-  type FaceErrorCode, type FaceResult, type FaceResultStatus,
+  type FaceErrorCode, type FaceResult, type FaceResultStatus, type FaceSecurityMode,
 } from "../protocol/wire.js";
 import { FaceCommandError, SDKError, errorCode } from "../transport/transport.js";
 import { hasScope, matchesChat, mergeMessages, summaryMessage } from "./reducer.js";
@@ -11,7 +11,14 @@ import { emptyDraft, put, type ChatStream, type Draft } from "./state.js";
 
 export type ChatOptions = Pick<FaceChat, "path_references" | "skill_references" | "delegation"> & {
   readonly activeHandId?: string;
-  readonly settings?: { model_id?: string; reasoning_effort?: string; context_window?: number };
+  readonly projectId?: string;
+  readonly settings?: {
+    model_id?: string;
+    reasoning_effort?: string;
+    context_window?: number;
+    mode?: FaceSecurityMode;
+    project_id?: string;
+  };
 };
 
 type FailureReason = { code?: FaceErrorCode; message?: string };
@@ -52,30 +59,32 @@ export class ChatActions {
 
     const requestId = this.engine.id();
     // Freeze the submitted values separately from the next draft the user may type.
-    const { path_references, skill_references, delegation, settings } = JSON.parse(JSON.stringify(options)) as ChatOptions;
+    const { path_references, skill_references, delegation, activeHandId, projectId, settings } =
+      JSON.parse(JSON.stringify(options)) as ChatOptions;
     this.preparing.add(id);
     try {
       if (selection.isDraftNew) {
-        if (!hasScope(this.engine.state(), "face:sessions:write")) throw new SDKError("not_permitted");
-        const result = await this.engine.data("conversation.create", { active_hand_id: options.activeHandId });
+        const conversation = await this.engine.domains.createConversation({ activeHandId, projectId });
         this.engine.checkGeneration(generation);
-        id = result.conversation.conversation_id;
+        id = conversation.conversation_id;
         this.preparing.add(id);
         const next = this.engine.state();
         const drafts = put(put(next.drafts, id, next.drafts[selection.id] ?? { text: content }), selection.id, undefined);
         this.engine.patch({
           drafts,
-          conversations: [...next.conversations.filter(c => c.conversation_id !== id), result.conversation],
+          conversations: [...next.conversations.filter(c => c.conversation_id !== id), conversation],
           selection: next.selection.id === selection.id ? { id, isDraftNew: false } : next.selection,
         });
         await this.engine.subscribeToConversations({ id, isDraftNew: false });
         await this.engine.snapshot(id);
-        if (settings && this.engine.hasFeature(F.Models) &&
-          (settings.model_id || settings.reasoning_effort || settings.context_window)) {
+      }
+      if (settings && this.engine.hasFeature(F.Models)) {
+        const { model_id, reasoning_effort, context_window, mode, project_id } = settings;
+        if (model_id !== undefined || reasoning_effort !== undefined || context_window !== undefined ||
+          mode !== undefined || project_id !== undefined) {
           this.engine.checkGeneration(generation);
-          const { model_id, reasoning_effort, context_window } = settings;
           if (reasoning_effort !== undefined && !FaceReasoningEffort(reasoning_effort)) throw new SDKError("invalid_command");
-          await this.engine.models.setConversationSettings(id, { model_id, reasoning_effort, context_window });
+          await this.engine.models.setConversationSettings(id, { model_id, reasoning_effort, context_window, mode, project_id });
         }
       }
       this.engine.checkGeneration(generation);

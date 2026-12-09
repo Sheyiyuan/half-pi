@@ -68,7 +68,7 @@ export class MockMindTransport implements MindTransport {
   }
 
   async send<K extends CommandType>(type: K, payload: CommandPayload<K>): Promise<void> {
-    const call = { type, payload: { ...payload } };
+    const call: Sent = { type, payload: { ...payload } };
     this.sent.push(call);
     const override = this.overrides.get(type);
     if (override) return override(call);
@@ -76,7 +76,12 @@ export class MockMindTransport implements MindTransport {
       case "face.capabilities.get": this.result(call, this.capabilities()); break;
       case "face.subscribe": this.accept(call); break;
       case "face.conversation.list": this.result(call, { conversations: [conversation] }); break;
-      case "face.conversation.create": this.result(call, { conversation }); break;
+      case "face.conversation.create": {
+        const { project_id } = call.payload;
+        if (project_id) this.snapshot = { ...this.snapshot, project_id };
+        this.result(call, { conversation: { ...conversation, project_id } });
+        break;
+      }
       case "face.conversation.snapshot":
         this.accept(call, { snapshot_version: 999 });
         this.emit("face.snapshot", { request_id: call.payload.request_id, snapshot: this.snapshot });
@@ -84,7 +89,9 @@ export class MockMindTransport implements MindTransport {
       case "face.conversation.messages": this.result(call, { messages: [], has_more: false }); break;
       case "face.chat": this.accept(call, { chat_id: "chat-id" }); break;
       case "face.hand.list": this.result(call, { hands: [] }); break;
+      case "face.project.list": this.result(call, { projects: [] }); break;
       case "face.report.list": this.result(call, { reports: [], has_more: false }); break;
+      case "face.settings.get": this.result(call, { default_mode: "normal", can_manage: this.scopes.includes("face:models:manage") }); break;
       default: this.result(call);
     }
   }
