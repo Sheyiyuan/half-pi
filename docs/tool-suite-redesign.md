@@ -1,6 +1,6 @@
 # Half-Pi Agent 工具套组、系统提示词与沙箱重构设计方案
 
-> 状态：**定稿设计提案（待分期实施）** · 2026-12-09  
+> 状态：**Phase 1–4 与 Phase 5a 已落地验收（Phase 5b Hand OS 级沙箱留作后续独立 PR）** · 2026-12-09  
 > 关联文档：[`agent-toolkit-benchmark.md`](agent-toolkit-benchmark.md) · [`face-protocol.md`](face-protocol.md) · [`device-worker.md`](device-worker.md) · [`agent-runtime-reference.md`](agent-runtime-reference.md) · [`role-architecture.md`](role-architecture.md)
 
 ---
@@ -186,10 +186,11 @@ type ToolAnnotations struct {
 
 ## 7. 分阶段实施路线与验收标准
 
-| 阶段 | 核心交付 | 验收门槛 |
-| :--- | :--- | :--- |
-| **Phase 1 · 提示词去硬编码与缓存止血** | 移除 `chat.go` 硬编码 `loadSoul`；落地 `PromptAssembler` + 接入 `soul.md`；把 `mode`、`@path`、激活 `/skill`、报告 JSON 移出 `request.System` 至尾部 user-role 增量块；支持 Compaction 热前缀复用 | 单测验证多轮对话（含切模式、附路径、新增报告）期间 `request.System` 字节 100% 稳定；报告内容不再出现在 `system` 角色中 |
-| **Phase 2 · 核心工具瘦身与强制先读后写** | 精简至 10 个核心对内原语；`grep` 合并正则并默认 `files_with_matches` + `.gitignore`；`read_file` 200 行默认 + 单行 2K 截断 + 二进制检测 + 指纹返回；`edit_file` 批量 `edits[]` + 原子写保权限；Mind+Hand 双层强制先读后写与 SHA-256 新鲜度守卫；`exec_command` 增 `cwd`/`shell` 跨平台统一 | `half-pi-core` / `half-pi-mind` / `half-pi-hand` `-race` 全绿；覆盖测试：未读直接 `edit_file` / 覆写已有文件被拒、新建文件放行、外部篡改文件触发 SHA-256 冲突、Compaction 后要求重读 |
-| **Phase 3 · `hand_id` 统一路由 + `<runtime_context>` / `AGENTS.md`** | 7 个工作环境工具统一接入可选 `hand_id` 与审批前目标冻结；纯服务模式禁静默回退宿主机；尾部增量 `<runtime_context>`（切 Hand / 断线感知）与预算受控的工作区 `AGENTS.md` 加载；收敛 `hand` 控制面工具 | 真实进程 E2E：零 `use_hand` 套壳完成跨 Hand 读写与命令执行，审批卡准确绑定冻结 Hand，切换默认 Hand 仅在下一轮尾部增量注入一次 |
-| **Phase 4 · Codex 风格 Unified Exec 交互终端** | Hand 侧 `SessionManager`（有界 LRU + Unix `creack/pty` / Windows ConPTY）；`exec_command(tty, yield_time_ms)` + `write_stdin` 闭环；与 `durable: true` 持久后台任务共用取消与审计链路；无沙箱过渡期 `tty` 强制审批 | 集成测试覆盖：短命令同步直出、长命令超 `yield_time_ms` 无缝返回 `session_id`、向交互式 REPL/确认提示发 `write_stdin` 与 `Ctrl-C`、空闲超时与 LRU 自动回收进程树无残留 |
-| **Phase 5 · Hand OS 沙箱与 Token 前缀策略** | `security` 升级为 Shell Token 前缀匹配 + 复合/替换语法降级；Hand 侧落地 Linux `bwrap + seccomp` / macOS Seatbelt / Windows 限权工作区三档沙箱；接入 `sandbox_escalate` + `justification` 单次提权审批 | 越界写/读敏感目录与 `$(...)`/`&&` 绕过测试用例全部拦截；沙箱内常规构建零冗余弹窗，提权审批后单次放行并完整落审计 |
+| 阶段 | 状态 | 核心交付 | 验收门槛 |
+| :--- | :--- | :--- | :--- |
+| **Phase 1 · 提示词去硬编码与缓存止血** | ✅ 已完成 | 移除 `chat.go` 硬编码 `loadSoul`；落地 `PromptAssembler` + 接入 `soul.md`；把 `mode`、`@path`、激活 `/skill`、报告 JSON 移出 `request.System` 至尾部 user-role 增量块；支持 Compaction 热前缀复用 | 单测验证多轮对话（含切模式、附路径、新增报告）期间 `request.System` 字节 100% 稳定；报告内容不再出现在 `system` 角色中 |
+| **Phase 2 · 核心工具瘦身与强制先读后写** | ✅ 已完成 | 精简至核心对内原语；`ToolAnnotations` 元注解；`grep` 合并正则并默认 `files_with_matches` + `.gitignore`；`read_file` 200 行默认 + 单行 2K 截断 + 二进制检测 + 指纹返回；`edit_file` 批量 `edits[]` + 原子写保权限；Mind+Hand 双层强制先读后写与 SHA-256 新鲜度守卫；`exec_command` 增 `cwd`/`shell` 跨平台统一 | `half-pi-core` / `gateway-core` / `half-pi-mind` / `half-pi-hand` / `half-pi-face` `-race` 全绿；覆盖未读拒绝、新建放行、外部篡改 SHA-256 冲突、Compaction 后要求重读 |
+| **Phase 3 · `hand_id` 统一路由 + `<runtime_context>` / `AGENTS.md`** | ✅ 已完成 | 工作环境工具统一接入可选 `hand_id` 与审批前目标冻结（canonical `args_digest` + 显式 `target_hand_id` 绑定）；纯服务模式禁静默回退宿主机；尾部增量 `<runtime_context>`（切 Hand / 断线感知）与预算受控的工作区 `AGENTS.md` 加载；收敛 `hand` 控制面工具、`use_hand` 降级兜底 | 真实进程 E2E：零 `use_hand` 套壳完成跨 Hand 读写与命令执行，审批卡准确绑定冻结 Hand，切换默认 Hand 仅在下一轮尾部增量注入一次 |
+| **Phase 4 · Codex 风格 Unified Exec 交互终端** | ✅ 已完成 | Hand/Core 侧 `SessionManager`（有界 32 会话 LRU + 纯 Go Linux PTY 与跨平台 build tag）；`exec_command(tty, yield_time_ms, durable)` + `write_stdin` 闭环；与 `durable: true` 持久后台任务共用取消与审计链路；无沙箱过渡期 `tty` 强制审批 + `write_stdin` 黑名单拦截 | 集成与真实进程 E2E 覆盖：短命令直出、长命令超 `yield_time_ms` 返回 `session_id`、交互式 PTY `write_stdin` 与 `Ctrl-C`、空闲超时与 LRU 自动回收进程树无残留；Windows/macOS 交叉编译通过 |
+| **Phase 5a · Shell Token 前缀策略升级** | ✅ 已完成 | `modules/half-pi-core/security/` 升级为纯 Go Shell Token 词法解析与 `Deny > Ask > Allow` 前缀匹配；命令替换（`$(...)`/反引号）、进程替换（`<(...)`）、花括号展开、复合链（`&&`/`||`/`;`/`|`）、重定向与未闭合引号自动禁用前缀放行并降级人工确认 | 越权绕过用例全部拦截，单引号字面量不误报，全 5 模块 `-race` 通过 |
+| **Phase 5b · Hand OS 级沙箱与提权闭环** | ⏭️ 后续独立 PR | Hand 侧落地 Linux `bwrap + seccomp` / macOS Seatbelt / Windows 限权工作区三档沙箱；接入 `sandbox_escalate` + `justification` 单次提权审批 | 需在原生 Linux/macOS/Windows 宿主环境分别做内核沙箱隔离专项验收 |
