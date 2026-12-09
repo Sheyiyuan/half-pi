@@ -11,13 +11,25 @@
   },
   "dependencies": {
     "@half-pi/face-web-sdk": "workspace:*",
+    "@radix-ui/react-dialog": "^1.3.4",
+    "@radix-ui/react-dropdown-menu": "^2.2.4",
+    "@radix-ui/react-popover": "^1.3.4",
+    "@radix-ui/react-select": "^2.4.4",
+    "@radix-ui/react-slot": "^1.5.3",
+    "@radix-ui/react-switch": "^1.4.4",
+    "@radix-ui/react-tabs": "^1.2.4",
+    "@radix-ui/react-tooltip": "^1.4.4",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
     "dompurify": "^3.2.6",
     "lucide-react": "^0.511.0",
     "marked": "^15.0.12",
     "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react-dom": "^19.1.0",
+    "tailwind-merge": "^3.7.3"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "^6.6.3",
     "@testing-library/react": "^16.3.0",
     "@testing-library/user-event": "^14.6.1",
@@ -26,6 +38,7 @@
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.5.2",
     "jsdom": "^26.1.0",
+    "tailwindcss": "^4.3.5",
     "typescript": "^5.8.3",
     "vite": "^6.3.5",
     "vitest": "^3.1.4"

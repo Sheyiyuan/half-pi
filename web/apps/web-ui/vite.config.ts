@@ -1,24 +1,27 @@
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { loadEnv } from "vite";
 import { defineConfig } from "vitest/config";
 
 const sdkSource = decodeURIComponent(new URL("../../packages/face-web-sdk/src/index.ts", import.meta.url).pathname)
   .replace(/^\/(?=[A-Za-z]:\/)/, "");
+const appSource = decodeURIComponent(new URL("./src", import.meta.url).pathname)
+  .replace(/^\/(?=[A-Za-z]:\/)/, "");
 
 export default defineConfig(({ command, mode }) => {
   const mindProxyTarget = loadEnv(mode, ".", "VITE_").VITE_MIND_PROXY_TARGET;
   return {
-    plugins: [react()],
+    plugins: [tailwindcss(), react()],
     build: {
       outDir: "dist",
       emptyOutDir: true,
       rollupOptions: { output: { manualChunks: { markdown: ["marked", "dompurify"] } } },
     },
     resolve: {
-      alias: command === "serve" ? [{
-        find: "@half-pi/face-web-sdk",
-        replacement: sdkSource,
-      }] : [],
+      alias: {
+        "@": appSource,
+        ...(command === "serve" ? { "@half-pi/face-web-sdk": sdkSource } : {}),
+      },
     },
     server: {
       fs: {
