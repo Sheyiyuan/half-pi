@@ -2,6 +2,7 @@ package agentcore
 
 import (
 	"context"
+	"encoding/xml"
 	"strings"
 )
 
@@ -42,37 +43,31 @@ func explicitReferencePrompt(ctx context.Context) string {
 		return ""
 	}
 	var prompt strings.Builder
+	prompt.WriteString("<explicit_references>\n")
 	if len(value.Paths) > 0 {
-		prompt.WriteString("当前用户消息中的路径引用已绑定到以下 Hand 工作区；路径仅是元数据，需要时仍须用 use_hand/read_file 正式读取：\n")
+		prompt.WriteString("<bound_paths>\n")
 		for _, path := range value.Paths {
-			prompt.WriteString("- ")
-			prompt.WriteString(escapePromptValue(path.Token))
-			prompt.WriteString(" => Hand ")
-			prompt.WriteString(escapePromptValue(path.HandID))
-			prompt.WriteString(" relative path ")
-			prompt.WriteString(escapePromptValue(path.Path))
-			prompt.WriteByte('\n')
+			prompt.WriteString(`<path token="`)
+			_ = xml.EscapeText(&prompt, []byte(path.Token))
+			prompt.WriteString(`" hand_id="`)
+			_ = xml.EscapeText(&prompt, []byte(path.HandID))
+			prompt.WriteString(`">`)
+			_ = xml.EscapeText(&prompt, []byte(path.Path))
+			prompt.WriteString("</path>\n")
 		}
+		prompt.WriteString("</bound_paths>\n")
 	}
 	if len(value.Skills) > 0 {
-		prompt.WriteString("\n当前 Chat 显式激活的 Skill（仅本轮有效）：\n")
+		prompt.WriteString("<activated_skills>\n")
 		for _, skill := range value.Skills {
-			prompt.WriteString("\n<skill name=\"")
-			prompt.WriteString(escapePromptValue(skill.Name))
+			prompt.WriteString(`<skill name="`)
+			_ = xml.EscapeText(&prompt, []byte(skill.Name))
 			prompt.WriteString("\">\n")
-			prompt.WriteString(skill.Content)
+			_ = xml.EscapeText(&prompt, []byte(skill.Content))
 			prompt.WriteString("\n</skill>\n")
 		}
+		prompt.WriteString("</activated_skills>\n")
 	}
+	prompt.WriteString("</explicit_references>")
 	return prompt.String()
-}
-
-func escapePromptValue(value string) string {
-	value = strings.Map(func(r rune) rune {
-		if r < 0x20 && r != '\t' {
-			return ' '
-		}
-		return r
-	}, value)
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", "\"", "&quot;").Replace(value)
 }

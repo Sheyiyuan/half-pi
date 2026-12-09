@@ -120,6 +120,7 @@ func (s *Store) migrate() error {
 				tool_id     TEXT NOT NULL DEFAULT '',
 			tool_calls  TEXT NOT NULL DEFAULT '',
 			compact_projection TEXT NOT NULL DEFAULT '',
+			context_blocks TEXT NOT NULL DEFAULT '',
 			seq         INTEGER NOT NULL,
 			created_at  TEXT NOT NULL DEFAULT (datetime('now')),
 			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -450,6 +451,9 @@ func (s *Store) migrate() error {
 		if err := s.addColumnIfNotExists(column.table, column.name, column.definition); err != nil {
 			return fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
 		}
+	}
+	if err := s.addColumnIfNotExists("messages", "context_blocks", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate message context blocks: %w", err)
 	}
 	if err := s.addColumnIfNotExists("messages", "compact_projection", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate message compact projection: %w", err)

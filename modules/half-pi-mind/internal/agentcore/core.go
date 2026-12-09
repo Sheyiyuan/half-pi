@@ -56,6 +56,12 @@ type Core struct {
 	usageAnchor              *compact.UsageAnchor
 	disableToolOutputCapture bool
 	disableReportContext     bool
+	defaultSoulPath          string
+	sessionSoulPath          string
+	groupSoulPath            string
+	roleMemory               string
+	systemPrompt             string
+	systemPromptDigest       string
 }
 
 // BudgetObservation 是一次最终主模型请求的上下文预算事实。
@@ -335,12 +341,23 @@ func (c *Core) SetStore(s *store.Store, sessionID string) error {
 			return fmt.Errorf("migrate session security mode: %w", err)
 		}
 	}
+	group, err := s.GetGroup(session.GroupID)
+	if err != nil {
+		return fmt.Errorf("load session group: %w", err)
+	}
 	msgs, err := s.GetContextMessages(sessionID)
 	if err != nil {
 		return fmt.Errorf("load session: %w", err)
 	}
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	if c.store != s || c.sessionID != sessionID {
+		c.systemPrompt, c.systemPromptDigest = "", ""
+		c.sessionSoulPath, c.groupSoulPath = session.SoulPath, ""
+		if group != nil {
+			c.groupSoulPath = group.SoulPath
+		}
+	}
 	c.store = s
 	c.sessionID = sessionID
 	c.Mode = mode

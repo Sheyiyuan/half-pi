@@ -18,6 +18,7 @@ type Env struct {
 	DBPath          string
 	EventLog        string
 	SkillsDir       string
+	SoulPath        string
 	LockPath        string
 	ControlEndpoint string
 }
@@ -34,6 +35,7 @@ func Resolve() (*Env, error) {
 		LogDir:    filepath.Join(halfPiDir, "logs"),
 		RunDir:    filepath.Join(halfPiDir, "run"),
 		SkillsDir: filepath.Join(halfPiDir, "skills"),
+		SoulPath:  filepath.Join(halfPiDir, "soul.md"),
 		Config:    filepath.Join(halfPiDir, "config.toml"),
 		DBPath:    filepath.Join(halfPiDir, "db", "half-pi.db"),
 		EventLog:  filepath.Join(halfPiDir, "logs", "events.jsonl"),

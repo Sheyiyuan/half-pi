@@ -176,7 +176,9 @@ func (e scriptedExpectation) check(request *LLMRequest) error {
 		return fmt.Errorf("last message role is %q, want %q", last.Role, e.LastRole)
 	}
 	if e.LastContent != "" && last.Content != e.LastContent {
-		return fmt.Errorf("last message content does not match fixture")
+		if last.Role != RoleUser || StripContextBlocks(last.Content) != e.LastContent {
+			return fmt.Errorf("last message content does not match fixture")
+		}
 	}
 	if e.LastToolID != "" && last.ToolID != e.LastToolID {
 		return fmt.Errorf("last message tool ID is %q, want %q", last.ToolID, e.LastToolID)

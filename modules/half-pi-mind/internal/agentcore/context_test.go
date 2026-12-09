@@ -84,7 +84,7 @@ func (provider *captureProvider) Chat(_ context.Context, request *llm.LLMRequest
 func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 	db, sessionID := newContextTestStore(t)
 	if err := db.AppendMessages(sessionID, 0, []store.Message{
-		{Role: "user", Content: strings.Repeat("old question ", 200), RequestID: "old-1", Seq: 1},
+		{Role: "user", Content: strings.Repeat("old question ", 200), ContextBlocks: runtimeContextBlock("normal", nil), RequestID: "old-1", Seq: 1},
 		{Role: "assistant", Content: strings.Repeat("old answer ", 200), RequestID: "old-1", Seq: 2},
 		{Role: "user", Content: "recent question", RequestID: "old-2", Seq: 3},
 		{Role: "assistant", Content: "recent answer", RequestID: "old-2", Seq: 4},
@@ -132,6 +132,9 @@ func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 		mainProvider.request.Messages[1].Role != llm.RoleAssistant ||
 		!strings.Contains(mainProvider.request.Messages[1].Content, "old work summary") {
 		t.Fatalf("summary prefix = %+v", mainProvider.request.Messages[:2])
+	}
+	if newest := reportUserContent(mainProvider.request); !strings.Contains(newest, "<security_mode>normal</security_mode>") {
+		t.Fatalf("runtime context was not re-emitted after compaction: %q", newest)
 	}
 	for _, message := range mainProvider.request.Messages {
 		if strings.Contains(message.Content, "old question") || strings.Contains(message.Content, "old answer") {

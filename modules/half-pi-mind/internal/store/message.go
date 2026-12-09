@@ -21,6 +21,7 @@ type Message struct {
 	SessionID         string
 	Role              string
 	Content           string
+	ContextBlocks     string
 	RequestID         string
 	ToolID            string
 	ToolCalls         string
@@ -42,7 +43,7 @@ func (s *Store) GetContextMessages(sessionID string) ([]Message, error) {
 
 func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error) {
 	rows, err := s.db.Query(
-		`SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, seq, created_at
+		`SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, seq, created_at
 		 FROM messages WHERE session_id = ? ORDER BY seq`, sessionID,
 	)
 	if err != nil {
@@ -54,7 +55,7 @@ func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error
 	for rows.Next() {
 		var m Message
 		var ca string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &m.Seq, &ca); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ContextBlocks, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &m.Seq, &ca); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		m.CreatedAt = parseTime(ca)
@@ -127,15 +128,15 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		return CompactPendingResult{}, fmt.Errorf("message sequence conflict: got %d, expected %d", lastSeq, expectedLastSeq)
 	}
 	stmt, err := tx.Prepare(`INSERT INTO messages
-		(session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return CompactPendingResult{}, fmt.Errorf("prepare append messages: %w", err)
 	}
 	defer stmt.Close()
 	outcomesSaved := false
 	for _, message := range messages {
-		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.RequestID, message.ToolID,
+		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.ContextBlocks, message.RequestID, message.ToolID,
 			message.ToolCalls, message.CompactProjection, boundedMessageReasoning(message), message.Seq); err != nil {
 			return CompactPendingResult{}, fmt.Errorf("append message: %w", err)
 		}
@@ -239,11 +240,11 @@ func (s *Store) GetMessagesBefore(sessionID string, beforeSeq, limit int) ([]Mes
 	if sessionID == "" || beforeSeq < 0 || limit <= 0 {
 		return nil, false, fmt.Errorf("invalid message page query")
 	}
-	query := `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
+	query := `SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
 		FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?`
 	args := []any{sessionID, limit + 1}
 	if beforeSeq > 0 {
-		query = `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
+		query = `SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
 			FROM messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`
 		args = []any{sessionID, beforeSeq, limit + 1}
 	}
@@ -256,7 +257,7 @@ func (s *Store) GetMessagesBefore(sessionID string, beforeSeq, limit int) ([]Mes
 	for rows.Next() {
 		var message Message
 		var createdAt string
-		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.RequestID,
+		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.ContextBlocks, &message.RequestID,
 			&message.ToolID, &message.ToolCalls, &message.CompactProjection, &message.ReasoningContent, &message.Seq, &createdAt); err != nil {
 			return nil, false, fmt.Errorf("scan message page: %w", err)
 		}

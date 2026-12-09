@@ -35,7 +35,7 @@ func TestChatScopedToolAndLongPurpose(t *testing.T) {
 	input := "api_key=" + exampleKey + "\n" + strings.Repeat("请求读取文档和对账状态。 ", 100)
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{
 		Check: func(request *llm.LLMRequest) error {
-			if len(request.Tools) != 1 || request.Tools[0].Name != name || request.Messages[0].Content != input {
+			if len(request.Tools) != 1 || request.Tools[0].Name != name || request.Messages[0].Content != input+"\n\n"+runtimeContextBlock("normal", nil) {
 				return fmt.Errorf("scope or user message was changed: tools=%+v", request.Tools)
 			}
 			return nil

@@ -132,7 +132,7 @@ func ContextSummaryDigest(summary string) string {
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil))
 }
 
-// ContextSourceDigest 计算一个原始消息前缀及其安全工具投影的规范摘要。
+// ContextSourceDigest 计算原始消息及其上下文块和安全工具投影的规范摘要。
 func ContextSourceDigest(sessionID string, fromSeq, toSeq int, messages []Message) (string, error) {
 	if sessionID == "" || fromSeq != 1 || toSeq < fromSeq || len(messages) != toSeq-fromSeq+1 {
 		return "", fmt.Errorf("invalid compact source range")
@@ -156,6 +156,11 @@ func ContextSourceDigest(sessionID string, fromSeq, toSeq int, messages []Messag
 		writeCompactDigestField(hash, message.ToolID)
 		writeCompactDigestField(hash, message.ToolCalls)
 		writeCompactDigestField(hash, message.CompactProjection)
+		if message.ContextBlocks != "" {
+			// 空块沿用旧摘要。字段标记与下一条消息的数字序号区分。
+			writeCompactDigestField(hash, "context_blocks")
+			writeCompactDigestField(hash, message.ContextBlocks)
+		}
 	}
 	return "sha256:" + hex.EncodeToString(hash.Sum(nil)), nil
 }
@@ -615,7 +620,7 @@ func getSessionRuntime(ctx context.Context, queryer interface {
 func getCompactMessages(ctx context.Context, queryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, sessionID string) ([]Message, error) {
-	rows, err := queryer.QueryContext(ctx, `SELECT id, session_id, role, content, request_id,
+	rows, err := queryer.QueryContext(ctx, `SELECT id, session_id, role, content, context_blocks, request_id,
 		tool_id, tool_calls, compact_projection, seq, created_at
 		FROM messages WHERE session_id = ? ORDER BY seq`, sessionID)
 	if err != nil {
@@ -626,7 +631,7 @@ func getCompactMessages(ctx context.Context, queryer interface {
 	for rows.Next() {
 		var message Message
 		var createdAt string
-		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content,
+		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.ContextBlocks,
 			&message.RequestID, &message.ToolID, &message.ToolCalls, &message.CompactProjection,
 			&message.Seq, &createdAt); err != nil {
 			return nil, fmt.Errorf("scan compact message: %w", err)
@@ -853,7 +858,7 @@ func validateSummarySource(ctx context.Context, tx *sql.Tx, summary ContextSumma
 }
 
 func getCompactMessagesThrough(ctx context.Context, tx *sql.Tx, sessionID string, toSeq int) ([]Message, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT id, session_id, role, content, request_id,
+	rows, err := tx.QueryContext(ctx, `SELECT id, session_id, role, content, context_blocks, request_id,
 		tool_id, tool_calls, compact_projection, seq, created_at
 		FROM messages WHERE session_id = ? AND seq >= 1 AND seq <= ? ORDER BY seq`, sessionID, toSeq)
 	if err != nil {
@@ -864,7 +869,7 @@ func getCompactMessagesThrough(ctx context.Context, tx *sql.Tx, sessionID string
 	for rows.Next() {
 		var message Message
 		var createdAt string
-		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content,
+		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.ContextBlocks,
 			&message.RequestID, &message.ToolID, &message.ToolCalls, &message.CompactProjection,
 			&message.Seq, &createdAt); err != nil {
 			return nil, fmt.Errorf("scan compact source message: %w", err)

@@ -122,6 +122,7 @@ func llmMsgToStore(msgs []llm.Message) []store.Message {
 			Role:              string(m.Role),
 			ReasoningContent:  m.ReasoningContent,
 			Content:           m.Content,
+			ContextBlocks:     m.ContextBlocks,
 			RequestID:         m.RequestID,
 			ToolID:            m.ToolID,
 			ToolCalls:         string(tcJSON),
@@ -143,6 +144,7 @@ func storeMsgToLLM(msgs []store.Message) []llm.Message {
 		result[i] = llm.Message{
 			Role:              llm.Role(m.Role),
 			Content:           m.Content,
+			ContextBlocks:     m.ContextBlocks,
 			RequestID:         m.RequestID,
 			ToolID:            m.ToolID,
 			ToolCalls:         toolCalls,

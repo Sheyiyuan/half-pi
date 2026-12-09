@@ -1,6 +1,9 @@
 package store
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestAppendMessagesPreservesHistoryAndRequestBinding(t *testing.T) {
 	db := newTestStore(t)
@@ -71,5 +74,63 @@ func TestGetMessagesBeforePagesWithoutOverlap(t *testing.T) {
 	third, more, err := db.GetMessagesBefore("page-session", second[0].Seq, 3)
 	if err != nil || more || len(third) != 1 || third[0].Seq != 1 {
 		t.Fatalf("third page = %#v more=%t err=%v", third, more, err)
+	}
+}
+
+func TestMessageContextBlocksMigrateAndStayOutOfFaceHistory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.db")
+	db, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	group, err := db.UpsertGroup(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sessionID = "context-blocks"
+	if err := db.CreateSession(group.ID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`ALTER TABLE messages DROP COLUMN context_blocks`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`INSERT INTO messages (session_id, role, content, seq) VALUES (?, 'user', 'legacy text', 1)`, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.db.Exec(`UPDATE session_runtime SET history_generation = 1, history_view_generation = 1 WHERE session_id = ?`, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := New(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	old, err := reopened.GetMessages(sessionID)
+	if err != nil || len(old) != 1 || old[0].Content != "legacy text" || old[0].ContextBlocks != "" {
+		t.Fatalf("migrated history: %+v, %v", old, err)
+	}
+	const blocks = "<runtime_context>\n<security_mode>normal</security_mode>\n</runtime_context>"
+	if err := reopened.AppendMessages(sessionID, 1, []Message{{Role: "user", Content: "clean text", ContextBlocks: blocks, Seq: 2}}); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := reopened.GetCompactSnapshot(t.Context(), sessionID)
+	if err != nil || len(snapshot.Messages) != 2 || snapshot.Messages[1].ContextBlocks != blocks || snapshot.Messages[1].Content != "clean text" {
+		t.Fatalf("compact source: %+v, %v", snapshot.Messages, err)
+	}
+	contextMessages, err := reopened.GetContextMessages(sessionID)
+	if err != nil || len(contextMessages) != 2 || contextMessages[1].ContextBlocks != blocks {
+		t.Fatalf("context history: %+v, %v", contextMessages, err)
+	}
+	var face Message
+	_, err = reopened.VisitFaceMessagesBefore(sessionID, 0, 1, 512, false, func(message Message) bool {
+		face = message
+		return true
+	})
+	if err != nil || face.Content != "clean text" || face.ContextBlocks != "" {
+		t.Fatalf("Face history: %+v, %v", face, err)
 	}
 }

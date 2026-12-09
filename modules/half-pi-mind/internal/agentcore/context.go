@@ -16,14 +16,15 @@ import (
 )
 
 type modelEnvironmentToken struct {
-	ContextVersion    int64  `json:"context_version"`
-	Mode              string `json:"mode"`
-	LifecycleRevision uint64 `json:"lifecycle_revision"`
-	LifecycleDigest   string `json:"lifecycle_digest"`
-	SkillRevision     uint64 `json:"skill_revision"`
-	SkillDigest       string `json:"skill_digest"`
-	ToolRevision      uint64 `json:"tool_revision"`
-	ToolDigest        string `json:"tool_digest"`
+	ContextVersion     int64  `json:"context_version"`
+	Mode               string `json:"mode"`
+	SystemPromptDigest string `json:"system_prompt_digest"`
+	LifecycleRevision  uint64 `json:"lifecycle_revision"`
+	LifecycleDigest    string `json:"lifecycle_digest"`
+	SkillRevision      uint64 `json:"skill_revision"`
+	SkillDigest        string `json:"skill_digest"`
+	ToolRevision       uint64 `json:"tool_revision"`
+	ToolDigest         string `json:"tool_digest"`
 }
 
 type modelPreflight struct {
@@ -77,7 +78,8 @@ func (c *Core) captureModelEnvironment(contextVersion int64) modelEnvironmentTok
 	c.stateMu.RLock()
 	mode, registry, skills, catalog := c.Mode, c.lifecycle, c.skills, c.catalog
 	c.stateMu.RUnlock()
-	token := modelEnvironmentToken{ContextVersion: contextVersion, Mode: mode}
+	_, promptDigest := c.promptSnapshot()
+	token := modelEnvironmentToken{ContextVersion: contextVersion, Mode: mode, SystemPromptDigest: promptDigest}
 	if registry != nil {
 		snapshot := registry.Snapshot()
 		token.LifecycleRevision, token.LifecycleDigest = snapshot.Revision, snapshot.Digest

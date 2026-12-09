@@ -33,30 +33,6 @@ type toolStepSignature struct {
 	resultDigest [sha256.Size]byte
 }
 
-func loadSoul(mode string) string {
-	return fmt.Sprintf(`你是 half-pi，一个远程设备操控系统的智能核心。
-你运行在用户的中心服务器上，通过工具调用在本地执行任务。
-
-当前安全模式: %s
-
-模式说明：
-- strict：仅允许白名单操作，所有敏感操作都会被拒绝
-- normal：敏感操作需用户确认后才能执行，系统会自动弹出确认
-- review：由隔离的安全审核模型判断自动通过或交给用户审批
-- yolo：除硬拒绝外直接执行；工具或模型要求的人工确认仍然生效
-
-每个工具都有可选的 confirm 参数。当设为 true 时，系统会在执行前请求用户确认。
-你不需要自己用文字询问用户，系统会处理确认流程。
-
-远程执行时：
-1. 先用 list_hands 查看在线设备。
-2. 用 get_hand_info 获取目标 Hand 的准确工具 schema。
-3. 需要会话默认设备时用 select_hand。
-4. 用 use_hand 按 schema 传参执行。
-5. 长时间任务给 use_hand 传 background=true 和 task_timeout_ms；之后用 get_hand_task、read_hand_task_log、cancel_hand_task 管理。
-不要假设 Hand 上存在未查询到的工具。`, mode)
-}
-
 func toolsToDefs(tools []executor.Tool) []llm.ToolDef {
 	var defs []llm.ToolDef
 	for _, tool := range tools {
@@ -121,12 +97,19 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	if err != nil {
 		return "", fmt.Errorf("prepare Chat reports: %w", err)
 	}
-	if err = c.saveSessionLocked(llm.Message{Role: llm.RoleUser, Content: input, RequestID: requestID}); err != nil {
+	ctx, userMessage, err := c.freezeUserContext(ctx, traceMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind"), input, requestID)
+	if userMessage.Role == "" {
 		return "", err
+	}
+	if saveErr := c.saveSessionLocked(userMessage); saveErr != nil {
+		return "", saveErr
 	}
 	c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseMessagePersisted, corelifecycle.RedactedEvent{
 		InputLength: len(input), InputDigest: corelifecycle.HashString(input),
 	})
+	if err != nil {
+		return "", err
+	}
 
 	var previous toolStepSignature
 	var repeats int
@@ -428,9 +411,27 @@ func (c *Core) transformModelRequest(ctx context.Context, meta corelifecycle.Met
 }
 
 func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message) (*llm.LLMRequest, modelReportContext, error) {
+	registry := c.lifecycleRegistry()
+	req, reportContext, err := c.assembleModelRequest(ctx, meta, messages, registry)
+	if err != nil {
+		return nil, modelReportContext{}, err
+	}
+	verdict, err := registry.Guard(ctx, corelifecycle.PhaseModelBeforeRequest, corelifecycle.FrozenAction{
+		Meta: meta, Kind: "model_request", Resource: "llm", ArgsDigest: corelifecycle.HashString(req.System),
+	})
+	if err != nil || verdict == corelifecycle.VerdictDeny || verdict == corelifecycle.VerdictRequireApproval {
+		return nil, modelReportContext{}, fmt.Errorf("model request denied")
+	}
+	return req, reportContext, nil
+}
+
+// assembleModelRequest 也用于用户消息落库前预估报告预算。派发前仍需完整预检与准入。
+func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message, registry *corelifecycle.LifecycleRegistry) (*llm.LLMRequest, modelReportContext, error) {
 	runtime, _, _ := c.modelConfig(ctx)
 	tools := toolsToDefs(c.Catalog().Tools())
 	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: visibleModelTools(ctx, tools)}
+	historyReports, historyDigest := c.projectHistoricalReports(ctx, req.Messages)
+	llm.MaterializeContextBlocks(req.Messages)
 	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
 		req.ReasoningEffort = model.resolution.ReasoningEffort
 		req.Temperature = float32(model.resolution.Model.Temperature)
@@ -442,7 +443,6 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 			req.MaxTokens = reserved
 		}
 	}
-	registry := c.lifecycleRegistry()
 	if registry == nil {
 		return nil, modelReportContext{}, fmt.Errorf("model request lifecycle is unavailable")
 	}
@@ -471,14 +471,9 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 	}
 	req.Tools = visibleModelTools(ctx, req.Tools)
 	reportContext := c.projectModelReports(ctx, req, runtime.InputBudget())
+	reportContext.history, reportContext.historyDigest = historyReports, historyDigest
 	if err := validateModelRequest(req); err != nil {
 		return nil, modelReportContext{}, err
-	}
-	verdict, err := registry.Guard(ctx, corelifecycle.PhaseModelBeforeRequest, corelifecycle.FrozenAction{
-		Meta: meta, Kind: "model_request", Resource: "llm", ArgsDigest: corelifecycle.HashString(req.System),
-	})
-	if err != nil || verdict == corelifecycle.VerdictDeny || verdict == corelifecycle.VerdictRequireApproval {
-		return nil, modelReportContext{}, fmt.Errorf("model request denied")
 	}
 	return req, reportContext, nil
 }
@@ -498,6 +493,9 @@ func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Met
 	}
 	messages = c.recallOutputPages(ctx, messages)
 	environment := c.captureModelEnvironment(contextVersion)
+	if turn, ok := ctx.Value(frozenReportTurnKey{}).(frozenReportTurn); ok && turn.mode != environment.Mode {
+		return modelPreflight{}, fmt.Errorf("security mode changed before model preflight")
+	}
 	req, reportContext, err := c.buildModelRequest(ctx, meta, messages)
 	if err != nil {
 		return modelPreflight{}, err
@@ -579,23 +577,11 @@ type coreModelContextTransformer struct{ core *Core }
 
 func (coreModelContextTransformer) ID() string { return "builtin.agentcore-model-context" }
 
-func (t coreModelContextTransformer) Transform(ctx context.Context, action corelifecycle.MutableAction) (corelifecycle.MutableAction, error) {
+func (t coreModelContextTransformer) Transform(_ context.Context, action corelifecycle.MutableAction) (corelifecycle.MutableAction, error) {
 	if t.core == nil || action.Kind != "model_request" {
 		return corelifecycle.MutableAction{}, fmt.Errorf("invalid model context action")
 	}
-	t.core.stateMu.RLock()
-	mode, skills, groupID := t.core.Mode, t.core.skills, t.core.groupID
-	t.core.stateMu.RUnlock()
-	system := loadSoul(mode)
-	if skills != nil {
-		if index := skills.IndexForGroup(groupID); index != "" {
-			system += "\n\n" + index
-		}
-	}
-	if explicit := explicitReferencePrompt(ctx); explicit != "" {
-		system += "\n\n" + explicit
-	}
-	action.Fields["system"] = system
+	action.Fields["system"], _ = t.core.promptSnapshot()
 	return action, nil
 }
 
@@ -643,7 +629,12 @@ func validateModelRequest(request *llm.LLMRequest) error {
 		default:
 			return fmt.Errorf("model request contains invalid message role %q", message.Role)
 		}
-		if !utf8.ValidString(message.Content) || len(message.Content) > maxChatMessageBytes {
+		limit := maxChatMessageBytes
+		if message.Role == llm.RoleUser {
+			// XML 转义和引用会扩展已单独校验过的用户正文。
+			limit += 2 << 20
+		}
+		if message.ContextBlocks != "" || !utf8.ValidString(message.Content) || len(message.Content) > limit {
 			return fmt.Errorf("model request contains invalid message content")
 		}
 		total += len(message.Content) + len(message.ReasoningContent) + len(message.ReasoningSignature)

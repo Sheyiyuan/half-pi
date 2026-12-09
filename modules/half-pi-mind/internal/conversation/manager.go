@@ -45,6 +45,7 @@ type Config struct {
 	Store                    *store.Store
 	Bus                      *events.EventBus
 	Skills                   *skill.Store
+	SoulPath                 string
 	Approvals                *approval.Broker
 	Authority                *remoteexec.Authority
 	Tasks                    *remoteexec.TaskService
@@ -381,6 +382,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	core.SetSkills(m.config.Skills)
 	core.SetApprover(m.config.Approvals)
 	core.SubscribeSessionChanges(func() { m.notify(id) })
+	core.SetDefaultSoulPath(m.config.SoulPath)
 	if err := core.SetStore(m.config.Store, id); err != nil {
 		return nil, err
 	}

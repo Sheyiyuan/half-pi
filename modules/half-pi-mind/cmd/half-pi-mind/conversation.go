@@ -90,7 +90,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 	manager, err := conversation.NewManager(conversation.Config{
 		GroupID: group.ID, Models: models, ProviderID: model.Provider, ModelID: model.ID,
 		Reviewer: reviewer, Store: db, Bus: bus,
-		Skills: skills, Approvals: approvals, Authority: authority, Tasks: tasks,
+		Skills: skills, SoulPath: env.SoulPath, Approvals: approvals, Authority: authority, Tasks: tasks,
 		MaxToolSteps:             cfg.Server.MaxToolSteps,
 		DisableToolOutputCapture: cfg.Server.DisableToolOutputCapture, DisableReportContext: cfg.Server.DisableReportContext,
 	})

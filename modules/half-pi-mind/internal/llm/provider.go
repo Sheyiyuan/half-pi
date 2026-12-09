@@ -21,6 +21,7 @@ type Message struct {
 	ReasoningContent   string
 	ReasoningSignature string
 	ReasoningBlocks    []ReasoningBlock `json:"-"`
+	ContextBlocks      string           `json:"-"` // 仅用于本地持久化与模型历史投影，不直接作为 provider 独立字段。
 	Content            string           // 纯文本，暂不支持多模态
 	RequestID          string           // 仅用于本地持久化和 Face 关联，不发送给 provider
 	ToolID             string           // 当 Role == RoleTool 时设置
@@ -54,7 +55,7 @@ type ToolCall struct {
 
 // LLMRequest 是内部请求格式。
 type LLMRequest struct {
-	System          string // soul.md 内容（拼成 system prompt）
+	System          string // 会话系统提示词
 	Messages        []Message
 	Tools           []ToolDef
 	ReasoningEffort string
