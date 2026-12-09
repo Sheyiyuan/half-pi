@@ -174,20 +174,20 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		decision, reason = coreexec.DecisionConfirm, tools.InteractiveExecWarning
 	}
 	defaultConfirm := found && tool.DefaultConfirm
-	forceUser := frozen.ForceUserApproval || defaultConfirm || tty
-	needsUser := forceUser
+	hardForceUser := frozen.ForceUserApproval || tty
+	needsUser := hardForceUser
 	reasonCode := "policy_allow"
-	if reason == "" && forceUser {
+	if reason == "" && hardForceUser {
 		reason = "tool requires explicit user approval"
 	}
 
 	switch mode {
 	case "strict":
-		if decision != coreexec.DecisionAllow || remoteUnknown {
+		if decision != coreexec.DecisionAllow || defaultConfirm || remoteUnknown {
 			return denyAuthorization(reason, "strict_deny")
 		}
 	case "normal":
-		needsUser = needsUser || decision == coreexec.DecisionConfirm || remoteUnknown
+		needsUser = hardForceUser || defaultConfirm || decision == coreexec.DecisionConfirm || remoteUnknown
 		if needsUser && reason == "" {
 			reason = "tool requires user approval"
 		}
@@ -218,7 +218,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 			}
 		}
 	case "yolo":
-		// Hard deny was already applied; explicit and default confirmation remain mandatory.
+		// Hard deny was already applied; explicit confirmation and interactive TTY remain mandatory.
 	}
 
 	if !needsUser {
@@ -229,7 +229,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	}
 	// Review mode still reviews every new frozen Action; session allow only removes
 	// repeated user prompts after the reviewer has requested escalation.
-	if autoAllow && !forceUser {
+	if autoAllow && !hardForceUser {
 		return coreexec.Authorization{Allowed: true, Decision: "allow", ReasonCode: "session_allow"}
 	}
 	if approver == nil {
@@ -277,7 +277,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		result.Allowed = true
 		result.ReasonCode = "user_allow_once"
 	case protocol.FaceApprovalAllowSession:
-		if !forceUser {
+		if !hardForceUser {
 			a.autoAllow[key] = true
 		}
 		result.Allowed = true
@@ -317,7 +317,13 @@ func notifyReview(observer ReviewObserver, ctx context.Context, phase corelifecy
 }
 
 func reviewCandidate(found bool, tool coreexec.Tool, args []byte, policy *security.Policy) bool {
-	if !found || tool.PolicyCheck == nil {
+	if !found {
+		return false
+	}
+	if tool.DefaultConfirm {
+		return true
+	}
+	if tool.PolicyCheck == nil {
 		return false
 	}
 	decision, _ := tool.PolicyCheck(args, policy.WithMode(security.ModeNormal))

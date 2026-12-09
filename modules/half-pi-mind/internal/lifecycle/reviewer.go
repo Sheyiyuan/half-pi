@@ -40,6 +40,7 @@ Field constraints:
 
 Security criteria:
 - Return "allow" ("safe_operation") for harmless read-only/inspection commands (e.g., pwd, ls, date, uname, git status, git log) and routine in-workspace dev/build/test operations with no destructive or privileged side effects.
+- For write_file or edit_file, return "allow" ("safe_operation") for routine in-workspace source, config, or test files; return "require_user" for sensitive credential files (e.g., .env, SSH private keys, token/key files), system directories (e.g., /etc, /usr), or suspected out-of-workspace or destructive writes.
 - Return "require_user" for destructive/irreversible changes, privilege escalation (sudo/chmod on system paths), credential access, unexpected network exfiltration, or unclear/suspicious intent.`
 )
 
