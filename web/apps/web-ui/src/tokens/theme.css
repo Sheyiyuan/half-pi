@@ -35,10 +35,10 @@
   --hp-text-on-accent: #FFFFFF;
   --hp-accent: #006AE6;
   --hp-accent-hover: #0057C2;
-  --hp-accent-on-canvas: #006AE6;
+  --hp-accent-on-canvas: #0064D9;
   --hp-border: #D7DCE0;
   --hp-border-subtle: #E6EAEF;
-  --hp-border-strong: #B8C2CA;
+  --hp-border-strong: #7C8792;
   --hp-success: #18794E;
   --hp-warning: #8A6500;
   --hp-danger: #B42318;
@@ -55,7 +55,7 @@
   --hp-shadow-md: 0 2px 4px rgb(15 23 42 / 8%), 0 6px 14px rgb(15 23 42 / 8%);
   --hp-shadow-lg: 0 4px 8px rgb(15 23 42 / 8%), 0 12px 28px rgb(15 23 42 / 11%);
   --hp-shadow-popover: 0 0 0 1px var(--hp-border-subtle), 0 3px 8px rgb(15 23 42 / 8%), 0 10px 24px rgb(15 23 42 / 10%);
-  --hp-scrollbar-thumb: #858F99;
+  --hp-scrollbar-thumb: #798695;
   --hp-scrollbar-thumb-hover: #68747F;
   --hp-scrollbar-track: transparent;
   --hp-theme-moon: block;
@@ -83,7 +83,7 @@
     --hp-accent-on-canvas: #66CCFF;
     --hp-border: #2E343A;
     --hp-border-subtle: #23282E;
-    --hp-border-strong: #414952;
+    --hp-border-strong: #74808C;
     --hp-success: #42B883;
     --hp-warning: #F2C94C;
     --hp-danger: #FF7B72;
@@ -100,7 +100,7 @@
     --hp-shadow-md: inset 0 1px rgb(255 255 255 / 8%), 0 3px 6px rgb(0 0 0 / 30%), 0 8px 18px rgb(0 0 0 / 42%);
     --hp-shadow-lg: inset 0 1px rgb(255 255 255 / 9%), 0 5px 10px rgb(0 0 0 / 34%), 0 16px 32px rgb(0 0 0 / 48%);
     --hp-shadow-popover: inset 0 1px rgb(255 255 255 / 10%), 0 0 0 1px var(--hp-border), 0 10px 28px rgb(0 0 0 / 55%);
-    --hp-scrollbar-thumb: #606C79;
+    --hp-scrollbar-thumb: #798695;
     --hp-scrollbar-thumb-hover: #808D9B;
     --hp-scrollbar-track: transparent;
     --hp-theme-moon: none;
@@ -128,7 +128,7 @@
   --hp-accent-on-canvas: #66CCFF;
   --hp-border: #2E343A;
   --hp-border-subtle: #23282E;
-  --hp-border-strong: #414952;
+  --hp-border-strong: #74808C;
   --hp-success: #42B883;
   --hp-warning: #F2C94C;
   --hp-danger: #FF7B72;
@@ -145,7 +145,7 @@
   --hp-shadow-md: inset 0 1px rgb(255 255 255 / 8%), 0 3px 6px rgb(0 0 0 / 30%), 0 8px 18px rgb(0 0 0 / 42%);
   --hp-shadow-lg: inset 0 1px rgb(255 255 255 / 9%), 0 5px 10px rgb(0 0 0 / 34%), 0 16px 32px rgb(0 0 0 / 48%);
   --hp-shadow-popover: inset 0 1px rgb(255 255 255 / 10%), 0 0 0 1px var(--hp-border), 0 10px 28px rgb(0 0 0 / 55%);
-  --hp-scrollbar-thumb: #606C79;
+  --hp-scrollbar-thumb: #798695;
   --hp-scrollbar-thumb-hover: #808D9B;
   --hp-scrollbar-track: transparent;
   --hp-theme-moon: none;

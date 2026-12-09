@@ -142,7 +142,7 @@ export function PendingView({ onOpen }: { onOpen: (id: string) => void }) {
   return <section className="activity-panel" aria-label="待处理">
     <header className="panel-header"><h2><ClipboardList size={19} />待处理</h2>
       {can(state, "face:sessions:read") && state.conversations.length > 0 && <label className="pending-switch">
-        <span className="visually-hidden">切换对话</span>
+        <span className="sr-only">切换对话</span>
         <select disabled={!ready(state)} value=""
           onChange={event => { if (event.target.value) onOpen(event.target.value); }}>
           <option value="">选择最近对话</option>

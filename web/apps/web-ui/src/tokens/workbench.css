@@ -16,8 +16,6 @@
   h1, h2, h3, h4, h5, h6 { font-size: revert; font-weight: revert; }
   time { font-variant-numeric: tabular-nums; }
   code, pre { font-family: var(--hp-font-mono); }
-  input { border: 1px solid var(--hp-border-strong); background: var(--hp-bg-canvas); border-radius: 6px; min-width: 0; }
-  input[type="checkbox"] { margin: revert; }
 
   @media (max-width: 767px) {
     body, input, textarea { font-size: 16px; }
@@ -32,34 +30,17 @@
 
 @layer components {
   .numeric { @apply tabular-nums; }
-  .visually-hidden {
-    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
-    overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
-  }
-  .button, .icon-button {
-    display: inline-flex; justify-content: center; align-items: center; gap: 7px;
-    min-height: 34px; padding: 4px 10px; border: 1px solid var(--hp-border);
-    border-radius: 7px; background: var(--hp-bg-surface); color: var(--hp-text-primary);
-    font-weight: 550; white-space: nowrap;
-  }
-  .button:hover:not(:disabled), .icon-button:hover:not(:disabled) { background: var(--hp-bg-surface-hover); }
-  .icon-button { min-width: 34px; padding: 0; background: transparent; border-color: transparent; color: var(--hp-text-secondary); }
-  .button.quiet { background: transparent; }
-  .button.primary { background: var(--hp-accent); border-color: var(--hp-accent); color: var(--hp-text-on-accent); }
-  .button.primary:hover:not(:disabled) { background: var(--hp-accent-hover); border-color: var(--hp-accent-hover); }
-  .brand-mark { flex: none; display: block; color: var(--hp-accent); }
-  .status-dot { display: inline-block; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hp-text-muted); }
-  .status-dot[data-tone="success"] { background: var(--hp-success); }
-  .status-dot[data-tone="warning"] { background: var(--hp-warning); }
+  .brand-mark { @apply block flex-none text-hp-accent; }
 
-  .form-error { color: var(--hp-danger); font-size: 0.91em; }
+  .form-error { @apply text-[0.91em] text-hp-danger; }
 
-  .chat-width { width: 100%; max-width: 808px; min-width: 0; margin: 0 auto; padding-inline: 24px; }
-  .timeline-empty { margin: auto 0; padding: 16px 0; color: var(--hp-text-secondary); text-align: center; }
-  .timeline-empty h2 { color: var(--hp-text-primary); font-size: 21px; margin-bottom: 5px; }
-  .message-meta { display: flex; align-items: baseline; gap: 8px; }
-  .message-author { font-weight: 650; color: var(--hp-text-secondary); font-size: 12px; }
-  .message time { color: var(--hp-text-muted); font-size: 11px; }
+  .chat-width { @apply mx-auto my-0 w-full min-w-0 max-w-[808px] px-6 max-md:px-4; }
+  .timeline-empty { @apply mx-0 my-auto py-4 text-center text-hp-text-secondary; }
+  .timeline-empty h2 { @apply mb-[5px] text-[21px] text-hp-text; }
+  .message-meta { @apply flex items-baseline gap-2; }
+  .message-author { @apply text-[12px] font-[650] text-hp-text-secondary; }
+  .message time { @apply text-[11px] text-hp-text-muted; }
+
   /* Preserve native Markdown spacing and markers after Tailwind's base reset. */
   :where(.markdown) :is(h4, h5, h6, blockquote, hr, ul, ol) { margin-block: revert; }
   :where(.markdown) :is(ul, ol) { list-style-type: revert; }
@@ -68,30 +49,22 @@
   .markdown ul, .markdown ol { padding-inline-start: 1.45em; }
   .markdown blockquote { margin-inline: 0; padding-inline-start: 12px; border-inline-start: 2px solid var(--hp-border-strong); color: var(--hp-text-secondary); }
   .markdown hr { border: 0; border-top: 1px solid var(--hp-border); }
-  .markdown a { color: var(--hp-accent-on-canvas); text-decoration: revert; text-underline-offset: 2px; }
+  .markdown a {
+    @apply text-hp-accent-text underline-offset-2 max-md:inline-flex max-md:min-h-11 max-md:min-w-11 max-md:items-center;
+    text-decoration: revert;
+  }
   .markdown :not(pre) > code { background: var(--hp-bg-code); padding: 1px 4px; border-radius: 3px; font-size: 0.9em; }
   .markdown table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
   .markdown td, .markdown th { padding: 5px 8px; border: 1px solid var(--hp-border); }
+
   .activity-panel { @apply flex min-h-0 min-w-0 flex-1 flex-col border-s border-border bg-hp-sidebar max-md:border-s-0; }
   .panel-header { @apply flex min-h-[52px] shrink-0 items-center justify-between border-b border-border px-3 max-md:min-h-12; }
   .panel-header h2 { @apply flex items-center gap-2 text-[15px] font-semibold; }
-  .activity-tabs { display: flex; flex-wrap: wrap; border-bottom: 1px solid var(--hp-border); padding: 0 8px; gap: 2px; }
-  .activity-tabs button {
-    display: flex; align-items: center; gap: 3px; padding: 6px 7px; min-height: 42px;
-    background: transparent; border: 0; border-bottom: 2px solid transparent; color: var(--hp-text-secondary); font-size: 13px;
-  }
-  .activity-tabs button[aria-selected="true"] { color: var(--hp-accent-on-canvas); border-bottom-color: var(--hp-accent); }
-  .activity-tabs button:hover { background: var(--hp-bg-surface-hover); }
   .panel-body { @apply min-h-0 flex-1 overflow-auto overscroll-contain px-3 py-2.5 max-md:px-4; }
-  .panel-body h3 { font-size: 14px; margin-top: 12px; }
-  .panel-empty, .sync-scope { padding: 8px 10px; color: var(--hp-text-muted); font-size: 13px; }
+  .panel-body h3 { @apply mt-3 text-[14px]; }
+  .panel-empty, .sync-scope { @apply px-2.5 py-2 text-[13px] text-hp-text-muted; }
   .activity-list { @apply m-0 grid list-none gap-1.5 p-0; }
   .activity-list li { @apply flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-border bg-card px-2.5 py-2; }
   .activity-list strong { @apply min-w-0 flex-1 font-semibold; }
   .item-detail { @apply w-full text-xs text-hp-text-secondary; }
-  @media (max-width: 767px) {
-    .button, .icon-button, .activity-tabs button { min-height: 44px; min-width: 44px; }
-    .chat-width { padding-inline: 16px; }
-    .markdown a { min-width: 44px; min-height: 44px; display: inline-flex; align-items: center; }
-  }
 }
