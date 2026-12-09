@@ -109,8 +109,8 @@ default_model = "ds-v4-flash"
 enabled = false
 provider = ""
 model = ""
-timeout_ms = 1500
-max_tokens = 256
+timeout_ms = 8000
+max_tokens = 512
 policy_version = "v1"
 profile = "default"
 

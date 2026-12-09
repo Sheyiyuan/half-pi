@@ -175,6 +175,11 @@ func commandOperation(typ string, dto reflect.Type) object {
 	switch typ {
 	case protocol.TypeFaceProviderUpsert:
 		schema["properties"].(object)["api_key"].(object)["writeOnly"] = true
+	case protocol.TypeFaceSettingsSet:
+		schema["anyOf"] = []object{
+			{"required": []string{"default_mode"}},
+			{"required": []string{"review_model_id"}},
+		}
 	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkGet, protocol.TypeFaceWorkList,
 		protocol.TypeFaceWorkResume, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkCancel:
 		schema["required"] = append(schema["required"].([]string), "conversation_id")

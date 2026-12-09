@@ -194,8 +194,9 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		reasonCode = "normal_policy"
 	case "review":
 		if !needsUser && reviewCandidate(found, tool, frozen.Args, policy) {
-			_ = notifyReview(reviewObserver, ctx, corelifecycle.PhaseSecurityReviewRequested, frozen, reviewerMetadata(reviewer, policyVersion), nil)
-			verdict, err := reviewSafely(ctx, reviewer, frozen, policyVersion, catalog)
+			metadata := reviewerMetadata(reviewer, policyVersion)
+			_ = notifyReview(reviewObserver, ctx, corelifecycle.PhaseSecurityReviewRequested, frozen, metadata, nil)
+			verdict, err := reviewSafely(ctx, reviewer, frozen, metadata, catalog)
 			if err != nil {
 				_ = notifyReview(reviewObserver, ctx, corelifecycle.PhaseSecurityReviewFailed, frozen, verdict, err)
 			} else {
@@ -323,9 +324,9 @@ func reviewCandidate(found bool, tool coreexec.Tool, args []byte, policy *securi
 	return decision == coreexec.DecisionConfirm
 }
 
-func reviewSafely(ctx context.Context, reviewer Reviewer, frozen coreexec.FrozenInvocation, policyVersion string, catalog *coreexec.Catalog) (verdict ReviewVerdict, err error) {
+func reviewSafely(ctx context.Context, reviewer Reviewer, frozen coreexec.FrozenInvocation, metadata ReviewVerdict, catalog *coreexec.Catalog) (verdict ReviewVerdict, err error) {
 	started := time.Now()
-	metadata := reviewerMetadata(reviewer, policyVersion)
+	policyVersion := metadata.PolicyVersion
 	defer func() {
 		if verdict.ProviderID == "" {
 			verdict.ProviderID = metadata.ProviderID
@@ -386,6 +387,9 @@ func reviewerMetadata(reviewer Reviewer, policyVersion string) ReviewVerdict {
 	metadata := ReviewVerdict{SchemaVersion: 1, PolicyVersion: policyVersion}
 	if provider, ok := reviewer.(reviewerMetadataProvider); ok {
 		provided := provider.Metadata()
+		if provided.PolicyVersion != "" {
+			metadata.PolicyVersion = provided.PolicyVersion
+		}
 		metadata.ProviderID = provided.ProviderID
 		metadata.ModelID = provided.ModelID
 		metadata.Profile = provided.Profile

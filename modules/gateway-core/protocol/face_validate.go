@@ -144,8 +144,14 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id")
 		}
-		if err == nil && !ValidFaceSecurityMode(v.DefaultMode) {
+		if err == nil && v.DefaultMode == nil && v.ReviewModelID == nil {
+			err = fmt.Errorf("at least one setting must be provided")
+		}
+		if err == nil && v.DefaultMode != nil && !ValidFaceSecurityMode(*v.DefaultMode) {
 			err = fmt.Errorf("invalid default_mode")
+		}
+		if err == nil && v.ReviewModelID != nil && !validOptionalLabel(*v.ReviewModelID) {
+			err = fmt.Errorf("invalid review_model_id")
 		}
 	case TypeFaceConversationCreate:
 		var v FaceConversationCreate

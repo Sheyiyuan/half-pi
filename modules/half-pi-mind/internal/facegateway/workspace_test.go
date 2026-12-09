@@ -28,7 +28,8 @@ func TestFaceProjectAndWorkspaceSettingsAccessAndInheritance(t *testing.T) {
 		}
 	}
 	get := protocol.FaceSettingsGet{RequestID: "get"}
-	set := protocol.FaceSettingsSet{RequestID: "set", DefaultMode: "review"}
+	reviewMode := "review"
+	set := protocol.FaceSettingsSet{RequestID: "set", DefaultMode: &reviewMode}
 	list := protocol.FaceProjectList{RequestID: "list"}
 	upsert := protocol.FaceProjectUpsert{
 		RequestID: "project", Name: "Product", DefaultMode: "strict", DefaultHandID: "team-hand", DefaultModelID: "project-model",
@@ -144,4 +145,56 @@ func TestFaceProjectAndWorkspaceSettingsAccessAndInheritance(t *testing.T) {
 	}
 	dispatch(admin, manager, protocol.TypeFaceConversationCreate, protocol.FaceConversationCreate{RequestID: "missing-project", ProjectID: project.ID})
 	expectError(admin, protocol.FaceErrorInvalidRequest)
+}
+
+func TestFaceWorkspaceReviewModelSettings(t *testing.T) {
+	fixture := newGatewayFixture(t, 16)
+	identity := registerTestChatIdentity(t, fixture, "review-model-manager", protocol.FaceScopeModelsManage)
+	state := newGatewayTestConnection(16, identity)
+	negotiateModelFeatures(t, fixture, state, identity, protocol.FaceFeatureSettings)
+	negotiateModelFeatures(t, fixture, state, identity, protocol.FaceFeatureModels)
+	reviewer := "review-model"
+	if err := fixture.store.SeedLLMModels(t.Context(), []store.LLMProvider{{Name: "fixture", Adapter: "openai"}}, []protocol.FaceModelView{
+		{ID: "default-model", Name: "default-model", Provider: "fixture", IsDefault: true},
+		{ID: reviewer, Name: reviewer, Provider: "fixture"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	dispatch := func(typ string, cmd any) {
+		t.Helper()
+		env := commandEnvelope(t, typ, cmd)
+		if err := protocol.ValidateFacePayload(typ, env.Payload); err != nil {
+			t.Fatal(err)
+		}
+		fixture.gateway.handleCommand(state, identity, env)
+	}
+	checkSettings := func(op protocol.FaceOperation, wantModel string) {
+		t.Helper()
+		got := modelCommandResult[protocol.FaceSettingsResult](t, state, op, "")
+		if got.DefaultMode != "normal" || got.ReviewModelID != wantModel || !got.CanManage {
+			t.Fatalf("%s = %+v, want normal and review model %q", op, got, wantModel)
+		}
+	}
+	dispatch(protocol.TypeFaceSettingsSet, protocol.FaceSettingsSet{RequestID: "pin", ReviewModelID: &reviewer})
+	checkSettings(protocol.FaceOperationSettingsSet, reviewer)
+	dispatch(protocol.TypeFaceSettingsGet, protocol.FaceSettingsGet{RequestID: "read-pinned"})
+	checkSettings(protocol.FaceOperationSettingsGet, reviewer)
+
+	missing := "missing-model"
+	dispatch(protocol.TypeFaceSettingsSet, protocol.FaceSettingsSet{RequestID: "unknown", ReviewModelID: &missing})
+	if got := nextPayload[protocol.FaceError](t, state, protocol.TypeFaceError); got.Code != protocol.FaceErrorInvalidRequest {
+		t.Fatalf("unknown model error = %+v", got)
+	}
+	dispatch(protocol.TypeFaceModelDelete, protocol.FaceModelDelete{RequestID: "delete-pinned", ID: reviewer})
+	if got := nextPayload[protocol.FaceError](t, state, protocol.TypeFaceError); got.Code != protocol.FaceErrorConflict {
+		t.Fatalf("delete pinned model error = %+v", got)
+	}
+
+	cleared := ""
+	dispatch(protocol.TypeFaceSettingsSet, protocol.FaceSettingsSet{RequestID: "clear", ReviewModelID: &cleared})
+	checkSettings(protocol.FaceOperationSettingsSet, "")
+	dispatch(protocol.TypeFaceSettingsGet, protocol.FaceSettingsGet{RequestID: "read-cleared"})
+	checkSettings(protocol.FaceOperationSettingsGet, "")
+	dispatch(protocol.TypeFaceModelDelete, protocol.FaceModelDelete{RequestID: "delete-cleared", ID: reviewer})
+	modelCommandResult[struct{}](t, state, protocol.FaceOperationModelDelete, "")
 }

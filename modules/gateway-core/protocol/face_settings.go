@@ -23,16 +23,18 @@ type FaceSettingsGet struct {
 	RequestID string `json:"request_id"`
 }
 
-// FaceSettingsResult 返回工作区默认模式和管理权限。
+// FaceSettingsResult 返回工作区默认设置和管理权限。
 type FaceSettingsResult struct {
-	DefaultMode string `json:"default_mode"`
-	CanManage   bool   `json:"can_manage"`
+	DefaultMode   string `json:"default_mode"`
+	ReviewModelID string `json:"review_model_id,omitempty"`
+	CanManage     bool   `json:"can_manage"`
 }
 
-// FaceSettingsSet 修改工作区默认模式。
+// FaceSettingsSet 修改工作区默认设置；可独立更新 default_mode 与 review_model_id，空字符串 review_model_id 重置为跟随当前会话模型。
 type FaceSettingsSet struct {
-	RequestID   string `json:"request_id"`
-	DefaultMode string `json:"default_mode"`
+	RequestID     string  `json:"request_id"`
+	DefaultMode   *string `json:"default_mode,omitempty"`
+	ReviewModelID *string `json:"review_model_id,omitempty"`
 }
 
 // ValidFaceSecurityMode 校验 Face 写入允许的安全模式。
@@ -55,6 +57,9 @@ func validateFaceSettingsResult(data json.RawMessage) error {
 	}
 	if !ValidFaceSecurityMode(v.DefaultMode) {
 		return fmt.Errorf("invalid workspace default_mode")
+	}
+	if !validOptionalLabel(v.ReviewModelID) {
+		return fmt.Errorf("invalid workspace review_model_id")
 	}
 	return nil
 }

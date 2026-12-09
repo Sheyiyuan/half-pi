@@ -1,6 +1,8 @@
 package facegateway
 
 import (
+	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
@@ -13,7 +15,7 @@ func (g *Gateway) handleSettingsCommand(state *connection, identity protocol.Fac
 		return
 	}
 	var operation protocol.FaceOperation
-	var mode string
+	var settings store.WorkspaceSettings
 	var err error
 	switch env.Type {
 	case protocol.TypeFaceSettingsGet:
@@ -21,25 +23,31 @@ func (g *Gateway) handleSettingsCommand(state *connection, identity protocol.Fac
 			return
 		}
 		operation = protocol.FaceOperationSettingsGet
-		mode, err = g.store.GetWorkspaceDefaultMode(state.ctx)
+		settings, err = g.store.GetWorkspaceSettings(state.ctx)
 	case protocol.TypeFaceSettingsSet:
 		if !g.requireScope(state, identity, meta, protocol.FaceScopeModelsManage) {
 			return
 		}
 		operation = protocol.FaceOperationSettingsSet
 		cmd, _ := protocol.DecodePayload[protocol.FaceSettingsSet](&env)
-		mode, err = g.store.SetWorkspaceDefaultMode(state.ctx, cmd.DefaultMode, store.ManagementAudit{
+		settings, err = g.store.UpdateWorkspaceSettings(state.ctx, cmd, store.ManagementAudit{
 			RequestID: meta.RequestID, Source: "face", Actor: identity.ID, Operation: env.Type,
-			TargetType: "workspace_setting", TargetID: "default_mode", Status: "succeeded", CreatedAt: time.Now().UTC(),
+			Status: "succeeded", CreatedAt: time.Now().UTC(),
 		})
 	}
 	if err != nil {
+		if errors.Is(err, store.ErrModelSettings) || errors.Is(err, sql.ErrNoRows) {
+			g.sendError(state, meta, protocol.FaceErrorInvalidRequest, err.Error(), false)
+			return
+		}
 		g.sendError(state, meta, protocol.FaceErrorInternal, "workspace settings operation failed", false)
 		return
 	}
 	if g.sendAccepted(state, meta, operation, 0) {
 		g.sendResult(state, meta, operation, protocol.FaceSettingsResult{
-			DefaultMode: mode, CanManage: hasScope(identity, protocol.FaceScopeModelsManage),
+			DefaultMode:   settings.DefaultMode,
+			ReviewModelID: settings.ReviewModelID,
+			CanManage:     hasScope(identity, protocol.FaceScopeModelsManage),
 		})
 	}
 }

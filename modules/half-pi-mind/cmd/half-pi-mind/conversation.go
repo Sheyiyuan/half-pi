@@ -40,7 +40,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 	if model.ID == "" {
 		model.ID, model.Provider = "unconfigured", "unconfigured"
 	}
-	var reviewer mindlifecycle.Reviewer
+	var legacyTarget *mindlifecycle.ResolvedReviewTarget
 	if cfg.Security.Review.Enabled {
 		reviewModelID := cfg.Security.Review.Model
 		if reviewModelID == "" {
@@ -62,17 +62,13 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 		if err != nil {
 			return nil, fmt.Errorf("create security review provider: %w", err)
 		}
-		reviewer, err = mindlifecycle.NewAIReviewer(reviewProvider, mindlifecycle.ReviewerConfig{
-			Timeout:       time.Duration(cfg.Security.Review.TimeoutMS) * time.Millisecond,
-			MaxTokens:     cfg.Security.Review.MaxTokens,
-			PolicyVersion: cfg.Security.Review.PolicyVersion,
-			Profile:       cfg.Security.Review.Profile,
-			ProviderID:    reviewModel.Provider,
-			ModelID:       reviewModel.ID,
-		})
-		if err != nil {
-			return nil, err
+		legacyTarget = &mindlifecycle.ResolvedReviewTarget{
+			Provider: reviewProvider, ProviderID: reviewModel.Provider, ModelID: reviewModel.ID,
 		}
+	}
+	reviewer, err := newWorkspaceReviewer(cfg.Security.Review, db, models, legacyTarget)
+	if err != nil {
+		return nil, fmt.Errorf("create workspace reviewer: %w", err)
 	}
 	skills, err := skill.LoadFromDir(env.SkillsDir)
 	if err != nil {
@@ -131,6 +127,34 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 	}
 	manager.SetCompactor(compactor, runtime)
 	return manager, nil
+}
+
+func newWorkspaceReviewer(cfg config.SecurityReviewConfig, db *store.Store, models *modelregistry.Registry, legacyTarget *mindlifecycle.ResolvedReviewTarget) (*mindlifecycle.DynamicAIReviewer, error) {
+	reviewerConfig := mindlifecycle.ReviewerConfig{PolicyVersion: cfg.PolicyVersion, Profile: cfg.Profile}
+	if cfg.Enabled {
+		reviewerConfig.Timeout = time.Duration(cfg.TimeoutMS) * time.Millisecond
+		reviewerConfig.MaxTokens = cfg.MaxTokens
+	}
+	return mindlifecycle.NewDynamicAIReviewer(func(ctx context.Context, request mindlifecycle.ReviewRequest) (mindlifecycle.ResolvedReviewTarget, error) {
+		modelID, err := db.GetWorkspaceReviewModelID(ctx)
+		if err != nil {
+			return mindlifecycle.ResolvedReviewTarget{}, err
+		}
+		var resolved modelregistry.Resolved
+		switch {
+		case modelID != "":
+			resolved, err = models.ResolveModel(ctx, modelID)
+		case legacyTarget != nil:
+			return *legacyTarget, nil
+		case request.ConversationID != "":
+			resolved, err = models.Resolve(ctx, request.ConversationID, true)
+		default:
+			resolved, err = models.ResolveModel(ctx, "")
+		}
+		return mindlifecycle.ResolvedReviewTarget{
+			Provider: resolved.Provider, ProviderID: resolved.Model.Provider, ModelID: resolved.Model.ID,
+		}, err
+	}, reviewerConfig)
 }
 
 // publishSkillWarnings 把技能加载中跳过的文件和重名冲突暴露到事件总线，

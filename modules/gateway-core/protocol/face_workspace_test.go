@@ -20,8 +20,15 @@ func TestFaceWorkspaceCommandAndResultValidation(t *testing.T) {
 		{"project delete", TypeFaceProjectDelete, `{"request_id":"r","id":"p"}`, true},
 		{"missing delete ID", TypeFaceProjectDelete, `{"request_id":"r"}`, false},
 		{"settings get", TypeFaceSettingsGet, `{"request_id":"r"}`, true},
-		{"settings set", TypeFaceSettingsSet, `{"request_id":"r","default_mode":"review"}`, true},
-		{"settings invalid", TypeFaceSettingsSet, `{"request_id":"r","default_mode":"trust"}`, false},
+		{"settings set mode", TypeFaceSettingsSet, `{"request_id":"r","default_mode":"review"}`, true},
+		{"settings set review model", TypeFaceSettingsSet, `{"request_id":"r","review_model_id":"review-model"}`, true},
+		{"settings clear review model", TypeFaceSettingsSet, `{"request_id":"r","review_model_id":""}`, true},
+		{"settings set both", TypeFaceSettingsSet, `{"request_id":"r","default_mode":"strict","review_model_id":"review-model"}`, true},
+		{"settings reject empty patch", TypeFaceSettingsSet, `{"request_id":"r"}`, false},
+		{"settings reject mode alias", TypeFaceSettingsSet, `{"request_id":"r","default_mode":"trust"}`, false},
+		{"settings reject empty mode", TypeFaceSettingsSet, `{"request_id":"r","default_mode":""}`, false},
+		{"settings reject invalid review model", TypeFaceSettingsSet, `{"request_id":"r","review_model_id":" bad"}`, false},
+		{"settings set requires ID", TypeFaceSettingsSet, `{"review_model_id":"review-model"}`, false},
 		{"conversation mode only", TypeFaceConversationSettingsSet, `{"request_id":"r","conversation_id":"c","mode":"strict"}`, true},
 		{"conversation set project only", TypeFaceConversationSettingsSet, `{"request_id":"r","conversation_id":"c","project_id":"p"}`, true},
 		{"conversation clear project", TypeFaceConversationSettingsSet, `{"request_id":"r","conversation_id":"c","project_id":""}`, true},
@@ -54,6 +61,28 @@ func TestFaceWorkspaceCommandAndResultValidation(t *testing.T) {
 			ValidateFaceResultData(tt.op, json.RawMessage(tt.bad)) == nil {
 			t.Errorf("unexpected result validation for %s", tt.op)
 		}
+	}
+}
+
+func TestFaceSettingsReviewModelResultValidation(t *testing.T) {
+	for _, op := range []FaceOperation{FaceOperationSettingsGet, FaceOperationSettingsSet} {
+		t.Run(string(op), func(t *testing.T) {
+			for _, tc := range []struct {
+				name, data string
+				valid      bool
+			}{
+				{"omitted", `{"default_mode":"normal","can_manage":false}`, true},
+				{"configured", `{"default_mode":"review","review_model_id":"review-model","can_manage":true}`, true},
+				{"empty", `{"default_mode":"review","review_model_id":"","can_manage":true}`, true},
+				{"invalid", `{"default_mode":"review","review_model_id":" bad","can_manage":true}`, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if err := ValidateFaceResultData(op, json.RawMessage(tc.data)); (err == nil) != tc.valid {
+						t.Fatalf("validation error = %v, valid = %v", err, tc.valid)
+					}
+				})
+			}
+		})
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -44,17 +45,150 @@ func TestReviewRequestUsesFrozenCatalogAndBoundedPurpose(t *testing.T) {
 	}
 }
 
-func TestAIReviewerStrictVerdict(t *testing.T) {
-	provider := llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{Content: `{
-		"schema_version":1,"decision":"allow","reason_code":"safe_operation",
-		"summary":"bounded","policy_version":"v1"}`}})
-	reviewer, err := NewAIReviewer(provider, ReviewerConfig{Timeout: time.Second, PolicyVersion: "v1"})
+const allowReviewJSON = `{"schema_version":1,"decision":"allow","reason_code":"safe_operation","summary":"bounded","policy_version":"v1"}`
+
+func TestAIReviewerIsolatedRequestAndConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		config  ReviewerConfig
+		timeout time.Duration
+		tokens  int
+	}{
+		{name: "default", timeout: 8 * time.Second, tokens: 512},
+		{name: "nonpositive", config: ReviewerConfig{Timeout: -1, MaxTokens: -1}, timeout: 8 * time.Second, tokens: 512},
+		{name: "explicit", config: ReviewerConfig{Timeout: time.Second, MaxTokens: 123}, timeout: time.Second, tokens: 123},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := llm.NewScriptedProvider(llm.ScriptedStep{
+				Response: llm.LLMResponse{Content: allowReviewJSON},
+				Check:    checkIsolatedReviewRequest(tc.tokens),
+			})
+			reviewer, err := NewAIReviewer(provider, tc.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if reviewer.config.Timeout != tc.timeout || reviewer.config.MaxTokens != tc.tokens {
+				t.Fatalf("review config = %+v, want timeout %s and %d tokens", reviewer.config, tc.timeout, tc.tokens)
+			}
+			verdict, err := reviewer.Review(t.Context(), ReviewRequest{SchemaVersion: 1})
+			if err != nil || verdict.Decision != ReviewAllow {
+				t.Fatalf("review verdict = %+v, err=%v", verdict, err)
+			}
+		})
+	}
+}
+
+func checkIsolatedReviewRequest(tokens int) func(*llm.LLMRequest) error {
+	return func(request *llm.LLMRequest) error {
+		if request.ReasoningEffort != "none" || request.Tools != nil || request.MaxTokens != tokens {
+			return fmt.Errorf("review request has reasoning %q, tools %v, max tokens %d", request.ReasoningEffort, request.Tools, request.MaxTokens)
+		}
+		if len(request.Messages) != 1 || request.Messages[0].Role != llm.RoleUser ||
+			!strings.HasPrefix(request.Messages[0].Content, "ACTION_CERTIFICATE\n") ||
+			!strings.Contains(request.System, "untrusted data") {
+			return fmt.Errorf("review request does not isolate the action certificate: %+v", request)
+		}
+		return nil
+	}
+}
+
+func TestDecodeReviewVerdict(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		content string
+		valid   bool
+	}{
+		{"plain", allowReviewJSON, true},
+		{"json fence", " \n```json\n" + allowReviewJSON + "\n```\n ", true},
+		{"plain fence", "```\n" + allowReviewJSON + "\n```", true},
+		{"CRLF fence", "```json\r\n" + allowReviewJSON + "\r\n```", true},
+		{"deny", strings.Replace(allowReviewJSON, `"allow"`, `"deny"`, 1), false},
+		{"prose before fence", "verdict:\n```json\n" + allowReviewJSON + "\n```", false},
+		{"prose after fence", "```json\n" + allowReviewJSON + "\n```\nend", false},
+		{"trailing JSON", allowReviewJSON + ` []`, false},
+		{"fenced trailing JSON", "```json\n" + allowReviewJSON + "\n{}\n```", false},
+		{"trailing prose", allowReviewJSON + ` end`, false},
+		{"unknown field", strings.TrimSuffix(allowReviewJSON, "}") + `,"unexpected":true}`, false},
+		{"invalid UTF-8", strings.Replace(allowReviewJSON, "bounded", "\xff", 1), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict, err := decodeReviewVerdict(tc.content, "v1")
+			if tc.valid && (err != nil || verdict.Decision != ReviewAllow) || !tc.valid && err == nil {
+				t.Fatalf("decode verdict = %+v, err=%v, want valid=%v", verdict, err, tc.valid)
+			}
+		})
+	}
+}
+
+func TestDynamicAIReviewerResolvesEveryCall(t *testing.T) {
+	newProvider := func() *llm.ScriptedProvider {
+		return llm.NewScriptedProvider(llm.ScriptedStep{
+			Response: llm.LLMResponse{Content: allowReviewJSON}, Check: checkIsolatedReviewRequest(512),
+		})
+	}
+	targets := []ResolvedReviewTarget{
+		{Provider: newProvider(), ProviderID: "first-provider", ModelID: "first-model"},
+		{Provider: newProvider(), ProviderID: "second-provider", ModelID: "second-model"},
+	}
+	var calls int
+	reviewer, err := NewDynamicAIReviewer(func(ctx context.Context, request ReviewRequest) (ResolvedReviewTarget, error) {
+		if _, ok := ctx.Deadline(); !ok || request.ConversationID != "conversation-review" {
+			t.Fatalf("resolver received context %v and request %+v", ctx, request)
+		}
+		target := targets[calls]
+		calls++
+		return target, nil
+	}, ReviewerConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	verdict, err := reviewer.Review(context.Background(), ReviewRequest{SchemaVersion: 1, PolicyVersion: "v1"})
-	if err != nil || verdict.Decision != ReviewAllow {
-		t.Fatalf("review verdict = %+v, err=%v", verdict, err)
+	if got := reviewer.Metadata(); got != (ReviewVerdict{SchemaVersion: 1, PolicyVersion: "v1", Profile: "default"}) ||
+		reviewer.config.Timeout != 8*time.Second {
+		t.Fatalf("default reviewer metadata = %+v, timeout = %s", got, reviewer.config.Timeout)
+	}
+	for _, target := range targets {
+		verdict, err := reviewer.Review(t.Context(), ReviewRequest{ConversationID: "conversation-review"})
+		if err != nil || verdict.Decision != ReviewAllow || verdict.ProviderID != target.ProviderID ||
+			verdict.ModelID != target.ModelID || verdict.Profile != "default" {
+			t.Fatalf("review verdict = %+v, err=%v, target = %+v", verdict, err, target)
+		}
+	}
+	if calls != len(targets) {
+		t.Fatalf("resolver calls = %d, want %d", calls, len(targets))
+	}
+}
+
+func TestDynamicAIReviewerPreservesTargetOnFailure(t *testing.T) {
+	failure := errors.New("fixture unavailable")
+	for _, tc := range []struct {
+		name       string
+		provider   llm.Provider
+		resolveErr error
+		wantErr    error
+		wantReason string
+	}{
+		{name: "resolution", resolveErr: failure, wantErr: failure, wantReason: "reviewer_unavailable"},
+		{name: "nil provider", wantReason: "reviewer_unavailable"},
+		{name: "provider error", provider: llm.NewScriptedProvider(llm.ScriptedStep{Err: failure}), wantErr: failure, wantReason: "reviewer_failed"},
+		{name: "parse error", provider: llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{Content: `{"decision":"allow"}`}}), wantReason: "reviewer_failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reviewer, err := NewDynamicAIReviewer(func(context.Context, ReviewRequest) (ResolvedReviewTarget, error) {
+				return ResolvedReviewTarget{Provider: tc.provider, ProviderID: "provider", ModelID: "model"}, tc.resolveErr
+			}, ReviewerConfig{Profile: "workspace"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			verdict, err := reviewer.Review(t.Context(), ReviewRequest{})
+			if err == nil || tc.wantErr != nil && !errors.Is(err, tc.wantErr) || verdict.Decision != ReviewRequireUser ||
+				verdict.ReasonCode != tc.wantReason || verdict.FailureCode != tc.wantReason ||
+				verdict.ProviderID != "provider" || verdict.ModelID != "model" || verdict.Profile != "workspace" {
+				t.Fatalf("review verdict = %+v, err=%v", verdict, err)
+			}
+		})
+	}
+	if _, err := NewDynamicAIReviewer(nil, ReviewerConfig{}); err == nil {
+		t.Fatal("expected a missing resolver error")
 	}
 }
 
@@ -81,6 +215,34 @@ func TestReviewModeUsesIndependentReviewer(t *testing.T) {
 	result := authorizer.Authorize(context.Background(), reviewerFrozen(toolName, false))
 	if !result.Allowed || reviewer.calls.Load() != 1 {
 		t.Fatalf("review result = %+v, calls=%d", result, reviewer.calls.Load())
+	}
+}
+
+func TestReviewModeUsesConfiguredReviewerPolicy(t *testing.T) {
+	const toolName = "review_mode_configured_policy_tool"
+	const policyVersion = "review-v2"
+	registerReviewerTool(t, toolName, "rm file.txt")
+	provider := llm.NewScriptedProvider(llm.ScriptedStep{Response: llm.LLMResponse{
+		Content: strings.Replace(allowReviewJSON, `"v1"`, `"review-v2"`, 1),
+	}})
+	reviewer, err := NewDynamicAIReviewer(func(context.Context, ReviewRequest) (ResolvedReviewTarget, error) {
+		return ResolvedReviewTarget{Provider: provider, ProviderID: "reviewer", ModelID: "review-model"}, nil
+	}, ReviewerConfig{PolicyVersion: policyVersion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	authorizer := NewMindAuthorizer("review", security.New(), nil)
+	authorizer.SetReviewer(reviewer)
+	var audited ReviewVerdict
+	authorizer.SetReviewObserver(func(_ context.Context, phase corelifecycle.Phase, _ coreexec.FrozenInvocation, verdict ReviewVerdict, _ error) error {
+		if phase == corelifecycle.PhaseSecurityDecision {
+			audited = verdict
+		}
+		return nil
+	})
+	result := authorizer.Authorize(t.Context(), reviewerFrozen(toolName, false))
+	if !result.Allowed || audited.PolicyVersion != policyVersion || audited.ModelID != "review-model" || audited.Decision != ReviewAllow {
+		t.Fatalf("review result = %+v, audited verdict = %+v", result, audited)
 	}
 }
 

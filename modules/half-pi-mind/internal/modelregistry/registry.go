@@ -80,12 +80,19 @@ func (r *Registry) Seed(ctx context.Context, cfg config.LLMConfig) error {
 
 // Default 读取初始化预算所需的默认模型，并验证其提供商可用。
 func (r *Registry) Default(ctx context.Context) (protocol.FaceModelView, error) {
-	model, provider, err := r.db.ResolveLLMModel(ctx, "")
+	resolved, err := r.ResolveModel(ctx, "")
+	return resolved.Model, err
+}
+
+// ResolveModel 解析指定模型的提供商；空 ID 使用工作区默认模型。
+func (r *Registry) ResolveModel(ctx context.Context, modelID string) (Resolved, error) {
+	model, provider, err := r.db.ResolveLLMModel(ctx, modelID)
+	resolved := Resolved{Model: model, ContextWindow: model.ContextWindow}
 	if err != nil {
-		return model, err
+		return resolved, err
 	}
-	_, err = r.provider(provider, model.Name)
-	return model, err
+	resolved.Provider, err = r.provider(provider, model.Name)
+	return resolved, err
 }
 
 // Resolve 为指定会话准备一次 Chat，或只解析 Compact 预算所需的元数据。

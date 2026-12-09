@@ -441,6 +441,12 @@ func (s *Store) DeleteLLMModel(ctx context.Context, id string, audit ManagementA
 	if referenced {
 		return fmt.Errorf("%w: model is selected by a conversation", ErrModelConflict)
 	}
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_settings WHERE key = 'review_model_id' AND value = ?)`, id).Scan(&referenced); err != nil {
+		return err
+	}
+	if referenced {
+		return fmt.Errorf("%w: model is configured as workspace review model", ErrModelConflict)
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM llm_models WHERE id = ?`, id); err != nil {
 		return err
 	}
