@@ -8,15 +8,19 @@ import { Workbench } from "./layouts/Workbench";
 import { SDKProvider, useFaceState } from "./sdk/SDKProvider";
 import { replaceConversationLocation, requestedConversation } from "./sdk/conversationLocation";
 
+import { UIPrefsProvider } from "./sdk/uiPrefs";
+
 const emptySlots: SlotRegistry = {};
 
 export function App({ sdk, slots = emptySlots }: { sdk?: FaceWebSDK; slots?: SlotRegistry }) {
   return <ThemeProvider>
-    <TooltipProvider delayDuration={350}>
-      <SDKProvider sdk={sdk}>
-        <SlotProvider registry={slots}><SessionView /></SlotProvider>
-      </SDKProvider>
-    </TooltipProvider>
+    <UIPrefsProvider>
+      <TooltipProvider delayDuration={350}>
+        <SDKProvider sdk={sdk}>
+          <SlotProvider registry={slots}><SessionView /></SlotProvider>
+        </SDKProvider>
+      </TooltipProvider>
+    </UIPrefsProvider>
   </ThemeProvider>;
 }
 

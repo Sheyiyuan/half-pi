@@ -1,4 +1,4 @@
-import { ClipboardList, MessageSquare, Monitor, Settings2 } from "lucide-react";
+import { ClipboardList, MessageSquare, Monitor, Settings } from "lucide-react";
 import { useState, type CSSProperties, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -14,7 +14,7 @@ const mobileTabs = [
 ] as const;
 
 export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspace, activity, onCloseActivity,
-  mobileTab, onMobileTab, pendingCount, onModels, children }: {
+  mobileTab, onMobileTab, pendingCount, onSettings, children }: {
   layout: "wide" | "medium" | "mobile";
   keyboard: boolean;
   height: number;
@@ -26,7 +26,7 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
   mobileTab: MobileTab;
   onMobileTab: (tab: MobileTab) => void;
   pendingCount: number;
-  onModels?: () => void;
+  onSettings?: () => void;
   children?: ReactNode;
 }) {
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
@@ -51,7 +51,7 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
     </div>
     {mobile && !keyboard && <nav aria-label="工作台导航" className={cn(
       "grid h-[calc(56px+env(safe-area-inset-bottom))] shrink-0 border-t border-border bg-card pb-[env(safe-area-inset-bottom)]",
-      onModels ? "grid-cols-4" : "grid-cols-3",
+      onSettings ? "grid-cols-4" : "grid-cols-3",
     )}>
       {mobileTabs.map(({ id, label, Icon }) => <Button key={id} variant="quiet"
         className="min-w-0 flex-col gap-0.5 rounded-none px-0 text-xs aria-[current=page]:bg-hp-accent-soft aria-[current=page]:text-hp-accent-text"
@@ -61,8 +61,8 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
           {id === "pending" && pendingCount > 0 && <Badge variant="warning" className="absolute -top-1 start-3.5">{pendingCount}</Badge>}
         </span>{label}
       </Button>)}
-      {onModels && <Button variant="quiet" className="min-w-0 flex-col gap-0.5 rounded-none px-0 text-xs"
-        aria-haspopup="dialog" onClick={onModels}><Settings2 size={19} aria-hidden="true" />模型配置</Button>}
+      {onSettings && <Button variant="quiet" className="min-w-0 flex-col gap-0.5 rounded-none px-0 text-xs"
+        aria-haspopup="dialog" onClick={onSettings}><Settings size={19} aria-hidden="true" />设置</Button>}
     </nav>}
     {children}
     {!docked && activity && portal && <Sheet open onOpenChange={open => { if (!open) onCloseActivity(); }}>

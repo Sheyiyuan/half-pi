@@ -291,11 +291,11 @@ test("会话模型切换一起清除不兼容的覆盖值，保存期间停用�
   expect(modelSelect).toBeEnabled();
   expect(screen.queryByRole("combobox", { name: "思考强度" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "思考: 未启用" }));
-  const dialog = screen.getByRole("dialog", { name: "模型与提供商配置" });
+  const dialog = screen.getByRole("dialog", { name: "设置" });
   const form = within(dialog).getByRole("form", { name: "编辑模型" });
   expect(within(form).getByLabelText("模型 ID")).toHaveValue("fast");
   expect(within(form).getByLabelText("支持思考")).not.toBeChecked();
-  await user.click(within(dialog).getByRole("button", { name: "关闭模型配置" }));
+  await user.click(within(dialog).getByRole("button", { name: "关闭设置" }));
   await user.click(context);
   expect(screen.getAllByRole("option").map(option => option.textContent)).toEqual(["默认 (32K)"]);
   await user.keyboard("{Escape}");
@@ -335,15 +335,17 @@ test("手机导航和空目录提示能打开模型配置", async () => {
   try {
     render(<App sdk={sdk} />);
     const nav = within(screen.getByRole("navigation", { name: "工作台导航" }));
-    const models = nav.getByRole("button", { name: "模型配置" });
+    const models = nav.getByRole("button", { name: "设置" });
     await user.click(models);
-    expect(screen.getByRole("dialog", { name: "模型与提供商配置" })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "关闭模型配置" }));
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "通用与交互", selected: true })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "关闭设置" }));
     expect(models).toHaveFocus();
     await user.click(screen.getByRole("button", { name: /^发布检查/ }));
     expect(screen.getByText("尚未配置可用模型")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "前往模型配置" }));
-    expect(screen.getByRole("dialog", { name: "模型与提供商配置" })).toBeVisible();
+    expect(screen.getByRole("dialog", { name: "设置" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "模型与提供商", selected: true })).toBeVisible();
   } finally {
     window.innerWidth = width;
   }

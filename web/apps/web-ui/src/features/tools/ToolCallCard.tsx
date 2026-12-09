@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useState, type RefObject } from "react";
 import { FaceFeature, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { DetailOverlay, useDetailAnchor } from "../../layouts/DetailOverlay";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
+import { useUIPrefs } from "../../sdk/uiPrefs";
 import { can, displayText, ready, supports } from "../../sdk/presentation";
 import { argumentPreview, CopyText, ProjectionView, VerificationMetadata, Warnings } from "./ProjectionView";
 import { ResultBlocks } from "./ResultBlocks";
@@ -27,20 +28,24 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
 }) {
   const sdk = useSDK();
   const state = useFaceState();
-  const [expanded, setExpanded] = useState(false);
-  useDetailAnchor(mobile && expanded, scrollContainer?.current);
+  const { prefs: { toolDisplay } } = useUIPrefs();
+  const complete = tool?.complete ?? Boolean(live?.completed);
+  const [expandedOverride, setExpanded] = useState<boolean>();
+  const expanded = expandedOverride ?? (toolDisplay === "expand_active" || (toolDisplay === "collapsed" && !complete));
+  // Preference-driven expansion stays inline so a running tool cannot open a modal.
+  const overlayOpen = mobile && expandedOverride === true;
+  useDetailAnchor(overlayOpen, scrollContainer?.current);
   useLayoutEffect(() => {
-    if (mobile && expanded) {
+    if (overlayOpen) {
       onDetailChange?.(true);
       return () => { onDetailChange?.(false); };
     }
-  }, [expanded, mobile, onDetailChange]);
+  }, [overlayOpen, onDetailChange]);
   const name = tool?.tool ?? live?.tool ?? "";
-  const complete = tool?.complete ?? Boolean(live?.completed);
   const success = tool?.success ?? live?.completed?.success;
   const summary = state.detailMode === "summary" || tool?.detail_mode === "summary";
   const args = tool?.args ?? live?.called?.args;
-  const preview = summary ? undefined : argumentPreview(args);
+  const preview = summary || toolDisplay === "compact" ? undefined : argumentPreview(args);
   const result = tool?.result ?? live?.completed?.result;
   const warnings = [...(tool?.scan_warnings ?? []), ...(live?.called?.scan_warnings ?? []),
     ...(live?.completed?.scan_warnings ?? []), ...(!summary ? [...(args?.warnings ?? []), ...(result?.warnings ?? [])] : [])];
@@ -66,8 +71,8 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
       (run.summary?.request_id === requestId || run.progress.some(chunk => chunk.request_id === requestId)) && details ? [details] : [];
   }) : [];
   return <ToolCallShell name={name} preview={preview} complete={complete} success={success} duration={duration}
-    hasWarnings={warnings.length > 0} expanded={expanded} onToggle={() => setExpanded(value => !value)}
-    overlay={mobile ? detail => <DetailOverlay title={displayText(name)} onBack={() => setExpanded(false)}>{detail}</DetailOverlay> : undefined}>
+    hasWarnings={warnings.length > 0} expanded={expanded} onToggle={() => setExpanded(!expanded)}
+    overlay={overlayOpen ? detail => <DetailOverlay title={displayText(name)} onBack={() => setExpanded(false)}>{detail}</DetailOverlay> : undefined}>
     {summary ? <p className="rounded-sm bg-hp-warning-soft px-2 py-1.5 text-sm text-hp-warning">摘要模式：服务端已省略原始参数与正文</p> :
       <ProjectionView args={args} truncated={tool?.args_truncated ?? live?.called?.args_truncated} />}
     {!summary && (result || outputDigest || outputBytes !== undefined) && <section className="grid min-w-0 gap-2">

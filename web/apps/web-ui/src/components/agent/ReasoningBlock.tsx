@@ -1,5 +1,6 @@
 import { ChevronRight } from "lucide-react";
 import { useEffect, useId, useState } from "react";
+import { useUIPrefs } from "../../sdk/uiPrefs";
 import { displayText } from "../../sdk/presentation";
 
 import { Button } from "@/components/ui/button";
@@ -10,16 +11,20 @@ export function ReasoningBlock({ content, streaming, startedAt, endedAt }: {
   startedAt?: number;
   endedAt?: number;
 }) {
+  const { prefs: { thinkingDisplay } } = useUIPrefs();
   const body = useId();
   const [openOverride, setOpenOverride] = useState<boolean>();
   const [now, setNow] = useState(Date.now);
-  const open = openOverride ?? streaming;
+  const open = openOverride ?? (thinkingDisplay === "always_expanded" ||
+    (thinkingDisplay === "auto_collapse" && streaming));
 
   useEffect(() => {
-    if (!streaming || startedAt === undefined) return;
+    if (thinkingDisplay === "hidden" || !streaming || startedAt === undefined) return;
     const timer = window.setInterval(() => setNow(Date.now()), 200);
     return () => window.clearInterval(timer);
-  }, [streaming, startedAt]);
+  }, [streaming, startedAt, thinkingDisplay]);
+
+  if (thinkingDisplay === "hidden") return null;
 
   const until = streaming ? now : endedAt;
   const duration = startedAt !== undefined && until !== undefined

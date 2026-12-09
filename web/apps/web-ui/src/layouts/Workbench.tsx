@@ -1,20 +1,21 @@
 import { WorkbenchDock, type MobileTab } from "@/components/agent/WorkbenchDock";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { FaceCommandError, FaceFeature, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
+import { FaceCommandError, FaceFeature, SDKError, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { ActivityPanel, PendingView } from "../features/activity/ActivityPanel";
 import { HandPickerSheet } from "../features/activity/HandPickerSheet";
 import type { ActivityTarget } from "../features/activity/activityModel";
 import { HandsView } from "../features/activity/HandsView";
 import { ChatComposer } from "../features/chat/ChatComposer";
 import { ComposerModelControls } from "../features/chat/ComposerModelControls";
-import { ModelSettingsView } from "../features/models/ModelSettingsView";
+import { SettingsView, type SettingsSection } from "../features/settings/SettingsView";
 import { MessageTimeline } from "../features/chat/MessageTimeline";
 import { StatusBanners } from "../features/chat/StatusBanners";
 import { WorkspaceHeader } from "../features/chat/WorkspaceHeader";
 import { ConversationNav } from "../features/conversations/ConversationNav";
 import { useFaceState, useSDK } from "../sdk/SDKProvider";
-import { can, displayText, errorCode, pendingApprovals, ready, supports } from "../sdk/presentation";
+import { can, displayText, errorCode, pendingApprovals, ready, supports, usageContextWindow } from "../sdk/presentation";
 import { replaceConversationLocation } from "../sdk/conversationLocation";
+import { useUIPrefs } from "../sdk/uiPrefs";
 import { useViewportLayout } from "./useViewportLayout";
 
 export function Workbench({ requested }: { requested: RefObject<string | undefined> }) {
@@ -22,8 +23,9 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const state = useFaceState();
   const viewport = useViewportLayout();
   const mobile = viewport.layout === "mobile";
-  const [modelsDialog, setModelsDialog] = useState<{ modelId?: string }>();
-  const hasModels = supports(state, FaceFeature.Models) && (can(state, "face:chat") || can(state, "face:sessions:read"));
+  const [settingsDialog, setSettingsDialog] = useState<{ section: SettingsSection; editModelId?: string }>();
+  const [projectFilter, setProjectFilter] = useState("all");
+  const [draftProject, setDraftProject] = useState<{ draftId: string; projectId: string }>();
   const [sidebar, setSidebar] = useState(true);
   const [activity, setActivity] = useState(false);
   const [handAnchor, setHandAnchor] = useState<HTMLButtonElement | null>(null);
@@ -35,6 +37,12 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const listScroll = useRef(0);
   const { id, isDraftNew } = state.selection;
   const canRead = can(state, "face:sessions:read");
+  const projectsEnabled = canRead && supports(state, FaceFeature.Projects);
+  const selectedProject = projectsEnabled && projectFilter !== "all" && projectFilter !== "unassigned"
+    ? state.projects.find(project => project.id === projectFilter) : undefined;
+  const activeProjectFilter = selectedProject?.id ?? (projectsEnabled && projectFilter === "unassigned" ? "unassigned" : "all");
+  const draftProjectId = isDraftNew && draftProject?.draftId === id && projectsEnabled &&
+    state.projects.some(project => project.id === draftProject.projectId) ? draftProject.projectId : undefined;
   const available = ready(state);
   const conversations = state.conversations;
   const knownConversation = !isDraftNew && canRead && state.conversations.some(item => item.conversation_id === id);
@@ -103,7 +111,8 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   function startDraft() {
     requested.current = undefined;
     navigation.current++;
-    sdk.conversations.startNewDraft();
+    const draftId = sdk.conversations.startNewDraft();
+    setDraftProject(selectedProject ? { draftId, projectId: selectedProject.id } : undefined);
     showChat();
   }
 
@@ -120,11 +129,15 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
     setMobileChat(false);
   }
 
-  const openModels = (modelId?: string) => setModelsDialog({ modelId });
-  const nav = <ConversationNav mobile={mobile} scroll={listScroll} onOpen={open} onNew={startDraft} onError={setIssue} onModels={hasModels && !mobile ? openModels : undefined} />;
+  function openSettings(section: SettingsSection = "general", editModelId?: string) {
+    setSettingsDialog({ section, editModelId });
+  }
+
+  const nav = <ConversationNav mobile={mobile} scroll={listScroll} onOpen={open} onNew={startDraft} onError={setIssue}
+    onSettings={mobile ? undefined : () => openSettings()} projectFilter={activeProjectFilter} onProjectFilter={setProjectFilter} />;
   return <WorkbenchDock {...viewport} sidebar={!mobile && sidebar ? nav : undefined}
     mobileTab={mobileTab} onMobileTab={switchTab} pendingCount={pendingCount}
-    onModels={hasModels ? () => openModels() : undefined} onCloseActivity={closeActivity}
+    onSettings={() => openSettings()} onCloseActivity={closeActivity}
     activity={activity && <ActivityPanel key={`${selectedId}:${activityJump?.revision ?? 0}`} conversationId={selectedId}
       mobile={mobile} initialTarget={initialTarget} onClose={closeActivity} onOpenConversation={conversationId => {
         if (!docked) closeActivity();
@@ -133,7 +146,8 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
     workspace={<>
         {inChat && <WorkspaceHeader key={`header:${id}`} mobile={mobile} sidebar={sidebar} activity={activity} onBack={back}
           onSidebar={() => setSidebar(value => !value)} onActivity={() => { if (activity) closeActivity(); else setActivity(true); }}
-          handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor} />}
+          handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor}
+          draftProjectId={draftProjectId} onOpenSettings={openSettings} />}
         <StatusBanners issue={issue} dismissIssue={() => setIssue(undefined)} />
         {inChat ? <MessageTimeline key={id} state={state} onError={setIssue} mobile={mobile} onRun={runId => {
           if (!selectedId) return;
@@ -144,32 +158,51 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
           mobileTab === "conversations" ? nav :
             mobileTab === "pending" ? <PendingView onOpen={open} /> : <HandsView />}
         <div hidden={!inChat}><ConnectedComposer state={state} mobile={mobile} visible={inChat} onError={setIssue}
-          onOpenModels={openModels} /></div>
+          draftProjectId={draftProjectId} onOpenModels={modelId => openSettings("models", modelId)}
+          onOpenUsage={() => openSettings("usage")} /></div>
     </>}>
-    {modelsDialog && hasModels && <ModelSettingsView key={modelsDialog.modelId} initialEditModelId={modelsDialog.modelId}
-      onClose={() => setModelsDialog(undefined)} />}
+    {settingsDialog && <SettingsView initialSection={settingsDialog.section} initialEditModelId={settingsDialog.editModelId}
+      mobile={mobile} viewport={{ height: viewport.height, top: viewport.keyboard ? viewport.top : 0 }}
+      onClose={() => setSettingsDialog(undefined)} />}
     {handAnchor && mayViewHands && <HandPickerSheet mobile={mobile} anchor={handAnchor} onClose={() => setHandAnchor(null)} />}
   </WorkbenchDock>;
 }
 
-function ConnectedComposer({ state, mobile, visible, onError, onOpenModels }: {
+type ComposerSettings = Pick<FaceConversationSettingsResult, "model_id" | "reasoning_effort" | "context_window">;
+type QueuedMessage = {
+  text: string;
+  mode: "followup" | "interrupt";
+  requestId: string;
+  phase: "waiting" | "ready" | "paused";
+};
+
+function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOpenUsage, draftProjectId }: {
   state: FaceSDKState;
   mobile: boolean;
   visible: boolean;
   onOpenModels: (modelId?: string) => void;
+  onOpenUsage: () => void;
+  draftProjectId?: string;
   onError: (code: string) => void;
 }) {
   const sdk = useSDK();
   const { id, isDraftNew } = state.selection;
-  const stream = state.timelines[id]?.stream;
+  const timeline = state.timelines[id];
+  const stream = timeline?.stream;
   const draft = state.drafts[id];
-  const [draftSettings, setDraftSettings] = useState<FaceConversationSettingsResult>();
+  const [draftSettings, setDraftSettings] = useState<ComposerSettings>();
+  const { prefs: { busySendBehavior } } = useUIPrefs();
+  const [queues, setQueues] = useState<ReadonlyMap<string, QueuedMessage>>(new Map());
+  const currentQueues = useRef(queues);
+  const queued = queues.get(id);
   const [settingsSaving, setSettingsSaving] = useState<ReadonlySet<string>>(new Set());
   const saving = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState<ReadonlySet<string>>(new Set());
+  const sending = useRef(new Set<string>());
   const submitted = useRef<{ id: string; initialDraft: boolean; requestId?: string; nextIdentical?: string } | null>(null);
   const usable = ready(state);
   const hasChat = can(state, "face:chat");
+  const canStop = usable && stream?.phase === "streaming";
   const canChat = hasChat && (!isDraftNew || can(state, "face:sessions:write"));
   const readOnlyNotice = !state.capabilities ? "正在等待当前身份权限同步…" :
     hasChat && !canChat ? "当前身份没有创建对话的权限。请打开已有对话。" : undefined;
@@ -188,7 +221,39 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels }: {
     setDraftSettings(undefined);
   }, [id, isDraftNew]);
 
-  async function changeSettings(patch: Partial<FaceConversationSettingsResult>) {
+  function setQueue(conversationId: string, message?: QueuedMessage) {
+    const next = new Map(currentQueues.current);
+    if (message) next.set(conversationId, message);
+    else next.delete(conversationId);
+    currentQueues.current = next;
+    setQueues(next);
+  }
+
+  useEffect(() => {
+    // Observe every queued conversation, including those that are no longer selected.
+    for (const [conversationId, message] of currentQueues.current) {
+      if (message.phase !== "waiting") continue;
+      const timeline = state.timelines[conversationId];
+      if (timeline?.stream?.requestId === message.requestId) continue;
+      if (timeline?.stream) setQueue(conversationId, { ...message, phase: "paused" });
+      else if (timeline?.lastChatStatus === "succeeded" || timeline?.lastChatStatus === "cancelled") {
+        setQueue(conversationId, { ...message, phase: "ready" });
+      } else if (usable) setQueue(conversationId, { ...message, phase: "paused" });
+    }
+  }, [state.timelines, usable]);
+
+  useEffect(() => {
+    // The SDK sends only to its current selection. Keep a completed follow-up queued
+    // until that conversation is selected again, without changing the user's view.
+    if (queued?.phase !== "ready" || isDraftNew || !usable || !canChat || stream ||
+      sending.current.has(id) || saving.current.has(id) || currentQueues.current.get(id) !== queued) return;
+    const current = sdk.getState();
+    if (current.selection.id !== id || current.timelines[id]?.stream || !ready(current) || !can(current, "face:chat")) return;
+    setQueue(id);
+    void send(queued);
+  });
+
+  async function changeSettings(patch: Partial<ComposerSettings>) {
     if (isDraftNew) {
       setDraftSettings(previous => ({ model_id: "", reasoning_effort: "", context_window: 0, ...previous, ...patch }));
       return;
@@ -210,25 +275,81 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels }: {
     }
   }
 
-  async function send() {
-    if (submitting.has(id) || saving.current.has(id)) return;
+  async function send(message?: QueuedMessage) {
+    if (sending.current.has(id) || saving.current.has(id)) return;
+    sending.current.add(id);
     const local = { id, initialDraft: isDraftNew, nextIdentical: undefined as string | undefined };
     submitted.current = local;
-    setSubmitting(previous => new Set(previous).add(id));
+    setSubmitting(new Set(sending.current));
     try {
-      await execute(() => isDraftNew && draftSettings ? sdk.chat.send(undefined, { settings: draftSettings }) : sdk.chat.send());
+      await execute(() => {
+        if (isDraftNew && draftProjectId) {
+          return sdk.chat.send(sdk.getState().drafts[id]?.text, { projectId: draftProjectId, settings: draftSettings });
+        }
+        if (isDraftNew && draftSettings) return sdk.chat.send(undefined, { settings: draftSettings });
+        if (!message) return sdk.chat.send();
+        // SDK send(text) stages text in its draft. Preserve any newer text the user typed.
+        const { text } = message;
+        const prior = sdk.getState().drafts[id]?.text ?? "";
+        local.nextIdentical = prior === text ? prior : undefined;
+        const result = sdk.chat.send(text);
+        if (prior !== text && sdk.getState().drafts[id]?.text === text) sdk.chat.updateDraft(prior, id);
+        return result.catch(error => {
+          // A preflight rejection never dispatched the queued text. Retain it for editing.
+          const current = sdk.getState();
+          if (error instanceof SDKError && ["operation_pending", "invalid_command", "not_ready", "not_permitted", "tab_not_active"].includes(error.code) &&
+            current.connectionGeneration === state.connectionGeneration && !currentQueues.current.has(id)) {
+            setQueue(id, { ...message, phase: "paused" });
+          }
+          throw error;
+        });
+      });
     } finally {
       const current = sdk.getState();
       if (local.nextIdentical && can(current, "face:chat") && current.drafts[local.id]?.text === "") {
         sdk.chat.updateDraft(local.nextIdentical, local.id);
       }
       if (submitted.current === local && !current.timelines[local.id]?.stream) submitted.current = null;
-      setSubmitting(previous => {
-        const next = new Set(previous);
-        next.delete(id);
-        return next;
-      });
+      sending.current.delete(id);
+      setSubmitting(new Set(sending.current));
     }
+  }
+
+  async function submit() {
+    const current = sdk.getState();
+    if (current.selection.id !== id || !canChat || !ready(current)) return;
+    const active = current.timelines[id]?.stream;
+    if (!active) {
+      const message = currentQueues.current.get(id);
+      if (!message || message.phase === "paused") await send();
+      return;
+    }
+    if (busySendBehavior === "block" || currentQueues.current.has(id) ||
+      (busySendBehavior === "interrupt" && (active.phase !== "streaming" || active.cancelling))) return;
+    const text = current.drafts[id]?.text.trim();
+    if (!text) return;
+    const message: QueuedMessage = { text, mode: busySendBehavior, requestId: active.requestId, phase: "waiting" };
+    setQueue(id, message);
+    sdk.chat.updateDraft("", id);
+    if (busySendBehavior === "interrupt") await execute(async () => {
+      try {
+        await sdk.chat.cancel(id);
+      } catch (error) {
+        const stream = sdk.getState().timelines[id]?.stream;
+        if (currentQueues.current.get(id) === message && stream?.requestId === message.requestId && !stream.cancelling) {
+          setQueue(id, { ...message, phase: "paused" });
+        }
+        throw error;
+      }
+    });
+  }
+
+  function editQueue() {
+    const message = currentQueues.current.get(id);
+    if (!message) return;
+    const draft = sdk.getState().drafts[id]?.text;
+    setQueue(id);
+    sdk.chat.updateDraft(draft ? [message.text, draft].join("\n\n") : message.text, id);
   }
 
   const preparing = submitting.has(id) || Boolean(submitted.current?.initialDraft && !stream &&
@@ -239,15 +360,19 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels }: {
     recoveryText={draft?.recoveryText && displayText(draft.recoveryText)} canChat={canChat}
     readOnlyNotice={readOnlyNotice} available={usable}
     sending={preparing || savingSettings} active={Boolean(stream)}
+    queuedText={queued?.text} queuedMode={queued?.mode} queuePaused={queued?.phase === "paused"}
+    busySendBehavior={busySendBehavior} onEditQueue={editQueue} onCancelQueue={() => setQueue(id)}
+    usage={supports(state, FaceFeature.ChatUsage) && can(state, "face:sessions:read") && !isDraftNew ? timeline?.usage : undefined}
+    contextWindow={usageContextWindow(state, id)} onOpenUsage={onOpenUsage}
     controls={catalog && <ComposerModelControls catalog={catalog}
       settings={isDraftNew ? draftSettings : state.conversationSettings[id]}
       disabled={Boolean(stream) || !usable || !can(state, "face:sessions:write") || preparing || savingSettings}
-      onChange={patch => void changeSettings(patch)} onOpenModels={onOpenModels} />} canStop={usable && stream?.phase === "streaming"}
+      onChange={patch => void changeSettings(patch)} onOpenModels={onOpenModels} />} canStop={canStop}
     stopping={stream?.cancelling} onChange={text => {
       const local = submitted.current;
       if (local?.id === id && stream?.request) {
         local.nextIdentical = text === stream.request.content ? text : undefined;
       }
       sdk.chat.updateDraft(text, id);
-    }} onSend={() => void send()} onStop={() => void execute(() => sdk.chat.cancel(id))} />;
+    }} onSend={() => void submit()} onStop={() => void execute(() => sdk.chat.cancel(id))} />;
 }

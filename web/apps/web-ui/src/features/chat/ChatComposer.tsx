@@ -1,13 +1,21 @@
 import { PromptComposer, type PromptComposerProps } from "@/components/agent/PromptComposer";
+import type { FaceSessionUsage } from "@half-pi/face-web-sdk";
+import { CacheUsagePill } from "@/components/agent/CacheUsagePill";
 import { Slot } from "../../extensions/slots";
 
 export interface ComposerProps extends PromptComposerProps {
   conversationId: string;
   isDraft: boolean;
   readOnlyNotice?: string;
+  usage?: FaceSessionUsage;
+  contextWindow?: number;
+  onOpenUsage?: () => void;
 }
 
-export function ChatComposer({ conversationId, isDraft, readOnlyNotice, ...composer }: ComposerProps) {
+export function ChatComposer({ conversationId, isDraft, readOnlyNotice, usage, contextWindow, onOpenUsage, controls, ...composer }: ComposerProps) {
+  const pill = usage && usage.turns > 0
+    ? <CacheUsagePill usage={usage} contextWindow={contextWindow} onOpenUsage={onOpenUsage} />
+    : undefined;
   return <footer className="shrink-0 pt-1 pb-3 max-md:pb-2 in-data-[keyboard=true]:max-md:pb-[max(8px,env(safe-area-inset-bottom))]">
     <div className="chat-width">
       <Slot name="composer-above" context={{ conversationId, isDraft }} />
@@ -15,7 +23,8 @@ export function ChatComposer({ conversationId, isDraft, readOnlyNotice, ...compo
         <p className="rounded-md border border-border bg-hp-sidebar p-2.5 text-sm text-hp-text-secondary">
           {readOnlyNotice ?? "只读模式 · 当前身份没有发送消息的权限"}
         </p>}
-      <PromptComposer {...composer} />
+      {!composer.canChat && pill && <div className="flex min-w-0 items-center justify-end px-1 pt-1.5">{pill}</div>}
+      <PromptComposer {...composer} controls={controls} footerAccessory={pill} />
     </div>
   </footer>;
 }

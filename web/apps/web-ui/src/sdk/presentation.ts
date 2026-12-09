@@ -1,4 +1,4 @@
-import { TransportError, FaceCommandError, SDKError, sanitizeControlChars, type FaceScope, type FaceSDKState } from "@half-pi/face-web-sdk";
+import { TransportError, FaceCommandError, SDKError, sanitizeControlChars, type FaceScope, type FaceSDKState, type FaceSecurityMode } from "@half-pi/face-web-sdk";
 
 export const can = (state: FaceSDKState, scope: FaceScope) =>
   state.capabilities?.identity.scopes.includes(scope) === true;
@@ -29,6 +29,8 @@ const errors = new Map([
   ["not_permitted", "当前身份没有权限执行此操作。"],
   ["scope_changed", "会话权限已更新，可见内容和操作已同步。"],
   ["not_ready", "正在同步会话，请稍后重试。"],
+  ["feature_unavailable", "当前 Mind 未启用此功能。"],
+  ["operation_pending", "当前操作正在等待确认，请稍后重试。"],
   ["command_timeout", "等待 Mind 确认超时，请查看当前状态后重试。"],
   ["disconnected", "连接已中断，请在重连后重试。"],
   ["conflict", "当前配置存在冲突。请检查默认模型和正在使用的提供商或模型。"],
@@ -65,4 +67,41 @@ export function relativeTimestamp(value: string): string {
   if (Math.abs(seconds) < 86400) return relativeTime.format(Math.round(seconds / 3600), "hour");
   if (Math.abs(seconds) < 604800) return relativeTime.format(Math.round(seconds / 86400), "day");
   return new Date(value).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+export const securityModes = ["strict", "normal", "review", "yolo"] as const satisfies readonly FaceSecurityMode[];
+
+export function securityModeLabel(mode?: string): string {
+  switch (mode) {
+    case "strict": return "严格";
+    case "normal": return "标准";
+    case "review": return "AI 复核";
+    case "yolo": return "放行";
+    default: return "未指定";
+  }
+}
+
+export function formatTokenCount(tokens: number): string {
+  if (tokens > 0 && tokens % 1048576 === 0) return `${tokens / 1048576}M`;
+  const divisor = tokens >= 1_000_000 ? 1_000_000 : tokens >= 1_000 ? 1_000 : 1;
+  const count = (tokens / divisor).toLocaleString("zh-CN", { maximumFractionDigits: 1 });
+  return count + (divisor === 1_000_000 ? "M" : divisor === 1_000 ? "K" : "");
+}
+
+export function cacheHitPercent(cacheReadTokens: number, inputTokens: number): number {
+  return inputTokens > 0 ? Math.min(100, Math.max(0, 100 * cacheReadTokens / inputTokens)) : 0;
+}
+
+export function projectNameById(state: Pick<FaceSDKState, "projects">, id?: string): string | undefined {
+  const project = state.projects.find(item => item.id === id);
+  return project && displayText(project.name);
+}
+
+export function usageContextWindow(state: FaceSDKState, id: string): number {
+  const measured = state.timelines[id]?.usage?.last_turn.context_window;
+  if (measured && measured > 0) return measured;
+  const settings = state.conversationSettings[id];
+  if (settings?.context_window && settings.context_window > 0) return settings.context_window;
+  const catalog = state.modelCatalog;
+  return catalog?.models.find(model => model.id === (settings?.model_id || catalog.default_model_id))?.context_window ?? 0;
 }

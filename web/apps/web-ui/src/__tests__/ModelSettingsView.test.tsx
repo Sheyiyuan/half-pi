@@ -32,6 +32,7 @@ test("shows read-only catalog and handles keyboard tabs and Escape", async () =>
   const { models, user, onClose } = setup(false);
   expect(screen.getByText(/当前身份仅可查看模型目录/)).toBeVisible();
   expect(screen.getByRole("heading", { name: "Reasoner" })).toBeVisible();
+  expect(screen.getByText("官方目录 · 2026-12-08")).toBeVisible();
   expect(screen.getByText("128K")).toBeVisible();
   expect(screen.queryByRole("button", { name: "添加模型" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "设为默认" })).not.toBeInTheDocument();
@@ -114,7 +115,7 @@ test("adds and edits a reasoning model, preserves capabilities and sets default 
   await user.type(form.getByLabelText("模型 ID"), "new-reasoner");
   await user.type(form.getByLabelText("模型名称"), "New Reasoner");
   await user.type(form.getByLabelText("上下文大小"), "384000");
-  const tiers = form.getByLabelText("可选上下文档位");
+  const tiers = form.getByLabelText("上下文上限（Mind 压缩预算）");
   const save = form.getByRole("button", { name: "保存" });
   fireEvent.change(tiers, { target: { value: "64K, bad" } });
   expect(tiers).toBeInvalid();
@@ -171,8 +172,8 @@ test("applies editable provider and model presets", async () => {
   await user.click(screen.getByRole("button", { name: "添加模型" }));
   const form = within(screen.getByRole("form", { name: "添加模型" }));
   await user.click(form.getByLabelText("从预设填充"));
-  expect(screen.queryByRole("option", { name: "gpt-5.4" })).not.toBeInTheDocument();
-  await user.click(screen.getByRole("option", { name: "ds-v4-flash" }));
+  expect(screen.queryByRole("option", { name: /gpt-5.4/ })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("option", { name: "DeepSeek Flash · ds-v4-flash" }));
   expect(form.getByLabelText("模型 ID")).toHaveValue("ds-v4-flash");
   expect(form.getByLabelText("模型名称")).toHaveValue("deepseek-flash");
   expect(form.getByLabelText("上下文大小")).toHaveValue(384000);

@@ -1,4 +1,5 @@
-import { Activity, ArrowLeft, Monitor, PanelLeft, Pencil } from "lucide-react";
+import { Activity, ArrowLeft, Folder, Monitor, PanelLeft, Pencil } from "lucide-react";
+import { FaceFeature } from "@half-pi/face-web-sdk";
 import { useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -6,9 +7,11 @@ import { cn } from "@/lib/utils";
 import { RenameForm } from "../conversations/ConversationNav";
 import { Slot } from "../../extensions/slots";
 import { useFaceState } from "../../sdk/SDKProvider";
-import { can, displayText, pendingApprovals, ready } from "../../sdk/presentation";
+import { can, displayText, pendingApprovals, projectNameById, ready, securityModeLabel, supports } from "../../sdk/presentation";
 
-export function WorkspaceHeader({ mobile, sidebar, activity, onBack, onSidebar, onActivity, onHands, handPickerOpen = false }: {
+export function WorkspaceHeader({ mobile, sidebar, activity, onBack, onSidebar, onActivity, onHands, handPickerOpen = false, draftProjectId, onOpenSettings }: {
+  draftProjectId?: string;
+  onOpenSettings: (section: "projects" | "security") => void;
   mobile: boolean; sidebar: boolean; activity: boolean;
   onBack: () => void; onSidebar: () => void; onActivity: () => void; onHands: (element: HTMLButtonElement) => void; handPickerOpen?: boolean;
 }) {
@@ -26,6 +29,12 @@ export function WorkspaceHeader({ mobile, sidebar, activity, onBack, onSidebar, 
   const handStatus = activeHand ? online ? "在线" : "离线" : "未选择";
   const count = pendingApprovals(state, id).length;
   const editing = canRename && renaming;
+  const projectId = supports(state, FaceFeature.Projects)
+    ? (isDraftNew ? draftProjectId : state.conversationSettings[id]?.project_id ?? conversation?.project_id) : undefined;
+  const projectName = projectNameById(state, projectId);
+  const mode = isDraftNew ? state.projects.find(item => item.id === projectId)?.default_mode || state.workspaceSettings?.default_mode
+    : state.conversationSettings[id]?.mode || conversation?.mode;
+  const badgeClass = "min-w-0 rounded-full text-xs max-md:hidden";
   return <header className="group flex min-w-0 flex-[0_0_52px] items-center gap-2 border-b border-border bg-card px-3 text-card-foreground max-md:flex-[0_0_48px] max-md:gap-0.5 max-md:px-1"
     data-editing={editing}>
     <Button variant="ghost" size="icon" onClick={mobile ? onBack : onSidebar}
@@ -41,6 +50,15 @@ export function WorkspaceHeader({ mobile, sidebar, activity, onBack, onSidebar, 
       </>}
       <Slot name="conversation-header-role" context={{ conversationId: id, isDraft: isDraftNew }} />
     </div>
+    {projectName && <Button variant="secondary" size="sm" className={cn(badgeClass, "max-w-[25%] shrink")}
+      title={projectName} aria-label={`项目 ${projectName}`} aria-haspopup="dialog" onClick={() => onOpenSettings("projects")}>
+      <Folder size={14} className="max-md:hidden" aria-hidden="true" /><span className="truncate">{projectName}</span>
+    </Button>}
+    {mode && <Button size="sm" className={cn(badgeClass, "bg-hp-sidebar text-hp-text-secondary",
+      mode === "strict" ? "text-hp-success" : mode === "yolo" ? "text-hp-warning" : undefined)}
+      aria-label={`安全模式 ${securityModeLabel(mode)}`} aria-haspopup="dialog" onClick={() => onOpenSettings("security")}>
+      {securityModeLabel(mode)}
+    </Button>}
     {hasHands && <Button className="max-w-[30%] shrink text-hp-text-secondary max-md:gap-1 max-md:px-1.5 max-md:text-xs max-md:group-data-[editing=true]:hidden"
       aria-haspopup="dialog" aria-expanded={handPickerOpen}
       onClick={event => onHands(event.currentTarget)}

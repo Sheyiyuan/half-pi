@@ -3,37 +3,54 @@ import { createContext, useContext, useLayoutEffect, useState, type ReactNode } 
 import { Button } from "@/components/ui/button";
 
 const key = "half-pi.theme";
-type Theme = "light" | "dark";
-const ThemeContext = createContext<() => void>(() => {});
+export type Theme = "system" | "light" | "dark";
+const ThemeContext = createContext({
+  theme: "system" as Theme,
+  setTheme: (_next: Theme) => {},
+  toggle: () => {},
+});
 
-function storedTheme(): Theme | undefined {
+export function useTheme() {
+  return useContext(ThemeContext);
+}
+
+function storedTheme(): Theme {
   try {
     const theme = window.localStorage.getItem(key);
     if (theme === "light" || theme === "dark") return theme;
   } catch {
     // Storage can be disabled by the browser.
   }
+  return "system";
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
-  const [theme, setTheme] = useState(storedTheme);
+  const [theme, setCurrentTheme] = useState(storedTheme);
   useLayoutEffect(() => {
-    if (theme) document.documentElement.dataset.theme = theme;
-    else delete document.documentElement.dataset.theme;
+    if (theme === "system") delete document.documentElement.dataset.theme;
+    else document.documentElement.dataset.theme = theme;
   }, [theme]);
 
-  function toggle() {
-    const current = theme ?? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    const next = current === "dark" ? "light" : "dark";
-    setTheme(next);
-    try { window.localStorage.setItem(key, next); } catch { /* 使用当前页面的主题偏好。 */ }
+  function setTheme(next: Theme) {
+    setCurrentTheme(next);
+    try {
+      if (next === "system") window.localStorage.removeItem(key);
+      else window.localStorage.setItem(key, next);
+    } catch { /* 使用当前页面的主题偏好。 */ }
   }
 
-  return <ThemeContext.Provider value={toggle}>{children}</ThemeContext.Provider>;
+  function toggle() {
+    const current = theme === "system"
+      ? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light")
+      : theme;
+    setTheme(current === "dark" ? "light" : "dark");
+  }
+
+  return <ThemeContext.Provider value={{ theme, setTheme, toggle }}>{children}</ThemeContext.Provider>;
 }
 
 export function ThemeButton({ className }: { className?: string } = {}) {
-  const toggle = useContext(ThemeContext);
+  const { toggle } = useTheme();
   return <Button variant="ghost" size="icon" onClick={toggle} className={className} aria-label="切换主题" title="切换主题">
     <Moon size={17} className="[display:var(--hp-theme-moon)]" aria-hidden="true" />
     <Sun size={17} className="[display:var(--hp-theme-sun)]" aria-hidden="true" />

@@ -9,10 +9,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { displayText } from "../../sdk/presentation";
 import { formatContextK, parseContextTier, reasoningLabels, reasoningLevels } from "./modelPresentation";
-import { modelPresets, providerPresets } from "./modelPresets";
 
 type Catalog = NonNullable<FaceSDKState["modelCatalog"]>;
-const adapters = Object.keys(providerPresets) as FaceProviderAdapter[];
+type OfficialCatalog = NonNullable<Catalog["presets"]>;
+const providerAdapters: readonly FaceProviderAdapter[] = ["deepseek", "openai", "anthropic", "gemini"];
 const customPreset = "__custom__";
 const autoEffort = "__auto__";
 const formClass = "min-w-0 rounded-lg border border-border bg-card p-3 shadow-xs";
@@ -28,12 +28,16 @@ interface FormProps<T> {
   onCancel: () => void;
 }
 
-export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps<Omit<FaceProviderUpsert, "request_id">> & {
+export function ProviderForm({ provider, presets, disabled, onSave, onCancel }: FormProps<Omit<FaceProviderUpsert, "request_id">> & {
   provider?: Catalog["providers"][number];
+  presets?: OfficialCatalog;
 }) {
-  const [initialAdapter] = useState(provider?.adapter ?? "deepseek");
+  const initialAdapter = provider?.adapter ?? "deepseek";
   const [adapter, setAdapter] = useState<FaceProviderAdapter | "">(initialAdapter === "scripted" ? "" : initialAdapter);
-  const [baseURL, setBaseURL] = useState(provider?.base_url ?? providerPresets.deepseek.baseURL);
+  const officialProviders = presets?.providers ?? [];
+  const [baseURL, setBaseURL] = useState(provider?.base_url ??
+    officialProviders.find(preset => preset.adapter === initialAdapter)?.base_url ?? "");
+  const matchingPreset = officialProviders.find(preset => preset.adapter === adapter && preset.base_url === baseURL.trim());
   const [name, setName] = useState(provider?.name ?? "");
   const [clearKey, setClearKey] = useState(false);
   const [hasKeyInput, setHasKeyInput] = useState(false);
@@ -60,18 +64,22 @@ export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps
     });
   }
 
-  // Scripted providers start with a placeholder and keep Radix's selection uncontrolled.
-  const adapterValue = initialAdapter === "scripted" ? undefined : adapter || undefined;
+  function changeAdapter(next: FaceProviderAdapter) {
+    const preset = officialProviders.find(item => item.adapter === next && item.name === name) ??
+      officialProviders.find(item => item.adapter === next);
+    if (!baseURL.trim() || (!provider && matchingPreset)) setBaseURL(preset?.base_url ?? "");
+    setAdapter(next);
+  }
 
   return <form className={formClass} aria-label={provider ? "编辑提供商" : "添加提供商"} onSubmit={submit}>
     <fieldset className="min-w-0" disabled={disabled}>
       <legend className="font-semibold">{provider ? "编辑提供商" : "添加提供商"}</legend>
-      {!provider && <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        {adapters.map(value => <Button key={value} variant="quiet" size="sm" onClick={() => {
-          setName(value);
-          setAdapter(value);
-          setBaseURL(providerPresets[value].baseURL);
-        }}>{providerPresets[value].label}</Button>)}
+      {!provider && officialProviders.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        {officialProviders.map(preset => <Button key={preset.name} variant="quiet" size="sm" onClick={() => {
+          setName(preset.name);
+          setAdapter(preset.adapter);
+          setBaseURL(preset.base_url);
+        }}>{displayText(preset.display_name)}</Button>)}
       </div>}
       <div className={gridClass}>
         <div className={fieldClass}>
@@ -81,14 +89,10 @@ export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps
         </div>
         <div className={fieldClass}>
           <label htmlFor={`${fieldId}-adapter`}>适配器</label>
-          <Select value={adapterValue} required disabled={disabled} onValueChange={value => {
-            const next = value as FaceProviderAdapter;
-            if (!provider && (!baseURL || baseURL === providerPresets[adapter || "deepseek"].baseURL)) setBaseURL(providerPresets[next].baseURL);
-            setAdapter(next);
-          }}>
+          <Select value={adapter} required disabled={disabled} onValueChange={value => changeAdapter(value as FaceProviderAdapter)}>
             <SelectTrigger id={`${fieldId}-adapter`} className={triggerClass}><SelectValue placeholder="选择适配器" /></SelectTrigger>
             <SelectContent>
-              {adapters.map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}
+              {providerAdapters.map(value => <SelectItem key={value} value={value}>{value}</SelectItem>)}
             </SelectContent>
           </Select>
         </div>
@@ -103,6 +107,7 @@ export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps
             aria-describedby={helpId} onChange={event => setHasKeyInput(event.currentTarget.value.length > 0)} />
           <div id={helpId} className="text-xs text-muted-foreground">
             <span>密钥仅单向写入 Mind，保存后不可回读</span>
+            {matchingPreset?.env_key && <p>环境变量 <code>{displayText(matchingPreset.env_key)}</code></p>}
             {missingKey && <p className="text-hp-warning" role="status">更改提供商地址时需重新填写或清除密钥</p>}
           </div>
         </div>
@@ -119,9 +124,10 @@ export function ProviderForm({ provider, disabled, onSave, onCancel }: FormProps
   </form>;
 }
 
-export function ModelForm({ model, providers, disabled, onSave, onCancel }: FormProps<Omit<FaceModelUpsert, "request_id">> & {
+export function ModelForm({ model, providers, presets, disabled, onSave, onCancel }: FormProps<Omit<FaceModelUpsert, "request_id">> & {
   model?: Catalog["models"][number];
   providers: Catalog["providers"];
+  presets?: OfficialCatalog;
 }) {
   const [providerName, setProviderName] = useState(model?.provider ?? providers[0]?.name ?? "");
   const [presetId, setPresetId] = useState("");
@@ -138,7 +144,7 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
   const tierHelpId = `${fieldId}-tier-help`;
 
   const adapter = providers.find(provider => provider.name === providerName)?.adapter;
-  const presets = adapter && adapter !== "scripted" ? modelPresets[adapter] : [];
+  const officialModels = presets?.models.filter(item => item.provider === adapter || item.provider === providerName) ?? [];
   const contextWindow = Number(window);
   const tiers = tierInput.trim() ? tierInput.split(/[,，]/).map(parseContextTier) : [];
   const validTiers = tiers.filter((size): size is number => size !== undefined).sort((a, b) => a - b);
@@ -149,16 +155,16 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
 
   function fillPreset(nextId: string) {
     setPresetId(nextId);
-    const preset = presets.find(item => item.id === nextId);
+    const preset = officialModels.find(item => presetValue(item) === nextId);
     if (!preset) return;
     setId(preset.id);
     setName(preset.name);
     setWindow(String(preset.context_window));
     setMaxTokens(String(preset.max_tokens));
-    setTierInput(preset.context_window_options.join(", "));
+    setTierInput((preset.context_window_options ?? []).join(", "));
     setSupportsReasoning(preset.supports_reasoning);
-    setLevels(preset.reasoning_levels);
-    setDefaultEffort(preset.default_reasoning_effort);
+    setLevels(preset.reasoning_levels ?? []);
+    setDefaultEffort(preset.default_reasoning_effort ?? "");
   }
 
   function toggleLevel(level: FaceReasoningLevel, checked: boolean) {
@@ -199,13 +205,15 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
             </SelectContent>
           </Select>
         </div>
-        {!model && <div className={fieldClass}>
+        {!model && officialModels.length > 0 && <div className={fieldClass}>
           <label htmlFor={`${fieldId}-preset`}>从预设填充</label>
           <Select value={presetId || customPreset} disabled={disabled} onValueChange={value => fillPreset(value === customPreset ? "" : value)}>
             <SelectTrigger id={`${fieldId}-preset`} className={triggerClass}><SelectValue /></SelectTrigger>
             <SelectContent>
               <SelectItem value={customPreset}>自定义模型（手动填写）</SelectItem>
-              {presets.map(preset => <SelectItem key={preset.id} value={preset.id}>{preset.id}</SelectItem>)}
+              {officialModels.map(preset => <SelectItem key={presetValue(preset)} value={presetValue(preset)}>
+                {displayText(preset.display_name)} · {displayText(preset.id)}
+              </SelectItem>)}
             </SelectContent>
           </Select>
         </div>}
@@ -228,10 +236,11 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
             onChange={event => setMaxTokens(event.currentTarget.value)} placeholder="0" />
         </div>
         <div className={wideFieldClass}>
-          <label htmlFor={`${fieldId}-tiers`}>可选上下文档位</label>
-          <Input id={`${fieldId}-tiers`} placeholder="64K, 128K, 256K, 384K" value={tierInput}
+          <label htmlFor={`${fieldId}-tiers`}>上下文上限（Mind 压缩预算）</label>
+          <Input id={`${fieldId}-tiers`} placeholder="64K, 128K, 256K, 1M" value={tierInput}
             onChange={event => setTierInput(event.currentTarget.value)} aria-invalid={Boolean(tierError)} aria-describedby={tierHelpId} />
           <div id={tierHelpId} className="flex flex-wrap items-center gap-1.5" aria-live="polite">
+            <p className="basis-full text-xs text-hp-text-secondary">Mind 在对话中使用所选档位作为上下文压缩预算。</p>
             {tierError ? <Badge variant="danger" className="max-w-full whitespace-normal">{tierError}</Badge> :
               validTiers.map(size => <Badge variant="secondary" key={size}>{formatContextK(size)}</Badge>)}
           </div>
@@ -273,6 +282,10 @@ export function ModelForm({ model, providers, disabled, onSave, onCancel }: Form
       <FormActions onCancel={onCancel} disabled={Boolean(tierError)} />
     </fieldset>
   </form>;
+}
+
+function presetValue(preset: OfficialCatalog["models"][number]) {
+  return JSON.stringify([preset.provider, preset.id]);
 }
 
 function FormActions({ onCancel, disabled }: { onCancel: () => void; disabled?: boolean }) {
