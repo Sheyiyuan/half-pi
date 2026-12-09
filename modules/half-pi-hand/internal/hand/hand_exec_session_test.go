@@ -44,6 +44,19 @@ func TestHandUnifiedExecRPC(t *testing.T) {
 		"command": `printf 'ready\n'; IFS= read -r line; printf 'got:%s\n' "$line"`, "yield_time_ms": 300,
 	}, 5*time.Second)
 	call(start)
+	if rejection.Code != protocol.RejectApprovalRequired {
+		t.Fatalf("unapproved compound command = %+v, result = %+v", rejection, result)
+	}
+	start.RunID = "approved-session-start"
+	digest, err := protocol.RPCApprovalDigest(start, h.nodeID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	start.Approval = &protocol.Approval{
+		Approved: true, Source: "mind", Mode: "normal", OneShot: true, ArgsDigest: digest,
+		ApprovedAt: time.Now().UnixMilli(), ExpiresAt: start.DeadlineAt,
+	}
+	call(start)
 	match := regexp.MustCompile(`session_id=([a-f0-9]{32}) running=true`).FindStringSubmatch(result.Output)
 	if !result.Success || len(match) != 2 || !strings.Contains(result.Output, "ready") {
 		t.Fatalf("start result = %+v, rejection = %+v", result, rejection)

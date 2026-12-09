@@ -45,6 +45,8 @@ func TestUnifiedExecRoutesAndAuditsInteractiveInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = core.CloseLifecycle(context.Background()) })
+	approver := &fileGuardApprover{}
+	core.SetApprover(approver)
 	bridge.PrepareRemote = core.PrepareRemoteTool
 	coordinator, err := mindlifecycle.NewCoordinator(mindlifecycle.Config{Auditor: mindlifecycle.NewStoreAuditor(db)})
 	if err != nil {
@@ -72,6 +74,9 @@ func TestUnifiedExecRoutesAndAuditsInteractiveInput(t *testing.T) {
 	match := regexp.MustCompile(`session_id=([a-f0-9]{32}) running=true`).FindStringSubmatch(start.Output)
 	if !start.Success || len(match) != 2 || !strings.Contains(start.Output, "ready") {
 		t.Fatalf("remote start = %+v", start)
+	}
+	if approver.calls != 1 {
+		t.Fatalf("compound command prompted %d times, want 1", approver.calls)
 	}
 
 	const input = "input-audit-fixture"
