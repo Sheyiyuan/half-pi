@@ -7,6 +7,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 )
@@ -18,24 +19,25 @@ func TestModelReportProjectionUsesActualRemainingRequestBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	body := reportUserContent(supplemented.request)
 	if len(supplemented.reports.audit.Reports) != reports.MaxModelContextReports ||
-		len(supplemented.request.System)-len(supplemented.reports.baseSystem) > modelReportContextBytes ||
-		!strings.Contains(supplemented.request.System, `"has_more":true`) {
-		t.Fatalf("report projection length/count = %d/%d", len(supplemented.request.System), len(supplemented.reports.audit.Reports))
+		len(body) > modelReportContextBytes ||
+		!strings.HasPrefix(body, reports.ModelContextBlockStart) || !strings.Contains(body, `"has_more":true`) {
+		t.Fatalf("report projection length/count = %d/%d", len(body), len(supplemented.reports.audit.Reports))
 	}
 	base, err := core.preflightModelRequest(context.WithValue(ctx, chatReportSelectionKey{}, nil), meta)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if supplemented.fingerprint.SystemDigest == base.fingerprint.SystemDigest || supplemented.fingerprint.MessageDigest != base.fingerprint.MessageDigest {
-		t.Fatalf("report block should change only the system fingerprint: %+v vs %+v", supplemented.fingerprint, base.fingerprint)
+	if supplemented.fingerprint.SystemDigest != base.fingerprint.SystemDigest || supplemented.fingerprint.MessageDigest == base.fingerprint.MessageDigest {
+		t.Fatalf("report block should change only the message fingerprint: %+v vs %+v", supplemented.fingerprint, base.fingerprint)
 	}
 	environment, err := core.CompactEnvironmentSnapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	compactRequest, err := environment.BuildRequest(ctx, nil, nil)
-	if err != nil || compactRequest.System != supplemented.request.System || len(compactRequest.Messages) != 0 {
+	if err != nil || compactRequest.System != supplemented.request.System || reportUserContent(&compactRequest) != body {
 		t.Fatalf("Compact context disagrees with the model request: %v", err)
 	}
 	core.SetCompactRuntime(compact.RuntimeConfig{MainContextWindow: base.estimated, MainMaxTokens: 64}, nil)
@@ -66,7 +68,7 @@ func TestModelReportRevocationInvalidatesPreparedRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if narrowed.reports.audit.Version != 0 || narrowed.fingerprint.SystemDigest == prepared.fingerprint.SystemDigest {
+	if narrowed.reports.audit.Version != 0 || narrowed.fingerprint.SystemDigest != prepared.fingerprint.SystemDigest || reportUserContent(narrowed.request) != "" {
 		t.Fatalf("revocation did not remove reports from model request: %+v", narrowed.reports.audit)
 	}
 }
@@ -83,7 +85,7 @@ func TestDisabledModelReportContextSkipsReportAccessAndInjection(t *testing.T) {
 		t.Fatal(err)
 	}
 	request, err := core.preflightModelRequest(ctx, core.newChatMeta(ctx))
-	if err != nil || request.reports.audit.Version != 0 || strings.Contains(request.request.System, reportContextPrefix) {
+	if err != nil || request.reports.audit.Version != 0 || strings.Contains(reportUserContent(request.request), reports.ModelContextBlockStart) {
 		t.Fatalf("disabled report projection was sent: %v", err)
 	}
 }
@@ -114,4 +116,11 @@ func modelReportTestCore(t *testing.T) (*Core, context.Context, *requestctx.Acce
 		conversationID: sessionID, groupID: session.GroupID, page: reports.Page{Reports: candidates},
 		kinds: []reports.SubjectKind{reports.SubjectTask},
 	}), access
+}
+
+func reportUserContent(req *llm.LLMRequest) string {
+	if index := lastUserMessage(req.Messages); index >= 0 {
+		return req.Messages[index].Content
+	}
+	return ""
 }

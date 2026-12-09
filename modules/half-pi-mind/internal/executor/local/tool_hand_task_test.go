@@ -27,11 +27,11 @@ func TestGetHandTaskEnforcesCurrentSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	bridge := &RemoteBridge{Tasks: service, SessionID: func() string { return "session-b" }}
-	tool, ok := executor.FindTool("get_hand_task")
+	tool, ok := executor.FindTool("hand")
 	if !ok {
-		t.Fatal("get_hand_task not registered")
+		t.Fatal("hand not registered")
 	}
-	args, _ := json.Marshal(map[string]any{"task_id": "0123456789abcdef"})
+	args, _ := json.Marshal(map[string]any{"action": "task_list", "task_id": "0123456789abcdef"})
 	result := tool.Execute(WithRemoteBridge(context.Background(), bridge), args)
 	if result.Success || result.Error != remoteexec.ErrTaskNotOwned.Error() {
 		t.Fatalf("result = %+v", result)

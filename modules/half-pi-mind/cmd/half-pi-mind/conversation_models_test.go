@@ -40,7 +40,7 @@ func TestConversationManagerAllowsFaceSetupWithoutAPIKey(t *testing.T) {
 		},
 	}
 	env := &setup.Env{SkillsDir: t.TempDir()}
-	manager, err := newConversationManager(env, cfg, db, nil, approvals, authority, tasks)
+	manager, err := newConversationManager(env, cfg, db, nil, approvals, authority, tasks, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestConversationManagerAllowsFaceSetupWithoutAPIKey(t *testing.T) {
 		t.Fatalf("Chat with missing key returned %v", err)
 	}
 	cfg.Server.Enabled = false
-	if _, err := newConversationManager(env, cfg, db, nil, approvals, authority, tasks); !errors.As(err, &missing) {
+	if _, err := newConversationManager(env, cfg, db, nil, approvals, authority, tasks, false); !errors.As(err, &missing) {
 		t.Fatalf("local-only startup with missing key returned %v", err)
 	}
 }

@@ -498,3 +498,17 @@ func newUUIDv7(t *testing.T) string {
 	}
 	return id.String()
 }
+
+func TestContextSourceDigestKeepsLegacyDigestAndBindsContextBlocks(t *testing.T) {
+	messages := []Message{{Seq: 1, Role: "user", Content: "original"}}
+	const legacy = "sha256:f3d2735d7bfdca7eb1e283d9b96085ae1f38d58d0e1b66efdbe3694a31c01232"
+	digest, err := ContextSourceDigest("conversation", 1, 1, messages)
+	if err != nil || digest != legacy {
+		t.Fatalf("legacy digest: %s, %v", digest, err)
+	}
+	messages[0].ContextBlocks = "<runtime_context/>"
+	withBlocks, err := ContextSourceDigest("conversation", 1, 1, messages)
+	if err != nil || withBlocks == legacy || withBlocks == "" {
+		t.Fatalf("context blocks were not bound: %s, %v", withBlocks, err)
+	}
+}

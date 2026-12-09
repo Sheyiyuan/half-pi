@@ -224,6 +224,7 @@ func ProjectDisplayOutput(stdout, stderr string) DisplayOutput {
 
 // ProjectDisplayOutputWithBlocks 生成包含语义块的有界终态投影。
 func ProjectDisplayOutputWithBlocks(stdout, stderr string, blocks []ResultBlock) DisplayOutput {
+	blocks, _ = StripInternalBlocks(blocks)
 	result := DisplayOutput{StdoutBytes: len(stdout), StderrBytes: len(stderr), Warnings: []string{}}
 	blockBytes := 0
 	var digestInput strings.Builder

@@ -281,6 +281,7 @@ type EnvironmentSnapshot struct {
 	ActiveRequestID string
 	Runtime         *RuntimeConfig
 	BuildRequest    func(context.Context, []store.Message, *store.ContextSummary) (llm.LLMRequest, error)
+	mainRequest     *llm.LLMRequest
 }
 
 // EnvironmentSource 提供 Compact 开始与提交前可重读的环境。

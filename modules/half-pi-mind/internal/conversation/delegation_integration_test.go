@@ -42,7 +42,7 @@ func TestActorDelegationAdmissionSurvivesLostParentResult(t *testing.T) {
 				}
 				return nil
 			},
-			Response: llm.LLMResponse{ToolCalls: []llm.ToolCall{{ID: "first-call", Name: "list_hands", Args: `{}`}, call}},
+			Response: llm.LLMResponse{ToolCalls: []llm.ToolCall{{ID: "first-call", Name: "hand", Args: `{"action":"list"}`}, call}},
 		},
 		llm.ScriptedStep{
 			Check: func(request *llm.LLMRequest) error {

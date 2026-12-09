@@ -12,6 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
@@ -42,6 +43,11 @@ type Core struct {
 	MaxToolSteps             int    // Chat 的工具步骤上限，0 表示不限。
 	Mode                     string // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
 	approver                 Approver
+	allowLocalTools          *bool
+	requireExplicitLocal     bool
+	exposeUseHand            bool
+	enableWebTools           bool
+	runtimeContextProvider   func(context.Context) RuntimeContextSnapshot
 	activeHand               string // 当前会话的默认 Hand ID
 	groupID                  string
 	chatMu                   sync.Mutex
@@ -50,12 +56,21 @@ type Core struct {
 	lifecycle                *corelifecycle.LifecycleRegistry
 	authorizer               *mindlifecycle.MindAuthorizer
 	toolRuntime              *executor.ToolRuntime
+	execSessions             *tools.SessionManager
 	sessionChanges           observer.Hub[struct{}]
 	compactRuntime           compact.RuntimeConfig
 	compaction               CompactionCoordinator
 	usageAnchor              *compact.UsageAnchor
 	disableToolOutputCapture bool
 	disableReportContext     bool
+	defaultSoulPath          string
+	sessionSoulPath          string
+	groupSoulPath            string
+	roleMemory               string
+	systemPrompt             string
+	systemPromptDigest       string
+	observedFiles            observedFileTable
+	lastActiveSummaryID      string
 }
 
 // BudgetObservation 是一次最终主模型请求的上下文预算事实。
@@ -145,6 +160,7 @@ func NewWithCatalog(llmProvider llm.Provider, exec toolCatalog, catalog *executo
 		return nil, err
 	}
 	core.toolRuntime = executor.NewToolRuntimeWithCatalog(authorizer, registry, core.catalog)
+	core.execSessions = tools.NewSessionManager(tools.SessionManagerConfig{})
 	authorizer.SetReviewObserver(core.observeSecurityReview)
 	return core, nil
 }
@@ -282,8 +298,11 @@ func (c *Core) SetLifecycleRegistry(registry *corelifecycle.LifecycleRegistry) e
 	return nil
 }
 
-// CloseLifecycle 排空并停止当前会话的生命周期 Observer worker。
+// CloseLifecycle 关闭本地命令会话并排空当前会话的生命周期 Observer worker。
 func (c *Core) CloseLifecycle(ctx context.Context) error {
+	if c.execSessions != nil {
+		c.execSessions.Close()
+	}
 	c.stateMu.RLock()
 	registry := c.lifecycle
 	c.stateMu.RUnlock()
@@ -335,12 +354,30 @@ func (c *Core) SetStore(s *store.Store, sessionID string) error {
 			return fmt.Errorf("migrate session security mode: %w", err)
 		}
 	}
+	group, err := s.GetGroup(session.GroupID)
+	if err != nil {
+		return fmt.Errorf("load session group: %w", err)
+	}
 	msgs, err := s.GetContextMessages(sessionID)
 	if err != nil {
 		return fmt.Errorf("load session: %w", err)
 	}
+	sessionRuntime, err := s.GetSessionRuntime(context.Background(), sessionID)
+	if err != nil {
+		return fmt.Errorf("load session runtime: %w", err)
+	}
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
+	if c.store != s || c.sessionID != sessionID {
+		c.observedFiles.clear()
+		c.lastActiveSummaryID = sessionRuntime.ActiveSummaryID
+		c.systemPrompt, c.systemPromptDigest = "", ""
+		c.sessionSoulPath, c.groupSoulPath = session.SoulPath, ""
+		if group != nil {
+			c.groupSoulPath = group.SoulPath
+		}
+	}
+	c.observeActiveSummaryLocked(sessionRuntime.ActiveSummaryID)
 	c.store = s
 	c.sessionID = sessionID
 	c.Mode = mode
@@ -409,7 +446,7 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 	}
 	c.stateMu.RLock()
 	runtime := c.toolRuntime
-	sessionID, groupID := c.sessionID, c.groupID
+	sessionID, groupID, allowLocal, requireExplicitLocal := c.sessionID, c.groupID, c.allowLocalTools, c.requireExplicitLocal
 	c.stateMu.RUnlock()
 	if meta.TraceID == "" {
 		meta = corelifecycle.NewMeta(corelifecycle.SourceMind).
@@ -418,17 +455,37 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 			WithRequest(requestctx.RequestID(ctx)).
 			WithNode("mind")
 	}
+	if tool, ok := c.Catalog().Find(name); ok && tool.Annotations.WorkspaceBound {
+		var result *executor.ToolResult
+		args, result = routeWorkspaceTool(ctx, meta, name, args, forceApproval, purpose, allowLocal, requireExplicitLocal)
+		if result != nil {
+			return result
+		}
+	}
+	if c.execSessions != nil {
+		ctx = tools.WithSessionManager(ctx, c.execSessions)
+	}
+	forceApproval = forceApproval || tools.IsTTYCommand(name, args)
+	recordObservation := c.FileObservationRecorder()
+	args, err := c.PrepareFileWriteGuard(localFileNode, name, args)
+	if err != nil {
+		return &executor.ToolResult{Error: err.Error()}
+	}
 	purpose, purposeIncomplete := executor.ProjectPurpose(purpose, executor.MaxInvocationPurposeBytes)
 	result := runtime.Execute(ctx, executor.Invocation{
 		Meta: meta, Tool: name, Args: args, ForceUserApproval: forceApproval, Purpose: purpose,
-		PurposeIncomplete: purposeIncomplete,
+		PurposeIncomplete: purposeIncomplete, ValidateTransformed: bindFileInvocation(name, args),
 	})
+	blocks, observations := executor.StripInternalBlocks(result.Blocks)
 	toolResult := &executor.ToolResult{
-		Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...), CompactReason: result.CompactProjection.ReasonCategory,
+		Data: result.Data, Blocks: blocks, CompactReason: result.CompactProjection.ReasonCategory,
 		CompactFacts:      append([]executor.CompactFact(nil), result.CompactProjection.CandidateFacts...),
 		CompactProjection: result.CompactProjection,
 	}
 	if result.ExecutionOutcome == executor.ExecutionSucceeded && result.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
+		if fileObservationTool(name) && len(observations) == 1 {
+			recordObservation(localFileNode, filePathArgument(args), observations[0])
+		}
 		toolResult.Success = true
 		toolResult.Output = result.Output
 		return toolResult

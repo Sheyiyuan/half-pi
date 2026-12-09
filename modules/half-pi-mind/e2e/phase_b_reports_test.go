@@ -327,8 +327,9 @@ func testApprovalReportProcess(t *testing.T, binaries testBinaries, shutdown boo
 	const requestID = "phase-b-approval"
 	const prompt = "write after approval"
 	fixture := prepareProcessFixture(t, t.TempDir())
+	enableLocalToolsInConfig(t, fixture)
 	writeReportScript(t, fixture, scriptStep("user", prompt, "", toolResponse("needs-approval", "write_file", map[string]any{
-		"path": "unapproved.txt", "content": "blocked until approved",
+		"path": "unapproved.txt", "content": "blocked until approved", "hand_id": "local",
 	})))
 	mind, _ := startReportMind(t, binaries, fixture)
 	owner := startReportFace(t, binaries, fixture, "face-a")

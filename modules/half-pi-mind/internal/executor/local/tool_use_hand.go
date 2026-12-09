@@ -12,8 +12,9 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "hand", Destructive: true},
 		Name:        "use_hand",
-		Description: "在指定 Hand 上执行工具。若不指定 hand_id，使用 select_hand 设置的默认 Hand。",
+		Description: "在指定 Hand 上执行工具。若不指定 hand_id，使用当前会话默认 Hand。",
 		OwnsConfirm: true,
 		Parameters: &executor.ObjectSchema{
 			Properties: []executor.PropertySchema{
@@ -31,7 +32,8 @@ func init() {
 	})
 }
 
-type handCallOptions struct {
+// HandCallOptions 描述一次发送给目标 Hand 的工具调用。
+type HandCallOptions struct {
 	Tool          string         `json:"tool"`
 	Args          map[string]any `json:"args"`
 	HandID        string         `json:"hand_id"`
@@ -39,10 +41,11 @@ type handCallOptions struct {
 	TimeoutMs     int            `json:"timeout_ms"`
 	Background    bool           `json:"background"`
 	TaskTimeoutMs int64          `json:"task_timeout_ms"`
+	Purpose       string         `json:"-"`
 }
 
 func executeUseHand(ctx context.Context, args json.RawMessage) *executor.ToolResult {
-	var params handCallOptions
+	var params HandCallOptions
 	decoder := json.NewDecoder(bytes.NewReader(args))
 	decoder.UseNumber()
 	if err := decoder.Decode(&params); err != nil {
@@ -58,5 +61,5 @@ func executeUseHand(ctx context.Context, args json.RawMessage) *executor.ToolRes
 		return &executor.ToolResult{Error: "args 参数必须是对象"}
 	}
 
-	return executeDeviceTool(ctx, remoteBridgeFromContext(ctx), params)
+	return executeDeviceTool(ctx, RemoteBridgeFromContext(ctx), params)
 }

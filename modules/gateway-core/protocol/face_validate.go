@@ -2003,6 +2003,9 @@ func validateFaceEventCorrelation(v FaceEvent) error {
 }
 
 func validateApprovalRequest(v ApprovalRequest) error {
+	if v.TargetNode != "" && (!validFaceReportID(v.TargetNode, 512) || v.RunID == "" || v.Delegation != nil) {
+		return fmt.Errorf("invalid target node for approval")
+	}
 	if err := requireFields(v.ApprovalID, "approval_id", v.ConversationID, "conversation_id", v.Tool, "tool", v.Reason, "reason", v.ArgsDigest, "args_digest"); err != nil {
 		return err
 	}

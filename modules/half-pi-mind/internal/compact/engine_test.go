@@ -345,3 +345,31 @@ func newTestUUIDv7(t *testing.T) string {
 	}
 	return id.String()
 }
+
+func TestEngineDispatchesHotPrefixSummary(t *testing.T) {
+	db, sessionID := newEngineStore(t)
+	cfg := engineRuntimeConfig()
+	cfg.SummaryProviderID, cfg.SummaryModelID = cfg.MainProviderID, cfg.MainModelID
+	environment := &mutableEnvironment{snapshot: EnvironmentSnapshot{
+		System: "main system", Tools: []llm.ToolDef{{Name: "example"}}, Revision: 1, Digest: "env-hot",
+	}}
+	provider := providerFunc(func(_ context.Context, request *llm.LLMRequest) (*llm.LLMResponse, error) {
+		if request.System != "main system" || len(request.Tools) != 1 || request.Tools[0].Name != "example" ||
+			len(request.Messages) != 3 || !strings.HasPrefix(request.Messages[0].Content, "first context ") ||
+			!strings.HasPrefix(request.Messages[1].Content, "first response ") ||
+			request.Messages[2].Content != hotPrefixSummaryInstruction {
+			t.Fatalf("provider did not receive the selected hot prefix: %+v", request)
+		}
+		return &llm.LLMResponse{Content: `{"summary":"stable summary"}`}, nil
+	})
+	engine, err := New(cfg, provider, db, environment, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := engine.Compact(t.Context(), CompactRequest{
+		SessionID: sessionID, RequestID: newTestUUIDv7(t), Principal: "repl", Target: DefaultTarget{}, Trigger: TriggerManual,
+	})
+	if err != nil || result.ToSeq != 2 || result.GenerationMode != "full" {
+		t.Fatalf("compact with hot prefix = %+v, %v", result, err)
+	}
+}

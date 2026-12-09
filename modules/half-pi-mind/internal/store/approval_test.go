@@ -28,6 +28,7 @@ func TestApprovalAuditLifecycleStoresIdentityWithoutRawArgs(t *testing.T) {
 	s := newTestStore(t)
 	now := time.Date(2026, 7, 19, 10, 0, 0, 0, time.UTC)
 	record := testApprovalRecord("approval-1", now)
+	record.Request.TargetNode = "target-hand"
 	const rawSecret = "top-secret-command-argument"
 	record.Request.ArgsDigest = approval.ArgsDigest(json.RawMessage(`{"command":"` + rawSecret + `"}`))
 	if err := s.CreateApproval(record); err != nil {
@@ -47,7 +48,8 @@ func TestApprovalAuditLifecycleStoresIdentityWithoutRawArgs(t *testing.T) {
 		t.Fatalf("LookupApproval = %+v, %t, %v", got, found, err)
 	}
 	if got.Status != approval.StatusResolved || got.Decision != resolution.Decision || got.Actor != resolution.Actor ||
-		got.ResolutionReason != resolution.Reason || !got.ResolvedAt.Equal(resolution.ResolvedAt) {
+		got.ResolutionReason != resolution.Reason || !got.ResolvedAt.Equal(resolution.ResolvedAt) ||
+		got.Request.TargetNode != record.Request.TargetNode {
 		t.Fatalf("resolved audit = %+v", got)
 	}
 	if err := s.FinishApproval(record.Request.ApprovalID, approval.StatusResolved, resolution); err == nil {

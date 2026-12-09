@@ -26,6 +26,14 @@ const (
 // MaxInvocationPurposeBytes 限制单个工具调用用途投影的 UTF-8 字节数。
 const MaxInvocationPurposeBytes = 1024
 
+type backgroundExecutionContextKey struct{}
+
+// IsBackgroundExecution 报告当前调用是否由 ToolRuntime 以冻结的持久后台契约执行。
+func IsBackgroundExecution(ctx context.Context) bool {
+	background, _ := ctx.Value(backgroundExecutionContextKey{}).(bool)
+	return background
+}
+
 // BackgroundContract 描述后台任务执行契约。
 type BackgroundContract struct {
 	TaskTimeout time.Duration
@@ -45,6 +53,8 @@ type Invocation struct {
 	Purpose           string
 	PurposeIncomplete bool
 	RiskLabels        []string
+	// ValidateTransformed 检查调用方绑定的参数是否在冻结前被变换。
+	ValidateTransformed func(Invocation) error
 }
 
 // FrozenInvocation 是规范化、校验并冻结的工具调用。
@@ -361,6 +371,12 @@ func (rt *ToolRuntime) prepareWithTool(ctx context.Context, inv Invocation, tool
 		rt.publishInvocationDenied(ctx, prepared, "freeze_error", false)
 		return nil, failedResult(err.Error(), "freeze_error")
 	}
+	if inv.ValidateTransformed != nil {
+		if err := inv.ValidateTransformed(prepared); err != nil {
+			rt.publishInvocationDenied(ctx, prepared, "bound_args_changed", false)
+			return nil, failedResult(err.Error(), "bound_args_changed")
+		}
+	}
 	frozen := freezeNormalized(prepared, tool, policyDefinition, rt.catalog, version)
 	if digest != nil {
 		approvalDigest, digestErr := digest(cloneFrozenInvocation(frozen))
@@ -530,6 +546,7 @@ func (rt *ToolRuntime) executeTool(ctx context.Context, tool Tool, frozen Frozen
 		defer cancel()
 	}
 	execCtx = WithLifecycleMeta(execCtx, frozen.Meta)
+	execCtx = context.WithValue(execCtx, backgroundExecutionContextKey{}, frozen.Background != nil)
 	execCtx = context.WithValue(execCtx, invocationPurposeContextKey{}, invocationPurpose{
 		text: frozen.Purpose, incomplete: frozen.PurposeIncomplete,
 	})
@@ -739,7 +756,11 @@ func validateResultBlocks(blocks []ResultBlock) error {
 		return fmt.Errorf("result blocks exceed %d items", MaxResultBlocks)
 	}
 	for _, block := range blocks {
-		if block.Kind != ResultBlockDiff && block.Kind != ResultBlockFileList {
+		if block.Kind == ResultBlockFileObservation {
+			if _, ok := ParseFileObservationBlock(block); !ok {
+				return fmt.Errorf("invalid file observation block")
+			}
+		} else if block.Kind != ResultBlockDiff && block.Kind != ResultBlockFileList {
 			return fmt.Errorf("unknown result block kind %q", block.Kind)
 		}
 		if !utf8.ValidString(block.Title) || len(block.Title) > 1024 || !utf8.ValidString(block.Content) || len(block.Content) > MaxResultBlockBytes {
@@ -1027,25 +1048,41 @@ func decodeInvocationArgs(toolName string, raw json.RawMessage) (map[string]any,
 }
 
 func validateObjectSchema(tool Tool, args map[string]any) error {
-	if tool.Parameters == nil {
+	return validateSchemaObject("tool "+tool.Name, tool.Parameters, args)
+}
+
+func validateSchemaObject(label string, schema *ObjectSchema, args map[string]any) error {
+	if schema == nil {
 		return nil
 	}
-	properties := make(map[string]string, len(tool.Parameters.Properties))
-	for _, property := range tool.Parameters.Properties {
-		properties[property.Name] = property.Type
+	properties := make(map[string]PropertySchema, len(schema.Properties))
+	for _, property := range schema.Properties {
+		properties[property.Name] = property
 	}
-	for _, required := range tool.Parameters.Required {
+	for _, required := range schema.Required {
 		if _, exists := args[required]; !exists {
-			return fmt.Errorf("tool %s missing required argument %q", tool.Name, required)
+			return fmt.Errorf("%s missing required argument %q", label, required)
 		}
 	}
 	for name, value := range args {
-		typ, exists := properties[name]
+		property, exists := properties[name]
 		if !exists {
-			return fmt.Errorf("tool %s has unknown argument %q", tool.Name, name)
+			return fmt.Errorf("%s has unknown argument %q", label, name)
 		}
-		if !matchesJSONType(value, typ) {
-			return fmt.Errorf("tool %s argument %q must be %s", tool.Name, name, typ)
+		if !matchesJSONType(value, property.Type) {
+			return fmt.Errorf("%s argument %q must be %s", label, name, property.Type)
+		}
+		if property.Type == "array" && property.Items != nil {
+			for i, item := range value.([]any) {
+				itemLabel := fmt.Sprintf("%s %s[%d]", label, name, i)
+				object, ok := item.(map[string]any)
+				if !ok {
+					return fmt.Errorf("%s must be object", itemLabel)
+				}
+				if err := validateSchemaObject(itemLabel, property.Items, object); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

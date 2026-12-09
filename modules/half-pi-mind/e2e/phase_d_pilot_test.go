@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
@@ -88,6 +89,9 @@ func TestDelegationPilotComparisonRealProcessE2E(t *testing.T) {
 	}
 	writePilotConfig(t, fixture, model.server.URL, principal, trials)
 	db := openReportTestDB(t, fixture.database)
+	if _, err := db.Exec(`DELETE FROM llm_models; DELETE FROM llm_providers`); err != nil {
+		t.Fatal(err)
+	}
 	mind, ready := startReportMind(t, binaries, fixture)
 	hands := startPilotHands(t, binaries, fixture, ready, builds)
 	owner := startDelegationFace(t, binaries, fixture, "face-a")
@@ -522,7 +526,8 @@ func (m *pilotModel) serve(t *testing.T, w http.ResponseWriter, r *http.Request)
 		return
 	}
 	step := steps[0]
-	contentMatches := step.expect == "" || last.Content == step.expect
+	contentMatches := step.expect == "" || last.Content == step.expect ||
+		(last.Role == string(llm.RoleUser) && llm.StripContextBlocks(last.Content) == step.expect)
 	if step.directHand != "" {
 		contentMatches = pilotDirectEvidence(last.Content, step.directHand, step.expect)
 	}

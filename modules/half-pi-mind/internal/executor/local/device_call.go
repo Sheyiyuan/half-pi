@@ -12,14 +12,23 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 )
 
-func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCallOptions) (toolResult *executor.ToolResult) {
-	if bridge == nil || bridge.Authority == nil || bridge.Runs == nil || bridge.Hub == nil || bridge.ActiveHand == nil || bridge.PrepareRemote == nil {
+// ExecuteWorkspaceToolOnHand 通过 Mind ToolRuntime 审批绑定到指定 Hand 的工作环境调用。
+func ExecuteWorkspaceToolOnHand(ctx context.Context, bridge *RemoteBridge, params HandCallOptions) *executor.ToolResult {
+	if params.HandID == "" {
+		return &executor.ToolResult{Error: "工作环境工具需要已解析的 Hand ID"}
+	}
+	return executeDeviceTool(ctx, bridge, params)
+}
+
+func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCallOptions) (toolResult *executor.ToolResult) {
+	if bridge == nil || bridge.Authority == nil || bridge.Runs == nil || bridge.Hub == nil || bridge.PrepareRemote == nil {
 		return &executor.ToolResult{Error: "远程执行系统未初始化"}
 	}
 	sessionID := ""
@@ -36,11 +45,11 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	}
 	// 1. 确定目标 Hand
 	handID := params.HandID
-	if handID == "" {
+	if handID == "" && bridge.ActiveHand != nil {
 		handID = bridge.ActiveHand()
 	}
 	if handID == "" {
-		return &executor.ToolResult{Error: "未指定 Hand 且没有默认 Hand。请先用 select_hand 设置，或用 list_hands 查看可用设备。"}
+		return &executor.ToolResult{Error: "未指定 Hand 且没有默认 Hand。请用 hand(action=select) 设置，或用 hand(action=list) 查看可用设备。"}
 	}
 
 	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
@@ -49,6 +58,19 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	}
 	if step.DelegationID != "" && (peer.Info == nil || corelifecycle.HashString(peer.Info.WorkDir) != step.WorkspaceDigest) {
 		return deviceCallFailure(remoteexec.ErrDeviceWorkspaceChanged)
+	}
+
+	binding, advertised, err := bridge.Authority.BindDeviceTool(ctx, peer, params.Tool)
+	if err != nil {
+		return deviceCallFailure(err)
+	}
+	if params.Tool == "exec_command" && advertised == nil {
+		if name, translated, legacy, mapErr := bindLegacyCommand(ctx, bridge.Authority, peer, params.Args); mapErr != nil {
+			return &executor.ToolResult{Error: mapErr.Error()}
+		} else if legacy != nil {
+			params.Tool, binding, advertised = name, translated, legacy
+			delete(params.Args, "shell")
+		}
 	}
 
 	// 2. 生成完整执行摘要，再进入 conversation 级审批。
@@ -67,9 +89,17 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 		toolResult.CompactFacts = append(toolResult.CompactFacts, fact)
 	}()
 	cleanArgs, _ := json.Marshal(params.Args)
+	tty := tools.IsTTYCommand(params.Tool, cleanArgs)
+	if params.Background && tty {
+		return &executor.ToolResult{Error: tools.DurableTTYError}
+	}
 	timeoutMs := params.TimeoutMs
 	if timeoutMs <= 0 {
 		timeoutMs = 30000
+		if params.Tool == "exec_command" || params.Tool == "write_stdin" {
+			// 最大 yield 为 30 秒，额外留出 RPC 往返和终态提交时间。
+			timeoutMs += 3000
+		}
 	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	rpc := protocol.RPC{RunID: runID, Tool: params.Tool, Args: params.Args}
@@ -85,18 +115,55 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 		}
 		rpc.Background = &protocol.RPCBackgroundOptions{TaskID: runID, MaxRuntimeMS: params.TaskTimeoutMs}
 	}
-	binding, advertised, err := bridge.Authority.BindDeviceTool(ctx, peer, params.Tool)
-	if err != nil {
-		return deviceCallFailure(err)
-	}
 	if advertised == nil && (requestctx.Auxiliary(ctx) || step.DelegationID != "") {
 		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
+	}
+	if params.Tool == "read_file" && params.Args["workspace_instructions"] == true {
+		if advertised == nil {
+			return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
+		}
+		props, _ := advertised.Parameters["properties"].(map[string]any)
+		if _, supported := props["workspace_instructions"]; !supported {
+			return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
+		}
 	}
 	definition, knownContract, err := remoteToolDefinition(bridge, params.Tool, advertised)
 	if err != nil {
 		return deviceCallFailure(err)
 	}
-	forceApproval := remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	// 远程观测与 Mind 本机隔离，即使 Hand ID 恰好是 local。
+	fileNode := handID
+	if handID == "local" {
+		fileNode = "hand:local"
+	}
+	write := params.Tool == "edit_file" || params.Tool == "write_file"
+	if write && (bridge.FileGuard == nil || !knownContract) {
+		return &executor.ToolResult{Error: "目标 Hand 的文件写入守卫不可用"}
+	}
+	var recordObservation func(string, string, executor.FileObservation)
+	if bridge.FileGuard != nil && (write || params.Tool == "read_file" && !requestctx.Auxiliary(ctx)) {
+		recordObservation = bridge.FileGuard.FileObservationRecorder()
+		cleanArgs, err = bridge.FileGuard.PrepareFileWriteGuard(fileNode, params.Tool, cleanArgs)
+		if err != nil {
+			return &executor.ToolResult{Error: err.Error()}
+		}
+	}
+	// 先完成远程结果生命周期，再提取有效观测；所有返回路径都剥离内部块。
+	defer func() {
+		if toolResult == nil {
+			return
+		}
+		var observations []executor.FileObservation
+		toolResult.Blocks, observations = executor.StripInternalBlocks(toolResult.Blocks)
+		if recordObservation != nil && toolResult.Success && len(observations) == 1 && !params.Background {
+			path, _ := params.Args["path"].(string)
+			recordObservation(fileNode, path, observations[0])
+		}
+	}()
+	forceApproval := tty || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	if requestctx.Auxiliary(ctx) && forceApproval {
+		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
+	}
 	var digest string
 	var confirmation approval.CheckResult
 	meta, ok := executor.LifecycleMetaFromContext(ctx)
@@ -105,6 +172,11 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	} else {
 		meta = corelifecycle.NewMeta(corelifecycle.SourceMind).WithNode("mind")
 	}
+	purpose := params.Purpose
+	if purpose == "" {
+		purpose = "remote execution via Hand"
+	}
+	purpose, purposeIncomplete := executor.ProjectPurpose(purpose, executor.MaxInvocationPurposeBytes)
 	var background *executor.BackgroundContract
 	if params.Background {
 		background = &executor.BackgroundContract{TaskTimeout: time.Duration(params.TaskTimeoutMs) * time.Millisecond}
@@ -112,7 +184,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	remotePrepared, terminal := bridge.PrepareRemote(ctx, executor.Invocation{
 		Meta: meta, Tool: params.Tool, Args: cleanArgs, TargetNode: handID, RunID: runID,
 		Timeout: timeout, Background: background, ForceUserApproval: forceApproval,
-		Purpose: "remote execution via Hand",
+		Purpose: purpose, PurposeIncomplete: purposeIncomplete,
 	}, definition, func(frozen executor.FrozenInvocation) (string, error) {
 		var frozenArgs map[string]any
 		decoder := json.NewDecoder(bytes.NewReader(frozen.Args))
@@ -148,11 +220,14 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 			return true
 		})
 		defer unbindProgress()
-		defer func() { toolResult = completeRemoteLifecycle(remotePrepared, toolResult) }()
+		defer func() { toolResult = completeRemoteLifecycle(context.WithoutCancel(ctx), remotePrepared, toolResult) }()
 	}
 	blocked, reason := confirmation.Blocked, confirmation.Reason
 	if digest == "" {
 		digest, _ = protocol.RPCApprovalDigest(rpc, handID)
+	}
+	if blocked && requestctx.Auxiliary(ctx) {
+		return &executor.ToolResult{Error: reason}
 	}
 	if !blocked {
 		if err := bridge.Authority.RevalidateDeviceTool(ctx, binding); err != nil {
@@ -166,6 +241,14 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 	}
 	now := time.Now()
 	deadline := now.Add(timeout + cancelAckTimeout)
+	if requestctx.Auxiliary(ctx) {
+		if end, hasDeadline := ctx.Deadline(); hasDeadline && end.Before(deadline) {
+			deadline = end
+		}
+		if !deadline.After(now) {
+			return &executor.ToolResult{Error: context.DeadlineExceeded.Error()}
+		}
+	}
 	rpc.DeadlineAt = deadline.UnixMilli()
 
 	// 3. 创建 run 并发送 RPC
@@ -267,12 +350,19 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params handCal
 		}
 		return remoteRunResult(bridge, runID, handID, timeout)
 	}
-	notifyRunStarted(ctx, runID)
+	if !requestctx.Auxiliary(ctx) {
+		notifyRunStarted(ctx, runID)
+	}
 
 	// 5. 等待终态；后台启动通过 task 协议对账，不使用前台 rpc_cancel。
 	select {
 	case <-done:
 	case <-operationCtx.Done():
+		if requestctx.Auxiliary(ctx) {
+			// 只读辅助 RPC 自带 Hand deadline，不等待取消往返。
+			_ = bridge.Runs.MarkTimedOut(runID)
+			return &executor.ToolResult{Error: operationCtx.Err().Error()}
+		}
 		if params.Background {
 			if ctx.Err() != nil {
 				return cancelBackgroundStart(bridge, runID, sessionID)
@@ -378,7 +468,7 @@ func remoteNeedsConfirmation(requested, background, knownLocally bool) bool {
 	return requested || background || !knownLocally
 }
 
-func completeRemoteLifecycle(prepared *executor.PreparedExternal, toolResult *executor.ToolResult) *executor.ToolResult {
+func completeRemoteLifecycle(ctx context.Context, prepared *executor.PreparedExternal, toolResult *executor.ToolResult) *executor.ToolResult {
 	if prepared == nil {
 		return toolResult
 	}
@@ -395,7 +485,7 @@ func completeRemoteLifecycle(prepared *executor.PreparedExternal, toolResult *ex
 			output = toolResult.Error
 		}
 	}
-	completed := prepared.Complete(context.Background(), executor.Result{
+	completed := prepared.Complete(ctx, executor.Result{
 		ExecutionOutcome: outcome, DeliveryOutcome: corelifecycle.OutcomeSucceeded,
 		Output: output, Data: toolResult.Data, Blocks: append([]executor.ResultBlock(nil), toolResult.Blocks...), ErrorCode: errorCode,
 	})

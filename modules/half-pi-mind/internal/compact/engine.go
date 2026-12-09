@@ -14,6 +14,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/reports"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
@@ -91,6 +92,7 @@ func (e *Engine) Compact(ctx context.Context, request CompactRequest) (CompactRe
 	if err != nil {
 		return CompactResult{}, e.fail(ctx, request, startedAt, rangePlan{}, compactError(ErrInternal, err))
 	}
+	environment.mainRequest = &currentRequest
 	beforeTokens := e.estimator.EstimateRequest(currentRequest)
 	evaluator := e.candidateEvaluator(ctx, snapshot, active, request, environment)
 	activeToSeq := 0
@@ -112,7 +114,7 @@ func (e *Engine) Compact(ctx context.Context, request CompactRequest) (CompactRe
 		return CompactResult{}, e.fail(ctx, request, startedAt, plan, err)
 	}
 
-	candidate, summaryRequest, err := e.prepareCandidate(snapshot, active, request, plan)
+	candidate, summaryRequest, err := e.prepareCandidate(snapshot, active, request, plan, environment)
 	if err != nil {
 		return CompactResult{}, e.fail(ctx, request, startedAt, plan, err)
 	}
@@ -237,6 +239,7 @@ func (e *Engine) Status(ctx context.Context, request CompactStatusRequest) (Comp
 	if err != nil {
 		return CompactStatus{}, compactError(ErrInternal, err)
 	}
+	environment.mainRequest = &view
 	status := CompactStatus{
 		Enabled: e.cfg.Enabled && e.cfg.MainContextWindow > 0, Automatic: e.cfg.Automatic,
 		OperationState: request.OperationState, ContextVersion: uint64(snapshot.Runtime.HistoryViewGeneration),
@@ -370,7 +373,7 @@ func (e *Engine) ClearAutomaticPending(ctx context.Context, sessionID string, pe
 func (e *Engine) candidateEvaluator(ctx context.Context, snapshot store.CompactSnapshot, active *store.ContextSummary, request CompactRequest, environment EnvironmentSnapshot) candidateEvaluator {
 	return func(toSeq int) (candidateCost, error) {
 		mode, parent, summaryRequest, required, blocker, err := e.summaryInputForRange(
-			snapshot.Messages, active, snapshot.Runtime.ActiveSummaryID != "", request.Target, toSeq)
+			snapshot.Messages, active, snapshot.Runtime.ActiveSummaryID != "", request.Target, toSeq, environment)
 		if err != nil {
 			return candidateCost{}, err
 		}
@@ -393,10 +396,32 @@ func (e *Engine) candidateEvaluator(ctx context.Context, snapshot store.CompactS
 	}
 }
 
-func (e *Engine) summaryInputForRange(messages []store.Message, active *store.ContextSummary, hasActive bool, target Target, toSeq int) (string, *store.ContextSummary, llm.LLMRequest, int64, ErrorCode, error) {
+func (e *Engine) summaryInputForRange(messages []store.Message, active *store.ContextSummary, hasActive bool, target Target, toSeq int, environment EnvironmentSnapshot) (string, *store.ContextSummary, llm.LLMRequest, int64, ErrorCode, error) {
+	if toSeq < 1 || toSeq > len(messages) {
+		return "", nil, llm.LLMRequest{}, 0, ErrInternal, compactError(ErrInternal, fmt.Errorf("invalid summary range"))
+	}
 	_, explicitRebase := target.(RebaseTarget)
 	compatible := active != nil && active.ProjectionVersion == ProjectionVersion && active.PolicyVersion == e.cfg.PolicyVersion &&
 		active.Profile == e.cfg.Profile && active.ToSeq < toSeq && !explicitRebase
+	mode := "full"
+	if hasActive || explicitRebase {
+		mode = "rebase"
+	}
+	if environment.System != "" && e.cfg.MainProviderID == e.cfg.SummaryProviderID && e.cfg.MainModelID == e.cfg.SummaryModelID &&
+		(compatible || active == nil) {
+		hot, reusable, err := buildHotPrefixSummaryRequest(e.cfg, environment, messages[:toSeq], active)
+		if err != nil {
+			return "", nil, llm.LLMRequest{}, 0, ErrInternal, compactError(ErrInternal, err)
+		}
+		if reusable {
+			if required := e.estimator.EstimateRequest(hot); required <= e.cfg.SummaryInputBudget() {
+				if compatible {
+					return "incremental", active, hot, required, "", nil
+				}
+				return mode, nil, hot, required, "", nil
+			}
+		}
+	}
 	if compatible {
 		incremental, err := buildIncrementalSummaryRequest(e.cfg, messages, *active, toSeq)
 		if err != nil {
@@ -418,10 +443,6 @@ func (e *Engine) summaryInputForRange(messages []store.Message, active *store.Co
 		}
 		return "incremental", active, llm.LLMRequest{}, min64(incrementalTokens, fullTokens), ErrIncrementTooLarge, nil
 	}
-	mode := "full"
-	if hasActive || explicitRebase {
-		mode = "rebase"
-	}
 	candidate := store.ContextSummary{FromSeq: 1, ToSeq: toSeq, ProjectionVersion: ProjectionVersion,
 		PolicyVersion: e.cfg.PolicyVersion, Profile: e.cfg.Profile, GenerationMode: mode}
 	full, err := buildFullSummaryRequest(e.cfg, messages, candidate)
@@ -435,9 +456,9 @@ func (e *Engine) summaryInputForRange(messages []store.Message, active *store.Co
 	return mode, nil, full, tokens, "", nil
 }
 
-func (e *Engine) prepareCandidate(snapshot store.CompactSnapshot, active *store.ContextSummary, request CompactRequest, plan rangePlan) (store.ContextSummary, llm.LLMRequest, error) {
+func (e *Engine) prepareCandidate(snapshot store.CompactSnapshot, active *store.ContextSummary, request CompactRequest, plan rangePlan, environment EnvironmentSnapshot) (store.ContextSummary, llm.LLMRequest, error) {
 	mode, parent, summaryRequest, _, blocker, err := e.summaryInputForRange(
-		snapshot.Messages, active, snapshot.Runtime.ActiveSummaryID != "", request.Target, plan.ToSeq)
+		snapshot.Messages, active, snapshot.Runtime.ActiveSummaryID != "", request.Target, plan.ToSeq, environment)
 	if err != nil {
 		return store.ContextSummary{}, llm.LLMRequest{}, err
 	}
@@ -485,6 +506,10 @@ func (e *Engine) mainRequest(ctx context.Context, messages []store.Message, acti
 	if err != nil {
 		return llm.LLMRequest{}, err
 	}
+	for i := range view {
+		view[i].ContextBlocks, _ = reports.SplitModelContextBlock(view[i].ContextBlocks)
+	}
+	llm.MaterializeContextBlocks(view)
 	return llm.LLMRequest{
 		System: environment.System, Messages: view, Tools: append([]llm.ToolDef(nil), environment.Tools...),
 		MaxTokens: minInt(e.cfg.MainMaxTokens, int(e.cfg.ReservedOutputTokens)),

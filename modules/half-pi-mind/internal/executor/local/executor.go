@@ -42,7 +42,7 @@ func NewWithCatalog(catalog *executor.Catalog, bridge ...*RemoteBridge) *LocalEx
 	}
 }
 
-// SetSkills 绑定技能仓库，由 view_skill / list_skills 通过上下文读取。
+// SetSkills 绑定技能仓库，由 view_skill 通过上下文读取。
 func (e *LocalExecutor) SetSkills(s *skill.Store) {
 	e.skills = s
 }

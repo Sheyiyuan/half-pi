@@ -3,6 +3,7 @@ package agentcore
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
@@ -81,10 +83,22 @@ func (provider *captureProvider) Chat(_ context.Context, request *llm.LLMRequest
 	return &llm.LLMResponse{Content: "done", Usage: llm.Usage{InputTokens: 80}}, nil
 }
 
+type compactBudgetFunc func(context.Context, BudgetObservation) (bool, error)
+
+func (f compactBudgetFunc) ObserveModelBudget(ctx context.Context, observation BudgetObservation) (bool, error) {
+	return f(ctx, observation)
+}
+
 func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
+	t.Run("manual compact before turn", func(t *testing.T) { testChatWithCompactedContext(t, false) })
+	t.Run("automatic compact before dispatch", func(t *testing.T) { testChatWithCompactedContext(t, true) })
+}
+
+func testChatWithCompactedContext(t *testing.T, automatic bool) {
 	db, sessionID := newContextTestStore(t)
 	if err := db.AppendMessages(sessionID, 0, []store.Message{
-		{Role: "user", Content: strings.Repeat("old question ", 200), RequestID: "old-1", Seq: 1},
+		{Role: "user", Content: strings.Repeat("old question ", 200), ContextBlocks: runtimeContextBlock(RuntimeContextSnapshot{SecurityMode: "normal", HandStatus: "none"}, nil) + "\n\n" +
+			workspaceInstructionsBlock(RuntimeContextSnapshot{WorkspaceInstructions: "workspace text", WorkspaceInstructionsDigest: corelifecycle.HashString("workspace text")}, nil), RequestID: "old-1", Seq: 1},
 		{Role: "assistant", Content: strings.Repeat("old answer ", 200), RequestID: "old-1", Seq: 2},
 		{Role: "user", Content: "recent question", RequestID: "old-2", Seq: 3},
 		{Role: "assistant", Content: "recent answer", RequestID: "old-2", Seq: 4},
@@ -105,14 +119,6 @@ func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	requestID, _ := uuid.NewV7()
-	if _, err := engine.Compact(context.Background(), compact.CompactRequest{
-		SessionID: sessionID, RequestID: requestID.String(), Principal: "test",
-		Target: compact.DefaultTarget{}, Trigger: compact.TriggerManual,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
 	mainProvider := &captureProvider{}
 	core, err := New(mainProvider, &stubExecutor{})
 	if err != nil {
@@ -121,9 +127,52 @@ func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 	if err := core.SetStore(db, sessionID); err != nil {
 		t.Fatal(err)
 	}
+	file := filepath.Join(t.TempDir(), "observed.txt")
+	if err := os.WriteFile(file, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fileArgs := fileGuardArgs(t, map[string]any{"path": file})
+	editArgs := fileGuardArgs(t, map[string]any{"path": file, "old_string": "before", "new_string": "after"})
+	if read := core.ExecuteTool(context.Background(), "read_file", fileArgs); !read.Success {
+		t.Fatalf("initial read = %+v", read)
+	}
+	if _, err := core.PrepareFileWriteGuard(localFileNode, "edit_file", editArgs); err != nil {
+		t.Fatal(err)
+	}
+	requestID, _ := uuid.NewV7()
+	compress := func(ctx context.Context) error {
+		_, err := engine.Compact(ctx, compact.CompactRequest{
+			SessionID: sessionID, RequestID: requestID.String(), Principal: "test",
+			Target: compact.DefaultTarget{}, Trigger: compact.TriggerManual,
+		})
+		return err
+	}
+	if automatic {
+		core.SetCompactRuntime(runtime, compactBudgetFunc(func(ctx context.Context, observation BudgetObservation) (bool, error) {
+			if observation.FirstRequest {
+				return true, compress(ctx)
+			}
+			return false, nil
+		}))
+	} else if err := compress(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	core.SetRuntimeContextProvider(func(context.Context) RuntimeContextSnapshot {
+		return RuntimeContextSnapshot{WorkspaceInstructions: "workspace text"}
+	})
 	ctx := requestctx.WithRequestID(context.Background(), "current-request")
 	if _, err := core.Chat(ctx, "current question"); err != nil {
 		t.Fatal(err)
+	}
+	if got := core.ExecuteTool(context.Background(), "edit_file", editArgs); got.Success || !strings.Contains(got.Error, "必须先调用 read_file") {
+		t.Fatalf("edit after compaction = %+v", got)
+	}
+	if read := core.ExecuteTool(context.Background(), "read_file", fileArgs); !read.Success {
+		t.Fatalf("fresh read = %+v", read)
+	}
+	if _, err := core.PrepareFileWriteGuard(localFileNode, "edit_file", editArgs); err != nil {
+		t.Fatalf("fresh read did not restore guard state: %v", err)
 	}
 	if mainProvider.request == nil || len(mainProvider.request.Messages) != 5 {
 		t.Fatalf("provider messages = %+v", mainProvider.request)
@@ -132,6 +181,9 @@ func TestChatUsesActiveSummaryViewAndKeepsRawHistoryAppendOnly(t *testing.T) {
 		mainProvider.request.Messages[1].Role != llm.RoleAssistant ||
 		!strings.Contains(mainProvider.request.Messages[1].Content, "old work summary") {
 		t.Fatalf("summary prefix = %+v", mainProvider.request.Messages[:2])
+	}
+	if newest := reportUserContent(mainProvider.request); !strings.Contains(newest, "<security_mode>normal</security_mode>") || !strings.Contains(newest, "workspace text") {
+		t.Fatalf("runtime context was not re-emitted after compaction: %q", newest)
 	}
 	for _, message := range mainProvider.request.Messages {
 		if strings.Contains(message.Content, "old question") || strings.Contains(message.Content, "old answer") {
@@ -256,7 +308,7 @@ func TestToolLoopRejectsBatchBeforeAnySideEffectWhenMinimumWillNotFit(t *testing
 		t.Fatal(err)
 	}
 	core.SetCompactRuntime(compact.RuntimeConfig{
-		MainProviderID: "main", MainModelID: "main", MainContextWindow: 1000,
+		MainProviderID: "main", MainModelID: "main", MainContextWindow: 1150,
 		MainMaxTokens: 128, ReservedOutputTokens: 128, ProviderMarginTokens: 64,
 	}, nil)
 	_, err = core.Chat(context.Background(), "run the batch")

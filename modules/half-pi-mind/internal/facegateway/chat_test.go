@@ -63,7 +63,7 @@ func (p *cancellingChatLLM) Chat(ctx context.Context, _ *llm.LLMRequest) (*llm.L
 func latestUserMessage(messages []llm.Message) string {
 	for index := len(messages) - 1; index >= 0; index-- {
 		if messages[index].Role == llm.RoleUser {
-			return messages[index].Content
+			return llm.StripContextBlocks(messages[index].Content)
 		}
 	}
 	return ""

@@ -54,6 +54,7 @@ type Request struct {
 	ConversationID    string
 	RequestID         string
 	RunID             string
+	TargetNode        string
 	Tool              string
 	Reason            string
 	ArgsDigest        string

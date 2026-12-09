@@ -15,32 +15,8 @@ import (
 
 const taskQueryTimeout = 10 * time.Second
 
-func init() {
-	executor.Register(executor.Tool{
-		Name: "get_hand_task", Description: "查询当前会话拥有的 Hand 后台任务；省略 task_id 时列出任务。",
-		Parameters: &executor.ObjectSchema{Properties: []executor.PropertySchema{
-			{Name: "task_id", Type: "string", Description: "后台任务 ID；省略时列出当前会话任务"},
-		}},
-		Execute: getHandTask,
-	})
-	executor.Register(executor.Tool{
-		Name: "read_hand_task_log", Description: "按字节偏移读取当前会话拥有的 Hand 后台任务日志。",
-		Parameters: &executor.ObjectSchema{Properties: []executor.PropertySchema{
-			{Name: "task_id", Type: "string", Description: "后台任务 ID"},
-			{Name: "offset", Type: "integer", Description: "起始字节偏移，默认 0"},
-			{Name: "limit", Type: "integer", Description: "读取字节数，默认 4096，最大 65536"},
-		}, Required: []string{"task_id"}}, Execute: readHandTaskLog,
-	})
-	executor.Register(executor.Tool{
-		Name: "cancel_hand_task", Description: "取消当前会话拥有的 Hand 后台任务；不会触发第二次交互审批。",
-		Parameters: &executor.ObjectSchema{Properties: []executor.PropertySchema{
-			{Name: "task_id", Type: "string", Description: "后台任务 ID"},
-		}, Required: []string{"task_id"}}, Execute: cancelHandTask,
-	})
-}
-
 func taskDependencies(ctx context.Context) (*RemoteBridge, string, error) {
-	bridge := remoteBridgeFromContext(ctx)
+	bridge := RemoteBridgeFromContext(ctx)
 	if bridge == nil || bridge.Tasks == nil || bridge.SessionID == nil {
 		return nil, "", fmt.Errorf("后台任务系统未初始化")
 	}
@@ -158,6 +134,12 @@ func cancelHandTask(ctx context.Context, args json.RawMessage) *executor.ToolRes
 	bridge, sessionID, err := taskDependencies(ctx)
 	if err != nil {
 		return &executor.ToolResult{Error: err.Error()}
+	}
+	if requestctx.Source(ctx) == "face" {
+		access, bound, err := requestctx.CurrentAccess(ctx)
+		if err != nil || !bound || !access.Allows(sessionID, access.GroupID, protocol.FaceScopeSessionsRead, protocol.FaceScopeTasksRead, protocol.FaceScopeTasksCancel) {
+			return &executor.ToolResult{Error: "无权取消后台任务"}
+		}
 	}
 	var params struct {
 		TaskID string `json:"task_id"`

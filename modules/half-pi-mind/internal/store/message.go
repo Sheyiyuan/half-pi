@@ -21,6 +21,7 @@ type Message struct {
 	SessionID         string
 	Role              string
 	Content           string
+	ContextBlocks     string
 	RequestID         string
 	ToolID            string
 	ToolCalls         string
@@ -42,7 +43,7 @@ func (s *Store) GetContextMessages(sessionID string) ([]Message, error) {
 
 func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error) {
 	rows, err := s.db.Query(
-		`SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, seq, created_at
+		`SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, seq, created_at
 		 FROM messages WHERE session_id = ? ORDER BY seq`, sessionID,
 	)
 	if err != nil {
@@ -54,13 +55,32 @@ func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error
 	for rows.Next() {
 		var m Message
 		var ca string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &m.Seq, &ca); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ContextBlocks, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &m.Seq, &ca); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
 		m.CreatedAt = parseTime(ca)
 		messages = append(messages, m)
 	}
 	return messages, rows.Err()
+}
+
+// ReanchorPendingUserContext 在首次模型派发前为最新用户消息更新压缩后的环境块。
+func (s *Store) ReanchorPendingUserContext(ctx context.Context, sessionID string, seq int, requestID, previous, blocks string) error {
+	update, err := s.db.ExecContext(ctx, `UPDATE messages SET context_blocks = ?
+		WHERE session_id = ? AND seq = ? AND role = 'user' AND request_id = ? AND context_blocks = ?
+		AND seq = (SELECT history_generation FROM session_runtime WHERE session_id = ?)`,
+		blocks, sessionID, seq, requestID, previous, sessionID)
+	if err != nil {
+		return fmt.Errorf("更新用户消息环境块: %w", err)
+	}
+	count, err := update.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("确认环境块更新: %w", err)
+	}
+	if count != 1 {
+		return fmt.Errorf("用户消息环境块更新发生冲突")
+	}
+	return nil
 }
 
 // AppendMessages 在 expectedLastSeq 未变化时原子追加一个连续消息批次。
@@ -127,15 +147,15 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		return CompactPendingResult{}, fmt.Errorf("message sequence conflict: got %d, expected %d", lastSeq, expectedLastSeq)
 	}
 	stmt, err := tx.Prepare(`INSERT INTO messages
-		(session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return CompactPendingResult{}, fmt.Errorf("prepare append messages: %w", err)
 	}
 	defer stmt.Close()
 	outcomesSaved := false
 	for _, message := range messages {
-		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.RequestID, message.ToolID,
+		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.ContextBlocks, message.RequestID, message.ToolID,
 			message.ToolCalls, message.CompactProjection, boundedMessageReasoning(message), message.Seq); err != nil {
 			return CompactPendingResult{}, fmt.Errorf("append message: %w", err)
 		}
@@ -239,11 +259,11 @@ func (s *Store) GetMessagesBefore(sessionID string, beforeSeq, limit int) ([]Mes
 	if sessionID == "" || beforeSeq < 0 || limit <= 0 {
 		return nil, false, fmt.Errorf("invalid message page query")
 	}
-	query := `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
+	query := `SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
 		FROM messages WHERE session_id = ? ORDER BY seq DESC LIMIT ?`
 	args := []any{sessionID, limit + 1}
 	if beforeSeq > 0 {
-		query = `SELECT id, session_id, role, content, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
+		query = `SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq, created_at
 			FROM messages WHERE session_id = ? AND seq < ? ORDER BY seq DESC LIMIT ?`
 		args = []any{sessionID, beforeSeq, limit + 1}
 	}
@@ -256,7 +276,7 @@ func (s *Store) GetMessagesBefore(sessionID string, beforeSeq, limit int) ([]Mes
 	for rows.Next() {
 		var message Message
 		var createdAt string
-		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.RequestID,
+		if err := rows.Scan(&message.ID, &message.SessionID, &message.Role, &message.Content, &message.ContextBlocks, &message.RequestID,
 			&message.ToolID, &message.ToolCalls, &message.CompactProjection, &message.ReasoningContent, &message.Seq, &createdAt); err != nil {
 			return nil, false, fmt.Errorf("scan message page: %w", err)
 		}

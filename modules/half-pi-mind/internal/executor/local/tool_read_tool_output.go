@@ -13,6 +13,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "runtime", ReadOnly: true, Idempotent: true},
 		Name:        tooloutput.ReadToolName,
 		Description: "按字节分页读取当前会话的工具证据。使用结果的 next_offset 读下一页，直到 eof。",
 		Parameters: &executor.ObjectSchema{

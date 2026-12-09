@@ -672,6 +672,7 @@ type ApprovalRequest struct {
 	ConversationID    string                     `json:"conversation_id"`
 	RequestID         string                     `json:"request_id,omitempty"`
 	RunID             string                     `json:"run_id,omitempty"`
+	TargetNode        string                     `json:"target_node,omitempty"`
 	Tool              string                     `json:"tool"`
 	Reason            string                     `json:"reason"`
 	ArgsDigest        string                     `json:"args_digest"`
@@ -1078,6 +1079,8 @@ const (
 	ToolResultBlockDiff ToolResultBlockKind = "diff"
 	// ToolResultBlockFileList 表示严格 JSON 编码的目录候选数组。
 	ToolResultBlockFileList ToolResultBlockKind = "file_list"
+	// ToolResultBlockFileObservation 仅用于 Hand 与 Mind 间的前台 RPC 结果。
+	ToolResultBlockFileObservation ToolResultBlockKind = "file_observation"
 )
 
 // ToolResultBlock 是经过 ToolRuntime Transformer 和展示投影的语义结果块。

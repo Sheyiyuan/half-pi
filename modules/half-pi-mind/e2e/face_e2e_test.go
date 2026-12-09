@@ -149,6 +149,9 @@ func TestFaceAlphaRealProcessE2E(t *testing.T) {
 	awaitAccepted(t, faceA, markerRequestID, protocol.FaceOperationChat)
 	faceA.stop(t)
 	markerApproval := awaitApproval(t, faceC, markerRequestID, "write_file")
+	if markerApproval.TargetNode != handID {
+		t.Fatalf("approval target = %q, want %q", markerApproval.TargetNode, handID)
+	}
 	faceA = startHeadlessFace(t, binaries.face, fixture.workDir, fixture.home, fixture.faceConfig["face-a"], "face-a-3")
 	faceA.send(t, protocol.TypeFaceChat, protocol.FaceChat{
 		RequestID: markerRequestID, ConversationID: conversationID, Content: markerPrompt,
@@ -511,11 +514,10 @@ func scriptedFixture() string {
 			scriptStep("user", simplePrompt, "", map[string]any{
 				"content": simpleAnswer, "deltas": []string{"persisted ", "answer"},
 			}),
-			scriptStep("user", markerPrompt, "", toolResponse("list-hands", "list_hands", map[string]any{})),
-			scriptStep("tool", "", "list-hands", toolResponse("hand-info", "get_hand_info", map[string]any{"hand_id": handID})),
-			scriptStep("tool", "", "hand-info", toolResponse("marker-write", "use_hand", map[string]any{
-				"hand_id": handID, "tool": "write_file",
-				"args": map[string]any{"path": "remote-marker.txt", "content": "written by process e2e"},
+			scriptStep("user", markerPrompt, "", toolResponse("list-hands", "hand", map[string]any{"action": "list"})),
+			scriptStep("tool", "", "list-hands", toolResponse("hand-info", "hand", map[string]any{"action": "info", "hand_id": handID})),
+			scriptStep("tool", "", "hand-info", toolResponse("marker-write", "write_file", map[string]any{
+				"hand_id": handID, "path": "remote-marker.txt", "content": "written by process e2e",
 			})),
 			scriptStep("tool", "", "marker-write", map[string]any{"content": markerAnswer}),
 			scriptStep("user", cancelPrompt, "", toolResponse("cancel-run", "use_hand", map[string]any{
@@ -523,10 +525,9 @@ func scriptedFixture() string {
 				"args": map[string]any{"command": "printf process-progress; sleep 30"},
 			})),
 			scriptStep("tool", "", "cancel-run", map[string]any{"content": cancelAnswer}),
-			scriptStep("user", taskPrompt, "", toolResponse("background-run", "use_hand", map[string]any{
-				"hand_id": handID, "tool": "exec_command", "confirm": true, "background": true,
-				"task_timeout_ms": 30000,
-				"args":            map[string]any{"command": "while [ ! -f release-background ]; do sleep 0.05; done; printf background-done"},
+			scriptStep("user", taskPrompt, "", toolResponse("background-run", "exec_command", map[string]any{
+				"hand_id": handID, "durable": true, "task_timeout_ms": 30000,
+				"command": "while [ ! -f release-background ]; do sleep 0.05; done; printf background-done",
 			})),
 			scriptStep("tool", "", "background-run", map[string]any{"content": taskAnswer}),
 		},
@@ -580,7 +581,7 @@ id = %s
 work_dir = %s
 
 [hand.permission]
-allow_tools = ["write_file", "exec_command"]
+allow_tools = ["write_file", "exec_command", "write_stdin"]
 deny_tools = []
 
 [hand.limits]

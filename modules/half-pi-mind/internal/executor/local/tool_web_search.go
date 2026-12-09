@@ -13,6 +13,7 @@ import (
 
 func init() {
 	executor.Register(executor.Tool{
+		Annotations: executor.ToolAnnotations{Group: "runtime", ReadOnly: true, Idempotent: true},
 		Name:        "web_search",
 		Description: "搜索互联网并返回网页标题、URL 和摘要。需要阅读完整内容时，再对结果 URL 使用 web_fetch。",
 		Parameters: &executor.ObjectSchema{

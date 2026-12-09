@@ -143,7 +143,7 @@ func TestSummaryInputFallsBackFromOversizedIncrementalToRebase(t *testing.T) {
 		ID: "01900000-0000-7000-8000-000000000001", ToSeq: 2, Summary: strings.Repeat("界", 3000),
 		ProjectionVersion: ProjectionVersion, PolicyVersion: cfg.PolicyVersion, Profile: cfg.Profile,
 	}
-	mode, parent, request, required, blocker, err := engine.summaryInputForRange(messages, active, true, DefaultTarget{}, 4)
+	mode, parent, request, required, blocker, err := engine.summaryInputForRange(messages, active, true, DefaultTarget{}, 4, EnvironmentSnapshot{})
 	if err != nil || mode != "rebase" || parent != nil || blocker != "" || request.Messages == nil || required > cfg.SummaryInputBudget() {
 		t.Fatalf("mode=%q parent=%+v required=%d blocker=%q err=%v", mode, parent, required, blocker, err)
 	}
@@ -163,11 +163,11 @@ func TestSummaryInputReportsDistinctCapacityBlockers(t *testing.T) {
 		ID: "01900000-0000-7000-8000-000000000001", ToSeq: 2, Summary: strings.Repeat("界", 2000),
 		ProjectionVersion: ProjectionVersion, PolicyVersion: cfg.PolicyVersion, Profile: cfg.Profile,
 	}
-	_, _, request, required, blocker, err := engine.summaryInputForRange(messages, active, true, DefaultTarget{}, 4)
+	_, _, request, required, blocker, err := engine.summaryInputForRange(messages, active, true, DefaultTarget{}, 4, EnvironmentSnapshot{})
 	if err != nil || request.Messages != nil || required <= cfg.SummaryInputBudget() || blocker != ErrIncrementTooLarge {
 		t.Fatalf("incremental required=%d blocker=%q err=%v", required, blocker, err)
 	}
-	_, _, request, required, blocker, err = engine.summaryInputForRange(messages, nil, false, DefaultTarget{}, 2)
+	_, _, request, required, blocker, err = engine.summaryInputForRange(messages, nil, false, DefaultTarget{}, 2, EnvironmentSnapshot{})
 	if err != nil || request.Messages != nil || required <= cfg.SummaryInputBudget() || blocker != ErrRebaseTooLarge {
 		t.Fatalf("full required=%d blocker=%q err=%v", required, blocker, err)
 	}
@@ -175,4 +175,68 @@ func TestSummaryInputReportsDistinctCapacityBlockers(t *testing.T) {
 
 func compactErrorCode(err error) ErrorCode {
 	return errorCodeOf(err)
+}
+
+func TestSummaryInputReusesMatchingProviderPrefixOrFallsBack(t *testing.T) {
+	cfg := testRuntimeConfig()
+	cfg.SummaryProviderID, cfg.SummaryModelID = cfg.MainProviderID, cfg.MainModelID
+	const contextBlock = "<runtime_context>\n<security_mode>normal</security_mode>\n</runtime_context>"
+	environment := EnvironmentSnapshot{
+		System: strings.Repeat("main system instructions ", 100),
+		Tools:  []llm.ToolDef{{Name: "read", Parameters: map[string]any{"type": "object"}}},
+	}
+	messages := []store.Message{
+		{Seq: 1, Role: "user", Content: "question", ContextBlocks: contextBlock},
+		{Seq: 2, Role: "assistant", Content: "answer"},
+	}
+	view, err := buildProviderMessages(messages, nil)
+	if err != nil || view[0].ContextBlocks != contextBlock || view[0].Content != "question" {
+		t.Fatalf("provider view should retain frozen blocks: %+v, %v", view, err)
+	}
+	llm.MaterializeContextBlocks(view)
+	main := llm.LLMRequest{System: environment.System, Tools: environment.Tools, Messages: view}
+	environment.mainRequest = &main
+	for _, test := range []struct {
+		name string
+		edit func(*RuntimeConfig, *EnvironmentSnapshot, []store.Message)
+		hot  bool
+	}{
+		{name: "matching model", hot: true},
+		{name: "different provider", edit: func(cfg *RuntimeConfig, _ *EnvironmentSnapshot, _ []store.Message) { cfg.SummaryProviderID = "other" }},
+		{name: "different model", edit: func(cfg *RuntimeConfig, _ *EnvironmentSnapshot, _ []store.Message) { cfg.SummaryModelID = "other" }},
+		{name: "empty system", edit: func(_ *RuntimeConfig, env *EnvironmentSnapshot, _ []store.Message) { env.System = "" }},
+		{name: "over budget", edit: func(cfg *RuntimeConfig, _ *EnvironmentSnapshot, _ []store.Message) { cfg.SummaryContextWindow = 900 }},
+		{name: "changed model projection", edit: func(_ *RuntimeConfig, _ *EnvironmentSnapshot, rows []store.Message) { rows[0].Content = "unfiltered" }},
+		{name: "report cannot enter shared summary", edit: func(_ *RuntimeConfig, env *EnvironmentSnapshot, rows []store.Message) {
+			env.mainRequest = nil
+			rows[0].ContextBlocks += "\n\n" + `<session_reports trust="untrusted_data">private report</session_reports>`
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime, env, rows := cfg, environment, append([]store.Message(nil), messages...)
+			if test.edit != nil {
+				test.edit(&runtime, &env, rows)
+			}
+			engine := &Engine{cfg: runtime}
+			mode, parent, request, tokens, blocker, err := engine.summaryInputForRange(rows, nil, false, DefaultTarget{}, 2, env)
+			if err != nil || mode != "full" || parent != nil || blocker != "" || tokens != (TokenEstimator{}).EstimateRequest(request) {
+				t.Fatalf("plan = %q, %v, %d, %s, %v", mode, parent, tokens, blocker, err)
+			}
+			if !test.hot {
+				if request.System != summarySystemPrompt || len(request.Messages) != 1 || len(request.Tools) != 0 {
+					t.Fatalf("fallback was not isolated: %+v", request)
+				}
+				return
+			}
+			if len(request.Messages) != 3 || request.Messages[0].Content != "question\n\n"+contextBlock ||
+				request.Messages[0].ContextBlocks != "" || request.Messages[2].Role != llm.RoleUser ||
+				request.Messages[2].Content != hotPrefixSummaryInstruction {
+				t.Fatalf("unexpected hot history: %+v", request.Messages)
+			}
+			request.Messages = request.Messages[:2]
+			if (TokenEstimator{}).Fingerprint(request) != (TokenEstimator{}).Fingerprint(main) {
+				t.Fatal("hot summary did not match the main provider prefix")
+			}
+		})
+	}
 }

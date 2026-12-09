@@ -10,6 +10,7 @@ import (
 )
 
 func prepareResult(id string, blocks []executor.ResultBlock) (string, string) {
+	blocks, _ = executor.StripInternalBlocks(blocks)
 	projected := make([]protocol.ToolResultBlock, 0, len(blocks))
 	for _, block := range blocks {
 		projected = append(projected, protocol.ToolResultBlock{

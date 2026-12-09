@@ -89,3 +89,14 @@ func TestTaskLogProjectionRequiresTransparentAdmissionAndConnection(t *testing.T
 		}
 	}
 }
+
+func TestChatToolDisplayOmitsInternalFileObservation(t *testing.T) {
+	block := executor.NewFileObservationBlock(executor.FileObservation{
+		CanonicalPath: "/private/work/file", SHA256: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	view := projectChatToolOutput("read completed", "", []executor.ResultBlock{block})
+	expected := projectChatToolOutput("read completed", "", nil)
+	if len(view.Blocks) != 0 || view.OutputBytes != expected.OutputBytes || view.Digest != expected.Digest {
+		t.Fatalf("internal file observation affected Face projection: %+v", view)
+	}
+}

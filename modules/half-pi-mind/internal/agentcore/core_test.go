@@ -317,8 +317,12 @@ func TestMsgConversionEmptyToolCalls(t *testing.T) {
 	}
 }
 
-func TestLoadSoul(t *testing.T) {
-	soul := loadSoul("normal")
+func TestStaticSecurityPrompt(t *testing.T) {
+	core, err := New(&stubLLM{}, &stubExecutor{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	soul, _ := core.promptSnapshot()
 	if !strings.Contains(soul, "normal") {
 		t.Error("soul should mention the mode")
 	}

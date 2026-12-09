@@ -1,4 +1,4 @@
-// 技能仓库的上下文注入，供 view_skill / list_skills 读取。
+// 技能仓库的上下文注入，供 view_skill 读取。
 package local
 
 import (

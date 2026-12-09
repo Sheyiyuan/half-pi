@@ -33,37 +33,27 @@ type toolStepSignature struct {
 	resultDigest [sha256.Size]byte
 }
 
-func loadSoul(mode string) string {
-	return fmt.Sprintf(`你是 half-pi，一个远程设备操控系统的智能核心。
-你运行在用户的中心服务器上，通过工具调用在本地执行任务。
-
-当前安全模式: %s
-
-模式说明：
-- strict：仅允许白名单操作，所有敏感操作都会被拒绝
-- normal：敏感操作需用户确认后才能执行，系统会自动弹出确认
-- review：由隔离的安全审核模型判断自动通过或交给用户审批
-- yolo：除硬拒绝外直接执行；工具或模型要求的人工确认仍然生效
-
-每个工具都有可选的 confirm 参数。当设为 true 时，系统会在执行前请求用户确认。
-你不需要自己用文字询问用户，系统会处理确认流程。
-
-远程执行时：
-1. 先用 list_hands 查看在线设备。
-2. 用 get_hand_info 获取目标 Hand 的准确工具 schema。
-3. 需要会话默认设备时用 select_hand。
-4. 用 use_hand 按 schema 传参执行。
-5. 长时间任务给 use_hand 传 background=true 和 task_timeout_ms；之后用 get_hand_task、read_hand_task_log、cancel_hand_task 管理。
-不要假设 Hand 上存在未查询到的工具。`, mode)
-}
-
 func toolsToDefs(tools []executor.Tool) []llm.ToolDef {
 	var defs []llm.ToolDef
 	for _, tool := range tools {
 		schema := tool.SchemaParameters()
-		if props, ok := schema["properties"].(map[string]any); ok && !tool.OwnsConfirm && tool.Name != delegation.ToolName {
-			props["confirm"] = map[string]any{
-				"type": "boolean", "description": "设为 true 会在执行前请求用户确认，用于有风险的操作",
+		if props, ok := schema["properties"].(map[string]any); ok {
+			if !tool.OwnsConfirm && tool.Name != delegation.ToolName {
+				props["confirm"] = map[string]any{
+					"type": "boolean", "description": "设为 true 会在执行前请求用户确认，用于有风险的操作",
+				}
+			}
+			if tool.Name == "read_file" {
+				delete(props, "workspace_instructions")
+			}
+			if tool.Annotations.WorkspaceBound {
+				props["hand_id"] = map[string]any{
+					"type": "string", "description": "目标 Hand ID；省略时使用当前会话默认 Hand",
+				}
+			}
+			if tool.Name == "exec_command" && tool.Annotations.WorkspaceBound {
+				props["durable"] = map[string]any{"type": "boolean", "description": "作为 Hand 持久化后台任务启动，强制确认"}
+				props["task_timeout_ms"] = map[string]any{"type": "integer", "description": "持久后台任务最长运行毫秒数"}
 			}
 		}
 		defs = append(defs, llm.ToolDef{Name: tool.Name, Description: tool.Description, Parameters: schema})
@@ -121,12 +111,19 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	if err != nil {
 		return "", fmt.Errorf("prepare Chat reports: %w", err)
 	}
-	if err = c.saveSessionLocked(llm.Message{Role: llm.RoleUser, Content: input, RequestID: requestID}); err != nil {
+	ctx, userMessage, err := c.freezeUserContext(ctx, traceMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind"), input, requestID)
+	if userMessage.Role == "" {
 		return "", err
+	}
+	if saveErr := c.saveSessionLocked(userMessage); saveErr != nil {
+		return "", saveErr
 	}
 	c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseMessagePersisted, corelifecycle.RedactedEvent{
 		InputLength: len(input), InputDigest: corelifecycle.HashString(input),
 	})
+	if err != nil {
+		return "", err
+	}
 
 	var previous toolStepSignature
 	var repeats int
@@ -148,6 +145,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			err = compactErr
 			return "", err
 		} else if changed {
+			if step == 0 {
+				if anchorErr := c.reanchorUserContext(ctx); anchorErr != nil {
+					err = anchorErr
+					return "", err
+				}
+			}
 			preflight, prepareErr = c.preflightModelRequest(ctx, modelMeta)
 			if prepareErr != nil {
 				err = prepareErr
@@ -428,9 +431,27 @@ func (c *Core) transformModelRequest(ctx context.Context, meta corelifecycle.Met
 }
 
 func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message) (*llm.LLMRequest, modelReportContext, error) {
+	registry := c.lifecycleRegistry()
+	req, reportContext, err := c.assembleModelRequest(ctx, meta, messages, registry)
+	if err != nil {
+		return nil, modelReportContext{}, err
+	}
+	verdict, err := registry.Guard(ctx, corelifecycle.PhaseModelBeforeRequest, corelifecycle.FrozenAction{
+		Meta: meta, Kind: "model_request", Resource: "llm", ArgsDigest: corelifecycle.HashString(req.System),
+	})
+	if err != nil || verdict == corelifecycle.VerdictDeny || verdict == corelifecycle.VerdictRequireApproval {
+		return nil, modelReportContext{}, fmt.Errorf("model request denied")
+	}
+	return req, reportContext, nil
+}
+
+// assembleModelRequest 也用于用户消息落库前预估报告预算。派发前仍需完整预检与准入。
+func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta, messages []llm.Message, registry *corelifecycle.LifecycleRegistry) (*llm.LLMRequest, modelReportContext, error) {
 	runtime, _, _ := c.modelConfig(ctx)
 	tools := toolsToDefs(c.Catalog().Tools())
-	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: visibleModelTools(ctx, tools)}
+	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: c.visibleModelTools(ctx, tools)}
+	historyReports, historyDigest := c.projectHistoricalReports(ctx, req.Messages)
+	llm.MaterializeContextBlocks(req.Messages)
 	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
 		req.ReasoningEffort = model.resolution.ReasoningEffort
 		req.Temperature = float32(model.resolution.Model.Temperature)
@@ -442,7 +463,6 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 			req.MaxTokens = reserved
 		}
 	}
-	registry := c.lifecycleRegistry()
 	if registry == nil {
 		return nil, modelReportContext{}, fmt.Errorf("model request lifecycle is unavailable")
 	}
@@ -469,26 +489,48 @@ func (c *Core) buildModelRequest(ctx context.Context, meta corelifecycle.Meta, m
 	if req.Tools, err = cloneToolDefs(req.Tools); err != nil {
 		return nil, modelReportContext{}, err
 	}
-	req.Tools = visibleModelTools(ctx, req.Tools)
+	req.Tools = c.visibleModelTools(ctx, req.Tools)
 	reportContext := c.projectModelReports(ctx, req, runtime.InputBudget())
+	reportContext.history, reportContext.historyDigest = historyReports, historyDigest
 	if err := validateModelRequest(req); err != nil {
 		return nil, modelReportContext{}, err
-	}
-	verdict, err := registry.Guard(ctx, corelifecycle.PhaseModelBeforeRequest, corelifecycle.FrozenAction{
-		Meta: meta, Kind: "model_request", Resource: "llm", ArgsDigest: corelifecycle.HashString(req.System),
-	})
-	if err != nil || verdict == corelifecycle.VerdictDeny || verdict == corelifecycle.VerdictRequireApproval {
-		return nil, modelReportContext{}, fmt.Errorf("model request denied")
 	}
 	return req, reportContext, nil
 }
 
-func visibleModelTools(ctx context.Context, defs []llm.ToolDef) []llm.ToolDef {
-	if delegation.HasGrant(ctx) {
-		return defs
-	}
-	// 模型请求 Transformer 同样不能给没有宿主授权的 Chat 暴露委派工具。
-	return slices.DeleteFunc(defs, func(def llm.ToolDef) bool { return def.Name == delegation.ToolName })
+// SetExposeUseHand 配置是否向模型公开自定义 Hand 工具调用入口。
+func (c *Core) SetExposeUseHand(expose bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.exposeUseHand = expose
+}
+
+// SetEnableWebTools 配置是否向模型公开 Mind 的网络工具。
+func (c *Core) SetEnableWebTools(enable bool) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	c.enableWebTools = enable
+}
+
+func (c *Core) visibleModelTools(ctx context.Context, defs []llm.ToolDef) []llm.ToolDef {
+	c.stateMu.RLock()
+	exposeUseHand, enableWebTools := c.exposeUseHand, c.enableWebTools
+	c.stateMu.RUnlock()
+	hasGrant := delegation.HasGrant(ctx)
+	return slices.DeleteFunc(defs, func(def llm.ToolDef) bool {
+		switch def.Name {
+		case "use_hand":
+			return !exposeUseHand
+		case "exec_cmd", "exec_ps":
+			return true
+		case "web_search", "web_fetch":
+			return !enableWebTools
+		case delegation.ToolName:
+			return !hasGrant
+		default:
+			return false
+		}
+	})
 }
 
 func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Meta) (modelPreflight, error) {
@@ -498,6 +540,9 @@ func (c *Core) preflightModelRequest(ctx context.Context, meta corelifecycle.Met
 	}
 	messages = c.recallOutputPages(ctx, messages)
 	environment := c.captureModelEnvironment(contextVersion)
+	if turn, ok := ctx.Value(frozenReportTurnKey{}).(frozenReportTurn); ok && turn.mode != environment.Mode {
+		return modelPreflight{}, fmt.Errorf("security mode changed before model preflight")
+	}
 	req, reportContext, err := c.buildModelRequest(ctx, meta, messages)
 	if err != nil {
 		return modelPreflight{}, err
@@ -579,23 +624,11 @@ type coreModelContextTransformer struct{ core *Core }
 
 func (coreModelContextTransformer) ID() string { return "builtin.agentcore-model-context" }
 
-func (t coreModelContextTransformer) Transform(ctx context.Context, action corelifecycle.MutableAction) (corelifecycle.MutableAction, error) {
+func (t coreModelContextTransformer) Transform(_ context.Context, action corelifecycle.MutableAction) (corelifecycle.MutableAction, error) {
 	if t.core == nil || action.Kind != "model_request" {
 		return corelifecycle.MutableAction{}, fmt.Errorf("invalid model context action")
 	}
-	t.core.stateMu.RLock()
-	mode, skills, groupID := t.core.Mode, t.core.skills, t.core.groupID
-	t.core.stateMu.RUnlock()
-	system := loadSoul(mode)
-	if skills != nil {
-		if index := skills.IndexForGroup(groupID); index != "" {
-			system += "\n\n" + index
-		}
-	}
-	if explicit := explicitReferencePrompt(ctx); explicit != "" {
-		system += "\n\n" + explicit
-	}
-	action.Fields["system"] = system
+	action.Fields["system"], _ = t.core.promptSnapshot()
 	return action, nil
 }
 
@@ -643,7 +676,12 @@ func validateModelRequest(request *llm.LLMRequest) error {
 		default:
 			return fmt.Errorf("model request contains invalid message role %q", message.Role)
 		}
-		if !utf8.ValidString(message.Content) || len(message.Content) > maxChatMessageBytes {
+		limit := maxChatMessageBytes
+		if message.Role == llm.RoleUser {
+			// XML 转义和引用会扩展已单独校验过的用户正文。
+			limit += 2 << 20
+		}
+		if message.ContextBlocks != "" || !utf8.ValidString(message.Content) || len(message.Content) > limit {
 			return fmt.Errorf("model request contains invalid message content")
 		}
 		total += len(message.Content) + len(message.ReasoningContent) + len(message.ReasoningSignature)
@@ -724,19 +762,52 @@ func (c *Core) prepareToolArgs(toolName, encoded string) (json.RawMessage, bool)
 	if err := json.Unmarshal([]byte(encoded), &rawArgs); err != nil || rawArgs == nil {
 		return json.RawMessage(encoded), false
 	}
-	confirm := string(rawArgs["confirm"])
-	if confirm != "" && confirm != "true" && confirm != "false" {
-		return json.RawMessage(encoded), false
-	}
-	forceApproval := confirm == "true"
 	c.stateMu.RLock()
 	catalog := c.catalog
 	c.stateMu.RUnlock()
-	if tool, ok := catalog.Find(toolName); !ok || !tool.OwnsConfirm {
+	tool, found := catalog.Find(toolName)
+	stripInternalArgs(tool.Parameters, rawArgs)
+	if toolName == "use_hand" {
+		var name string
+		var nested map[string]json.RawMessage
+		if json.Unmarshal(rawArgs["tool"], &name) == nil && json.Unmarshal(rawArgs["args"], &nested) == nil && nested != nil {
+			if remote, ok := catalog.Find(name); ok {
+				stripInternalArgs(remote.Parameters, nested)
+				rawArgs["args"], _ = json.Marshal(nested)
+			}
+		}
+	}
+	confirm := string(rawArgs["confirm"])
+	forceApproval := confirm == "true"
+	if (confirm == "true" || confirm == "false") && (!found || !tool.OwnsConfirm) {
 		delete(rawArgs, "confirm")
 	} else {
 		forceApproval = false
 	}
 	cleanArgs, _ := json.Marshal(rawArgs)
 	return cleanArgs, forceApproval
+}
+
+func stripInternalArgs(schema *executor.ObjectSchema, args map[string]json.RawMessage) {
+	if schema == nil {
+		return
+	}
+	for _, property := range schema.Properties {
+		if property.Internal {
+			delete(args, property.Name)
+		} else if property.Items != nil {
+			var items []json.RawMessage
+			if json.Unmarshal(args[property.Name], &items) != nil || items == nil {
+				continue
+			}
+			for i, item := range items {
+				var nested map[string]json.RawMessage
+				if json.Unmarshal(item, &nested) == nil && nested != nil {
+					stripInternalArgs(property.Items, nested)
+					items[i], _ = json.Marshal(nested)
+				}
+			}
+			args[property.Name], _ = json.Marshal(items)
+		}
+	}
 }

@@ -20,24 +20,24 @@ import (
 func TestChatReportContextStaysOnAcceptedWatermarkAndLosesRevokedScope(t *testing.T) {
 	const toolName = "facegateway_chat_report_scope_test"
 	executor.Register(executor.Tool{Name: toolName, Execute: reportContextTestTool})
-	firstRequest := make(chan string, 1)
-	secondRequest := make(chan string, 1)
-	thirdRequest := make(chan string, 1)
+	firstRequest := make(chan *llm.LLMRequest, 1)
+	secondRequest := make(chan *llm.LLMRequest, 1)
+	thirdRequest := make(chan *llm.LLMRequest, 1)
 	resume := make(chan struct{})
 	var release sync.Once
 	t.Cleanup(func() { release.Do(func() { close(resume) }) })
 	provider := llm.NewScriptedProvider(
 		llm.ScriptedStep{Check: func(req *llm.LLMRequest) error {
-			firstRequest <- req.System
+			firstRequest <- req
 			<-resume
 			return nil
 		}, Response: llm.LLMResponse{ToolCalls: []llm.ToolCall{{ID: "report-tool", Name: toolName, Args: `{}`}}}},
 		llm.ScriptedStep{Check: func(req *llm.LLMRequest) error {
-			secondRequest <- req.System
+			secondRequest <- req
 			return nil
 		}, Response: llm.LLMResponse{Content: "first answer"}},
 		llm.ScriptedStep{Check: func(req *llm.LLMRequest) error {
-			thirdRequest <- req.System
+			thirdRequest <- req
 			return nil
 		}, Response: llm.LLMResponse{Content: "second answer"}},
 	)
@@ -58,10 +58,11 @@ func TestChatReportContextStaysOnAcceptedWatermarkAndLosesRevokedScope(t *testin
 	request := protocol.FaceChat{RequestID: "report-launch", ConversationID: conversation, Content: "continue"}
 	fixture.gateway.handleChat(state, identity, commandEnvelope(t, protocol.TypeFaceChat, request))
 	_ = nextPayload[protocol.FaceAccepted](t, state, protocol.TypeFaceAccepted)
-	first := nextReportModelRequest(t, firstRequest)
-	if !strings.Contains(first, before[reports.SubjectTask]) || !strings.Contains(first, before[reports.SubjectApproval]) ||
+	firstReq := nextReportModelRequest(t, firstRequest)
+	first := lastReportUserContent(firstReq)
+	if !strings.Contains(first, reports.ModelContextBlockStart) || !strings.Contains(first, before[reports.SubjectTask]) || !strings.Contains(first, before[reports.SubjectApproval]) ||
 		strings.Contains(first, otherReport) || strings.Contains(first, "source-chat") {
-		t.Fatalf("first provider system did not match conversation/evidence authorization: %q", first)
+		t.Fatalf("first provider user message did not match conversation/evidence authorization: %q", first)
 	}
 	if strings.Index(first, before[reports.SubjectApproval]) > strings.Index(first, before[reports.SubjectTask]) {
 		t.Fatalf("needs-action report did not precede the ordinary terminal report: %q", first)
@@ -75,7 +76,8 @@ func TestChatReportContextStaysOnAcceptedWatermarkAndLosesRevokedScope(t *testin
 	commitReportTestTask(t, fixture.store, conversation, "late-model-task")
 	lateReport := chatReportIDs(t, fixture.store, conversation)[reports.SubjectTask]
 	release.Do(func() { close(resume) })
-	second := nextReportModelRequest(t, secondRequest)
+	secondReq := nextReportModelRequest(t, secondRequest)
+	second := lastReportUserContent(secondReq)
 	if !strings.Contains(second, before[reports.SubjectTask]) || strings.Contains(second, before[reports.SubjectApproval]) || strings.Contains(second, lateReport) {
 		t.Fatalf("continuation ignored scope/watermark: %q", second)
 	}
@@ -93,7 +95,8 @@ func TestChatReportContextStaysOnAcceptedWatermarkAndLosesRevokedScope(t *testin
 	request.RequestID = "report-follow-up"
 	fixture.gateway.handleChat(state, *newIdentity, commandEnvelope(t, protocol.TypeFaceChat, request))
 	_ = nextPayload[protocol.FaceAccepted](t, state, protocol.TypeFaceAccepted)
-	third := nextReportModelRequest(t, thirdRequest)
+	thirdReq := nextReportModelRequest(t, thirdRequest)
+	third := lastReportUserContent(thirdReq)
 	if !strings.Contains(third, lateReport) || strings.Contains(third, before[reports.SubjectApproval]) {
 		t.Fatalf("new Chat did not use the next report set: %q", third)
 	}
@@ -109,14 +112,25 @@ func TestChatReportContextStaysOnAcceptedWatermarkAndLosesRevokedScope(t *testin
 			t.Fatalf("model context was appended to history: %+v", message)
 		}
 	}
-	assertChatReportAudits(t, fixture.store, first, second, third)
+	for _, req := range []*llm.LLMRequest{firstReq, secondReq, thirdReq} {
+		if req.System != firstReq.System || strings.Contains(req.System, reports.ModelContextBlockStart) ||
+			strings.Contains(req.System, before[reports.SubjectTask]) || strings.Contains(req.System, lateReport) {
+			t.Fatalf("report context altered the system prompt: %q", req.System)
+		}
+	}
+	for _, message := range thirdReq.Messages {
+		if strings.Contains(message.Content, before[reports.SubjectApproval]) {
+			t.Fatal("revoked approval report was replayed from history")
+		}
+	}
+	assertChatReportAudits(t, fixture.store, firstReq.System, first, second, third)
 }
 
 func TestDisablingChatReportContextPreservesFaceReportList(t *testing.T) {
 	var reportID string
 	provider := llm.NewScriptedProvider(llm.ScriptedStep{
 		Check: func(req *llm.LLMRequest) error {
-			if strings.Contains(req.System, reportID) {
+			if strings.Contains(req.System, reportID) || strings.Contains(lastReportUserContent(req), reportID) {
 				return fmt.Errorf("disabled report was sent to model")
 			}
 			return nil
@@ -157,14 +171,14 @@ func reportContextTestTool(_ context.Context, _ json.RawMessage) *executor.ToolR
 	return &executor.ToolResult{Success: true, Output: "done"}
 }
 
-func nextReportModelRequest(t *testing.T, requests <-chan string) string {
+func nextReportModelRequest(t *testing.T, requests <-chan *llm.LLMRequest) *llm.LLMRequest {
 	t.Helper()
 	select {
 	case request := <-requests:
 		return request
 	case <-time.After(5 * time.Second):
 		t.Fatal("model request was not sent")
-		return ""
+		return nil
 	}
 }
 
@@ -183,7 +197,16 @@ func chatReportIDs(t *testing.T, db *store.Store, conversation string) map[repor
 	return ids
 }
 
-func assertChatReportAudits(t *testing.T, db *store.Store, systems ...string) {
+func lastReportUserContent(req *llm.LLMRequest) string {
+	for i := len(req.Messages) - 1; i >= 0; i-- {
+		if req.Messages[i].Role == llm.RoleUser {
+			return req.Messages[i].Content
+		}
+	}
+	return ""
+}
+
+func assertChatReportAudits(t *testing.T, db *store.Store, system string, userMessages ...string) {
 	t.Helper()
 	rows, err := db.DueOutbox(t.Context(), time.Now().Add(time.Minute), 256)
 	if err != nil {
@@ -202,18 +225,23 @@ func assertChatReportAudits(t *testing.T, db *store.Store, systems ...string) {
 			t.Fatal(err)
 		}
 		if audit.Kind == "model_request" {
-			audits[audit.Digest] = audit.Details.Reports
+			if audit.Digest != corelifecycle.HashString(system) {
+				t.Fatalf("model audit system digest = %s", audit.Digest)
+			}
+			audits[audit.Details.Reports.Digest] = audit.Details.Reports
 			if strings.Contains(string(row.Payload), "original-model-task") || strings.Contains(string(row.Payload), "task_log") {
 				t.Fatalf("report evidence appeared in model admission audit: %s", row.Payload)
 			}
 		}
 	}
-	if len(audits) != len(systems) {
-		t.Fatalf("distinct model audits = %d, want %d", len(audits), len(systems))
+	if len(audits) != len(userMessages) {
+		t.Fatalf("distinct model audits = %d, want %d", len(audits), len(userMessages))
 	}
-	for _, system := range systems {
-		if audit := audits[corelifecycle.HashString(system)]; !audit.Valid() {
-			t.Fatalf("no valid audit for provider system hash, got %+v", audit)
+	for _, message := range userMessages {
+		_, data, found := strings.Cut(message, "\n<data>")
+		body, closed := strings.CutSuffix(data, "</data>\n</session_reports>")
+		if audit := audits[corelifecycle.HashString(body)]; !found || !closed || !audit.Valid() {
+			t.Fatalf("no valid audit for provider user report data, got %+v", audit)
 		}
 	}
 }

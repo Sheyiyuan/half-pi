@@ -297,6 +297,12 @@ func projectFacts(tool string, candidates map[string]any) map[string]any {
 	allowArrays := map[string]bool{}
 	allowCount, allowTruncated := false, false
 	switch tool {
+	case "hand":
+		for _, key := range []string{"hand_id", "task_id", "tool", "status"} {
+			allowStrings[key] = true
+		}
+		allowArrays["hand_ids"], allowArrays["tool_names"] = true, true
+		allowTruncated = true
 	case "use_hand", "get_hand_task", "cancel_hand_task", "read_hand_task_log":
 		for _, key := range []string{"hand_id", "run_id", "task_id", "tool", "status"} {
 			allowStrings[key] = true
@@ -309,13 +315,13 @@ func projectFacts(tool string, candidates map[string]any) map[string]any {
 	case "read_file", "write_file", "edit_file", "grep", "grep_regex", "list_files":
 		allowArrays["paths"] = true
 		allowCount, allowTruncated = true, true
-	case "exec_command":
+	case "exec_command", "write_stdin":
 		allowStrings["exit_category"] = true
 		allowTruncated = true
 	}
 	for key := range allowStrings {
 		if value, ok := candidates[key].(string); ok && validFactString(value) && !security.IsSensitiveFieldName(key) {
-			if key != "status" || validPublicStatus(value) {
+			if key != "status" || validPublicStatus(value) || tool == "hand" && value == "online" {
 				result[key] = value
 			}
 		}

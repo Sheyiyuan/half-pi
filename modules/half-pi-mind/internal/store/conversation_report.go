@@ -289,3 +289,13 @@ func scanConversationReport(row scanner) (reports.Report, error) {
 	report.CreatedAt, report.FinishedAt = time.UnixMilli(createdAt).UTC(), time.UnixMilli(finishedAt).UTC()
 	return report, nil
 }
+
+// GetConversationReport 查找属于指定会话的报告，供模型历史重新核对证据权限。
+func (s *Store) GetConversationReport(ctx context.Context, conversationID, reportID string) (reports.Report, error) {
+	report, err := scanConversationReport(s.db.QueryRowContext(ctx, selectConversationReport+
+		` WHERE conversation_id = ? AND report_id = ?`, conversationID, reportID))
+	if err != nil {
+		return reports.Report{}, fmt.Errorf("read conversation report: %w", err)
+	}
+	return report, nil
+}

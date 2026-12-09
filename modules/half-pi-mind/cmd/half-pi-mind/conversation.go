@@ -22,7 +22,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
-func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService) (*conversation.Manager, error) {
+func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService, replMode bool) (*conversation.Manager, error) {
 	models := modelregistry.New(db)
 	ctx := context.Background()
 	if err := models.Seed(ctx, cfg.LLM); err != nil {
@@ -87,11 +87,16 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 	if err != nil {
 		return nil, fmt.Errorf("initialize conversation group: %w", err)
 	}
+	allowLocalTools := replMode
+	if cfg.Server.AllowLocalTools != nil {
+		allowLocalTools = *cfg.Server.AllowLocalTools
+	}
 	manager, err := conversation.NewManager(conversation.Config{
 		GroupID: group.ID, Models: models, ProviderID: model.Provider, ModelID: model.ID,
 		Reviewer: reviewer, Store: db, Bus: bus,
-		Skills: skills, Approvals: approvals, Authority: authority, Tasks: tasks,
-		MaxToolSteps:             cfg.Server.MaxToolSteps,
+		Skills: skills, SoulPath: env.SoulPath, Approvals: approvals, Authority: authority, Tasks: tasks,
+		MaxToolSteps:    cfg.Server.MaxToolSteps,
+		AllowLocalTools: allowLocalTools, REPLMode: replMode, EnableWebTools: cfg.Server.EnableWebTools,
 		DisableToolOutputCapture: cfg.Server.DisableToolOutputCapture, DisableReportContext: cfg.Server.DisableReportContext,
 	})
 	if err != nil {

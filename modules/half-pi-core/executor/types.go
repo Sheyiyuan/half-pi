@@ -30,6 +30,8 @@ const (
 	ResultBlockDiff ResultBlockKind = "diff"
 	// ResultBlockFileList 表示严格 JSON 编码的目录候选数组。
 	ResultBlockFileList ResultBlockKind = "file_list"
+	// ResultBlockFileObservation 携带先读后写守卫的内部文件指纹。
+	ResultBlockFileObservation ResultBlockKind = "file_observation"
 )
 
 // MaxResultBlockBytes 限制单个工具语义展示块的 UTF-8 字节数。
@@ -135,11 +137,30 @@ type ToolCheck func(args json.RawMessage) (Decision, string)
 // ToolPolicyCheck 使用调用方提供的安全策略执行检查。
 type ToolPolicyCheck func(args json.RawMessage, policy *security.Policy) (Decision, string)
 
+// FileObservation 记录文件读写后的规范路径与完整内容摘要。
+type FileObservation struct {
+	CanonicalPath string `json:"canonical_path"`
+	SHA256        string `json:"sha256,omitempty"`
+	Size          int64  `json:"size"`
+	MtimeUnixNs   int64  `json:"mtime_unix_ns"`
+	HashSkipped   bool   `json:"hash_skipped,omitempty"`
+}
+
+// ToolAnnotations 描述工具的能力分组与副作用元注解。
+type ToolAnnotations struct {
+	Group          string `json:"group,omitempty"`
+	WorkspaceBound bool   `json:"workspace_bound,omitempty"`
+	ReadOnly       bool   `json:"read_only,omitempty"`
+	Destructive    bool   `json:"destructive,omitempty"`
+	Idempotent     bool   `json:"idempotent,omitempty"`
+}
+
 // Tool 定义一个可被 LLM 调用的工具。
 type Tool struct {
 	Name           string
 	Description    string
 	Parameters     *ObjectSchema
+	Annotations    ToolAnnotations
 	DefaultConfirm bool      // true 时每次调用都需用户确认
 	OwnsConfirm    bool      // true 时 confirm 是工具参数，由工具自行完成审批
 	Check          ToolCheck // 执行前安全检查，nil 表示不检查
@@ -171,6 +192,10 @@ type PropertySchema struct {
 	Type        string
 	Description string
 	Review      ReviewExposure
+	// Internal 仅允许受信任的调用方填充，不进入模型参数定义。
+	Internal bool
+	// Items 描述数组元素的对象结构。
+	Items *ObjectSchema
 	// Display 控制 Face 透明模式中的用户展示策略；为空表示 show。
 	Display DisplayExposure
 }
@@ -193,9 +218,19 @@ func ProjectReviewArgs(tool Tool, args json.RawMessage) (projected json.RawMessa
 		}
 		return json.RawMessage(`{}`), true, nil
 	}
-	complete = true
-	for _, property := range tool.Parameters.Properties {
-		if _, exists := values[property.Name]; !exists {
+	complete = projectReviewObject(tool.Parameters, values)
+	projected, err = json.Marshal(values)
+	if err != nil {
+		return nil, false, fmt.Errorf("encode review args: %w", err)
+	}
+	return projected, complete, nil
+}
+
+func projectReviewObject(schema *ObjectSchema, values map[string]any) bool {
+	complete := true
+	for _, property := range schema.Properties {
+		value, exists := values[property.Name]
+		if !exists {
 			continue
 		}
 		switch property.Review {
@@ -204,13 +239,18 @@ func ProjectReviewArgs(tool Tool, args json.RawMessage) (projected json.RawMessa
 		case ReviewRequireUser:
 			delete(values, property.Name)
 			complete = false
+		default:
+			if property.Items != nil {
+				items, _ := value.([]any)
+				for _, item := range items {
+					if object, ok := item.(map[string]any); ok && !projectReviewObject(property.Items, object) {
+						complete = false
+					}
+				}
+			}
 		}
 	}
-	projected, err = json.Marshal(values)
-	if err != nil {
-		return nil, false, fmt.Errorf("encode review args: %w", err)
-	}
-	return projected, complete, nil
+	return complete
 }
 
 // ToolExecutor 是工具执行器的接口。
@@ -276,22 +316,33 @@ func toolDecision(tool Tool, args json.RawMessage) (Decision, string) {
 
 // SchemaParameters 返回参数的 JSON Schema。
 func (t *Tool) SchemaParameters() map[string]any {
+	return schemaParameters(t.Parameters, false)
+}
+
+func schemaParameters(schema *ObjectSchema, includeInternal bool) map[string]any {
 	props := make(map[string]any)
-	if t.Parameters == nil {
-		return map[string]any{"type": "object", "properties": props}
+	params := map[string]any{"type": "object", "properties": props}
+	if schema == nil {
+		return params
 	}
-	for _, p := range t.Parameters.Properties {
-		props[p.Name] = map[string]any{
-			"type":        p.Type,
-			"description": p.Description,
+	for _, p := range schema.Properties {
+		if p.Internal && !includeInternal {
+			continue
+		}
+		field := map[string]any{"type": p.Type, "description": p.Description}
+		if p.Items != nil {
+			field["items"] = schemaParameters(p.Items, includeInternal)
+		}
+		props[p.Name] = field
+	}
+	var required []string
+	for _, name := range schema.Required {
+		if _, visible := props[name]; visible {
+			required = append(required, name)
 		}
 	}
-	params := map[string]any{
-		"type":       "object",
-		"properties": props,
-	}
-	if len(t.Parameters.Required) > 0 {
-		params["required"] = t.Parameters.Required
+	if len(required) > 0 {
+		params["required"] = required
 	}
 	return params
 }

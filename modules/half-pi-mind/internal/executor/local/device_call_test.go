@@ -54,7 +54,7 @@ func TestDeviceCallRevalidatesBeforeDispatch(t *testing.T) {
 			}
 			result := make(chan *executor.ToolResult, 1)
 			go func() {
-				result <- executeDeviceTool(context.Background(), bridge, handCallOptions{
+				result <- executeDeviceTool(context.Background(), bridge, HandCallOptions{
 					Tool: "bound_tool", Args: map[string]any{"value": "one"},
 				})
 			}()

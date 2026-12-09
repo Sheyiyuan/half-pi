@@ -122,6 +122,7 @@ func llmMsgToStore(msgs []llm.Message) []store.Message {
 			Role:              string(m.Role),
 			ReasoningContent:  m.ReasoningContent,
 			Content:           m.Content,
+			ContextBlocks:     m.ContextBlocks,
 			RequestID:         m.RequestID,
 			ToolID:            m.ToolID,
 			ToolCalls:         string(tcJSON),
@@ -143,6 +144,7 @@ func storeMsgToLLM(msgs []store.Message) []llm.Message {
 		result[i] = llm.Message{
 			Role:              llm.Role(m.Role),
 			Content:           m.Content,
+			ContextBlocks:     m.ContextBlocks,
 			RequestID:         m.RequestID,
 			ToolID:            m.ToolID,
 			ToolCalls:         toolCalls,
@@ -150,4 +152,37 @@ func storeMsgToLLM(msgs []store.Message) []llm.Message {
 		}
 	}
 	return result
+}
+
+// reanchorUserContext 在首个模型请求前的自动压缩折叠旧锚点时，更新未派发的用户轮次。
+func (c *Core) reanchorUserContext(ctx context.Context) error {
+	turn, ok := ctx.Value(frozenReportTurnKey{}).(frozenReportTurn)
+	if !ok {
+		return nil
+	}
+	view, _, _, err := c.rawContextView(ctx)
+	if err != nil {
+		return err
+	}
+	last := len(view) - 1
+	if last < 0 || view[last].Role != llm.RoleUser {
+		return fmt.Errorf("当前用户轮次未保留在压缩后的上下文中")
+	}
+	blocks := environmentContextBlocks(turn.runtimeSnapshot, view[:last])
+	if blocks == turn.environmentBlocks {
+		return nil
+	}
+	previous := view[last].ContextBlocks
+	tail := strings.TrimPrefix(strings.TrimPrefix(previous, turn.environmentBlocks), "\n\n")
+	appendModelContextBlock(&blocks, tail)
+	c.stateMu.RLock()
+	storage, sessionID := c.store, c.sessionID
+	c.stateMu.RUnlock()
+	if storage != nil && sessionID != "" {
+		if err := storage.ReanchorPendingUserContext(ctx, sessionID, c.persistedSeq, view[last].RequestID, previous, blocks); err != nil {
+			return err
+		}
+	}
+	c.history[len(c.history)-1].ContextBlocks = blocks
+	return nil
 }

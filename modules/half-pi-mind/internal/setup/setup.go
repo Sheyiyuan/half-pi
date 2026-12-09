@@ -18,6 +18,7 @@ type Env struct {
 	DBPath          string
 	EventLog        string
 	SkillsDir       string
+	SoulPath        string
 	LockPath        string
 	ControlEndpoint string
 }
@@ -34,6 +35,7 @@ func Resolve() (*Env, error) {
 		LogDir:    filepath.Join(halfPiDir, "logs"),
 		RunDir:    filepath.Join(halfPiDir, "run"),
 		SkillsDir: filepath.Join(halfPiDir, "skills"),
+		SoulPath:  filepath.Join(halfPiDir, "soul.md"),
 		Config:    filepath.Join(halfPiDir, "config.toml"),
 		DBPath:    filepath.Join(halfPiDir, "db", "half-pi.db"),
 		EventLog:  filepath.Join(halfPiDir, "logs", "events.jsonl"),
@@ -84,6 +86,8 @@ tls_key_file = ""
 reconcile_tasks = true
 disable_tool_output_capture = false
 disable_report_context = false
+# allow_local_tools = true # 省略时 REPL 默认启用，服务模式默认禁用
+enable_web_tools = false
 
 [delegation]
 enabled = false

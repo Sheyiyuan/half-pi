@@ -127,7 +127,7 @@ func TestModelRuleAnalysisUsesExplicitOriginalInputAndAuditsActualDetails(t *tes
 		prepare(ctx, original, transformed),
 		prepare(WithChatReportWatermark(ctx, watermark-1), transformed, original),
 	} {
-		if _, exists := findAudit(preflight); exists || strings.Contains(preflight.request.System, conclusion) {
+		if _, exists := findAudit(preflight); exists || strings.Contains(reportUserContent(preflight.request), conclusion) {
 			t.Fatalf("unexpected explicit rule report in audit: %+v", preflight.reports.audit)
 		}
 	}
@@ -138,13 +138,13 @@ func TestModelRuleAnalysisUsesExplicitOriginalInputAndAuditsActualDetails(t *tes
 	access.RuleAnalysis = true
 	full := prepare(ctx, transformed, original)
 	fullAudit, exists := findAudit(full)
-	if !exists || !strings.Contains(full.request.System, conclusion) {
+	if !exists || !strings.Contains(reportUserContent(full.request), conclusion) || strings.Contains(full.request.System, conclusion) || strings.Contains(full.request.System, record.ReportID) {
 		t.Fatalf("matching raw user input did not include verified conclusion: %+v", full.reports.audit)
 	}
 	deviceCurrent = false
 	narrowed := prepare(ctx, transformed, original)
 	shallowAudit, exists := findAudit(narrowed)
-	if !exists || shallowAudit.Digest == fullAudit.Digest || strings.Contains(narrowed.request.System, conclusion) || !strings.Contains(narrowed.request.System, record.ReportID) {
+	if !exists || shallowAudit.Digest == fullAudit.Digest || strings.Contains(reportUserContent(narrowed.request), conclusion) || !strings.Contains(reportUserContent(narrowed.request), record.ReportID) || narrowed.fingerprint.SystemDigest != full.fingerprint.SystemDigest {
 		t.Fatalf("changed contract did not fall back to the auditable status summary: %+v", narrowed.reports.audit)
 	}
 }

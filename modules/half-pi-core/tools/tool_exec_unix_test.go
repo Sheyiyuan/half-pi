@@ -198,3 +198,32 @@ func markerExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
 }
+
+func TestExecCommandCWDAndShell(t *testing.T) {
+	dir := t.TempDir()
+	putToolTestFile(t, filepath.Join(dir, "cwd-marker"), "here")
+	for _, shell := range []string{"", "sh", "bash"} {
+		if shell == "bash" {
+			if _, err := exec.LookPath(shell); err != nil {
+				continue
+			}
+		}
+		cmd := "cat cwd-marker"
+		if shell == "bash" {
+			cmd = `[[ -n "$BASH_VERSION" ]] && cat cwd-marker`
+		}
+		result := runTool(t, "exec_command", map[string]any{"command": cmd, "cwd": dir, "shell": shell})
+		if !result.Success || result.Output != "here" {
+			t.Fatalf("shell %q = %+v", shell, result)
+		}
+	}
+	for _, args := range []map[string]any{
+		{"command": "true", "shell": "unknown"},
+		{"command": "true", "cwd": filepath.Join(dir, "absent")},
+		{"command": "true", "cwd": filepath.Join(dir, "cwd-marker")},
+	} {
+		if result := runTool(t, "exec_command", args); result.Success {
+			t.Fatalf("invalid command args accepted: %+v", args)
+		}
+	}
+}

@@ -1,0 +1,204 @@
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
+)
+
+func init() {
+	executor.Register(commandTool("exec_command", ""))
+}
+
+// InteractiveExecWarning 是过渡期必须向用户展示的交互会话审批原因。
+const InteractiveExecWarning = "启动交互式终端会话：在 Phase 5 OS 沙箱启用前，后续 write_stdin 不会按单条命令走完整的 Shell allow/deny 策略检查"
+
+// DurableTTYError 是持久后台任务与交互终端互斥的错误。
+const DurableTTYError = "durable 后台任务不支持 tty 交互模式"
+
+// IsTTYCommand 判断命令工具的参数是否请求交互终端。
+func IsTTYCommand(name string, args json.RawMessage) bool {
+	switch name {
+	case "exec_command", "exec_cmd", "exec_ps":
+		var p struct {
+			TTY bool `json:"tty"`
+		}
+		return json.Unmarshal(args, &p) == nil && p.TTY
+	default:
+		return false
+	}
+}
+
+type commandArgs struct {
+	Command     string  `json:"command"`
+	Timeout     float64 `json:"timeout"`
+	CWD         string  `json:"cwd"`
+	Shell       string  `json:"shell"`
+	TTY         bool    `json:"tty"`
+	YieldTimeMs int64   `json:"yield_time_ms"`
+}
+
+func commandTool(name, fixedShell string) executor.Tool {
+	properties := []executor.PropertySchema{
+		{Name: "command", Type: "string", Description: "要执行的 shell 命令"},
+		{Name: "timeout", Type: "number", Description: "传统同步执行的超时秒数（未请求 tty 或 yield_time_ms 时生效）"},
+		{Name: "cwd", Type: "string", Description: "命令的工作目录"},
+	}
+	if fixedShell == "" {
+		properties = append(properties, executor.PropertySchema{
+			Name: "shell", Type: "string", Description: "Unix 支持 sh（默认）、bash、zsh；Windows 支持 powershell（默认）、cmd",
+		})
+	}
+	properties = append(properties,
+		executor.PropertySchema{Name: "tty", Type: "boolean", Description: "为该单个进程分配独立伪终端（PTY），用于交互式 REPL 或确认提示", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "yield_time_ms", Type: "integer", Description: "同步等待毫秒数（默认 10000，范围 250–30000）；仍在运行时返回 session_id 供 write_stdin 使用", Review: executor.ReviewInclude},
+	)
+	check := func(args json.RawMessage, checkPolicy func(string) (security.Decision, string)) (executor.Decision, string) {
+		// shell 和 cwd 由实际执行节点校验，Mind 的平台与目录可能不同。
+		var p commandArgs
+		if err := json.Unmarshal(args, &p); err != nil {
+			return executor.DecisionDeny, fmt.Sprintf("failed to parse args: %v", err)
+		}
+		if p.Command == "" {
+			return executor.DecisionDeny, "command cannot be empty"
+		}
+		decision, reason := checkPolicy(p.Command)
+		switch {
+		case decision == security.Deny:
+			return executor.DecisionDeny, "blocked by security policy: " + reason
+		case p.TTY:
+			return executor.DecisionConfirm, InteractiveExecWarning
+		case decision == security.NeedApproval:
+			return executor.DecisionConfirm, "requires approval: " + reason
+		default:
+			return executor.DecisionAllow, ""
+		}
+	}
+	return executor.Tool{
+		Name:        name,
+		Description: "执行 shell 命令，返回输出或可继续交互的会话 ID",
+		Annotations: executor.ToolAnnotations{Group: "runtime", WorkspaceBound: true, Destructive: true},
+		Parameters:  &executor.ObjectSchema{Properties: properties, Required: []string{"command"}},
+		Check: func(args json.RawMessage) (executor.Decision, string) {
+			return check(args, security.Check)
+		},
+		PolicyCheck: func(args json.RawMessage, policy *security.Policy) (executor.Decision, string) {
+			return check(args, policy.Check)
+		},
+		Execute: func(ctx context.Context, args json.RawMessage) *executor.ToolResult {
+			return executeCommand(ctx, args, fixedShell)
+		},
+	}
+}
+
+func parseCommandArgs(args json.RawMessage, fixedShell string) (commandArgs, error) {
+	var p commandArgs
+	if err := json.Unmarshal(args, &p); err != nil {
+		return p, fmt.Errorf("failed to parse args: %w", err)
+	}
+	err := validateCommandArgs(&p, fixedShell)
+	return p, err
+}
+
+func validateCommandArgs(p *commandArgs, fixedShell string) error {
+	if p.Command == "" {
+		return fmt.Errorf("command cannot be empty")
+	}
+	if fixedShell != "" {
+		p.Shell = fixedShell
+	}
+	if p.Shell == "" {
+		p.Shell = defaultShell
+	}
+	if shellFlag(p.Shell) == "" {
+		return fmt.Errorf("unknown shell %q", p.Shell)
+	}
+	if p.CWD != "" {
+		info, err := os.Stat(p.CWD)
+		if err != nil {
+			return fmt.Errorf("validate cwd: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("cwd is not a directory: %s", p.CWD)
+		}
+	}
+	return nil
+}
+
+func execYieldMillis(value int64) time.Duration {
+	if value == 0 {
+		return 0
+	}
+	return time.Duration(min(max(value, 250), 30000)) * time.Millisecond
+}
+
+func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string) *executor.ToolResult {
+	p, err := parseCommandArgs(args, fixedShell)
+	if err != nil {
+		return &executor.ToolResult{Error: err.Error()}
+	}
+	background := executor.IsBackgroundExecution(ctx)
+	if background && p.TTY {
+		return &executor.ToolResult{Error: DurableTTYError}
+	}
+	legacyTimeout := p.Timeout > 0 && p.YieldTimeMs == 0 && !p.TTY
+	if !background && !legacyTimeout {
+		session, err := SessionManagerFromContext(ctx).startCommand(ctx, p, p.TTY, execYieldMillis(p.YieldTimeMs))
+		if err != nil {
+			return &executor.ToolResult{Error: err.Error()}
+		}
+		return sessionToolResult(session, p.TTY)
+	}
+	if p.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Duration(p.Timeout*float64(time.Second)))
+		defer cancel()
+	}
+
+	cmd := platformCommand(p.Shell, shellFlag(p.Shell), p.Command)
+	cmd.Dir = p.CWD
+	stdout := commandOutput{ctx: ctx, kind: "stdout"}
+	stderr := commandOutput{ctx: ctx, kind: "stderr"}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+
+	err = runCommand(ctx, cmd)
+	stdout.Flush()
+	stderr.Flush()
+	if err != nil {
+		msg := fmt.Sprintf("执行失败: %v", err)
+		if stderr.Len() > 0 {
+			msg += "\n" + strings.TrimSpace(stderr.String())
+		}
+		return &executor.ToolResult{Error: msg}
+	}
+	output := strings.TrimSpace(stdout.String())
+	if stderr.Len() > 0 {
+		output = strings.TrimSpace(output + "\n" + stderr.String())
+	}
+	return &executor.ToolResult{Success: true, Output: output}
+}
+
+func sessionToolResult(session ExecSessionResult, showExit bool) *executor.ToolResult {
+	output := session.Output
+	duration := session.Duration.Milliseconds()
+	if session.Running {
+		output = fmt.Sprintf("[session_id=%s running=true duration_ms=%d truncated=%t]\n%s",
+			session.SessionID, duration, session.Truncated, output)
+	} else if showExit || *session.ExitCode != 0 {
+		output = fmt.Sprintf("[running=false exit_code=%d duration_ms=%d truncated=%t]\n%s",
+			*session.ExitCode, duration, session.Truncated, output)
+	}
+	result := &executor.ToolResult{Data: session, Success: session.Running || *session.ExitCode == 0}
+	if result.Success {
+		result.Output = output
+	} else {
+		result.Error = output
+	}
+	return result
+}

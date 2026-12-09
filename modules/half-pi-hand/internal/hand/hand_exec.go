@@ -11,6 +11,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
 )
 
@@ -48,12 +49,14 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	runtime := executor.NewToolRuntimeWithCatalog(authorizer, h.lifecycle, h.toolCatalog())
 	meta := corelifecycle.NewMeta(corelifecycle.SourceHand).WithNode(h.nodeID()).WithRequest(rpc.RunID)
 	var background *executor.BackgroundContract
+	timeout := time.Until(time.UnixMilli(rpc.DeadlineAt))
 	if rpc.Background != nil {
 		background = &executor.BackgroundContract{TaskTimeout: time.Duration(rpc.Background.MaxRuntimeMS) * time.Millisecond}
+		timeout = 0 // 已接纳任务由 taskmanager 的持久运行期限控制。
 	}
 	prepared, terminal := runtime.Prepare(ctx, executor.Invocation{
 		Meta: meta, Tool: rpc.Tool, Args: args, TargetNode: h.nodeID(), RunID: rpc.RunID,
-		Timeout: time.Until(time.UnixMilli(rpc.DeadlineAt)), Background: background,
+		Timeout: timeout, Background: background,
 	})
 	if prepared == nil {
 		code := authorizer.rejection
@@ -100,6 +103,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		pump = newProgressPump(h, rpc.RunID, h.maxProgressSize())
 		execCtx = executor.WithProgress(execCtx, pump.report)
 	}
+	execCtx = tools.WithSessionManager(execCtx, h.sessions)
 	runtimeResult := prepared.Execute(execCtx)
 	if pump != nil {
 		pump.close()
@@ -109,6 +113,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	errMsg := ""
 	if !success {
 		errMsg, output = output, ""
+		runtimeResult.Blocks, _ = executor.StripInternalBlocks(runtimeResult.Blocks)
 	}
 	truncated := false
 	if maxSize := h.maxOutputSize(); maxSize > 0 {
@@ -220,7 +225,7 @@ func protocolResultBlocks(blocks []executor.ResultBlock) []protocol.ToolResultBl
 
 func supportsProgress(tool string) bool {
 	switch tool {
-	case "exec_command", "exec_cmd", "exec_ps":
+	case "exec_command", "exec_cmd", "exec_ps", "write_stdin":
 		return true
 	default:
 		return false

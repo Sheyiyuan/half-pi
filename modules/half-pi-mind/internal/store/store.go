@@ -120,6 +120,7 @@ func (s *Store) migrate() error {
 				tool_id     TEXT NOT NULL DEFAULT '',
 			tool_calls  TEXT NOT NULL DEFAULT '',
 			compact_projection TEXT NOT NULL DEFAULT '',
+			context_blocks TEXT NOT NULL DEFAULT '',
 			seq         INTEGER NOT NULL,
 			created_at  TEXT NOT NULL DEFAULT (datetime('now')),
 			FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
@@ -263,6 +264,7 @@ func (s *Store) migrate() error {
 			conversation_id TEXT NOT NULL,
 			request_id TEXT NOT NULL DEFAULT '',
 			run_id TEXT NOT NULL DEFAULT '',
+			target_node TEXT NOT NULL DEFAULT '',
 			trace_id TEXT NOT NULL DEFAULT '',
 			span_id TEXT NOT NULL DEFAULT '',
 			parent_span_id TEXT NOT NULL DEFAULT '',
@@ -451,6 +453,9 @@ func (s *Store) migrate() error {
 			return fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
 		}
 	}
+	if err := s.addColumnIfNotExists("messages", "context_blocks", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate message context blocks: %w", err)
+	}
 	if err := s.addColumnIfNotExists("messages", "compact_projection", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate message compact projection: %w", err)
 	}
@@ -529,7 +534,7 @@ func (s *Store) migrate() error {
 	if err := s.addColumnIfNotExists("security_decisions", "risk_labels", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
 		return fmt.Errorf("migrate security decision risk labels: %w", err)
 	}
-	for _, column := range []string{"trace_id", "span_id", "parent_span_id", "group_id", "principal_id", "lifecycle_source", "node_id"} {
+	for _, column := range []string{"trace_id", "span_id", "parent_span_id", "group_id", "principal_id", "lifecycle_source", "node_id", "target_node"} {
 		if err := s.addColumnIfNotExists("approval_audits", column, "TEXT NOT NULL DEFAULT ''"); err != nil {
 			return fmt.Errorf("migrate approval lifecycle %s: %w", column, err)
 		}

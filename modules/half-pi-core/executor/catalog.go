@@ -143,6 +143,7 @@ type toolContract struct {
 	Name           string
 	Description    string
 	Parameters     map[string]any
+	Annotations    ToolAnnotations
 	DefaultConfirm bool
 	OwnsConfirm    bool
 	Check          bool
@@ -150,28 +151,38 @@ type toolContract struct {
 	DisplayVersion string
 	Review         map[string]ReviewExposure  `json:",omitempty"`
 	Display        map[string]DisplayExposure `json:",omitempty"`
+	Internal       map[string]bool            `json:",omitempty"`
 }
 
 func describeToolContract(tool Tool) toolContract {
 	contract := toolContract{
-		Name: tool.Name, Description: tool.Description, Parameters: tool.SchemaParameters(),
-		DefaultConfirm: tool.DefaultConfirm, OwnsConfirm: tool.OwnsConfirm,
+		Name: tool.Name, Description: tool.Description, Parameters: schemaParameters(tool.Parameters, true),
+		Annotations: tool.Annotations, DefaultConfirm: tool.DefaultConfirm, OwnsConfirm: tool.OwnsConfirm,
 		Check: tool.Check != nil, PolicyCheck: tool.PolicyCheck != nil,
 		DisplayVersion: DisplayProjectionVersion,
+		Review:         make(map[string]ReviewExposure), Display: make(map[string]DisplayExposure), Internal: make(map[string]bool),
 	}
-	if tool.Parameters != nil {
-		contract.Review = make(map[string]ReviewExposure)
-		contract.Display = make(map[string]DisplayExposure)
-		for _, property := range tool.Parameters.Properties {
-			if property.Review != "" && property.Review != ReviewInclude {
-				contract.Review[property.Name] = property.Review
-			}
-			if property.Display != "" && property.Display != DisplayShow {
-				contract.Display[property.Name] = property.Display
-			}
-		}
-	}
+	contract.addPropertyPolicies(tool.Parameters, "")
 	return contract
+}
+
+func (c *toolContract) addPropertyPolicies(schema *ObjectSchema, prefix string) {
+	if schema == nil {
+		return
+	}
+	for _, property := range schema.Properties {
+		name := prefix + property.Name
+		if property.Review != "" && property.Review != ReviewInclude {
+			c.Review[name] = property.Review
+		}
+		if property.Display != "" && property.Display != DisplayShow {
+			c.Display[name] = property.Display
+		}
+		if property.Internal {
+			c.Internal[name] = true
+		}
+		c.addPropertyPolicies(property.Items, name+"[].")
+	}
 }
 
 func toolContractDigest(tool Tool) string {
@@ -191,13 +202,21 @@ func catalogDigest(tools []Tool) string {
 }
 
 func cloneTool(tool Tool) Tool {
-	if tool.Parameters != nil {
-		parameters := *tool.Parameters
-		parameters.Properties = append([]PropertySchema(nil), tool.Parameters.Properties...)
-		parameters.Required = append([]string(nil), tool.Parameters.Required...)
-		tool.Parameters = &parameters
-	}
+	tool.Parameters = cloneObjectSchema(tool.Parameters)
 	return tool
+}
+
+func cloneObjectSchema(schema *ObjectSchema) *ObjectSchema {
+	if schema == nil {
+		return nil
+	}
+	cloned := *schema
+	cloned.Properties = append([]PropertySchema(nil), schema.Properties...)
+	cloned.Required = append([]string(nil), schema.Required...)
+	for i := range cloned.Properties {
+		cloned.Properties[i].Items = cloneObjectSchema(cloned.Properties[i].Items)
+	}
+	return &cloned
 }
 
 // ── 进程默认目录 ──

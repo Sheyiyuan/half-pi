@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -308,10 +309,46 @@ func ValidateRPCResult(msg RPCResult) error {
 			return fmt.Errorf("unknown task status %q", msg.TaskStatus)
 		}
 	}
-	if err := validateToolResultBlocks(msg.Blocks); err != nil {
-		return fmt.Errorf("blocks: %w", err)
+	if len(msg.Blocks) > MaxFaceResultBlocks {
+		return fmt.Errorf("result blocks exceeds %d items", MaxFaceResultBlocks)
+	}
+	observed := false
+	for _, block := range msg.Blocks {
+		if block.Kind != ToolResultBlockFileObservation {
+			if err := validateToolResultBlocks([]ToolResultBlock{block}); err != nil {
+				return fmt.Errorf("blocks: %w", err)
+			}
+			continue
+		}
+		if observed || !msg.Success || msg.TaskID != "" || !validRPCFileObservation(block) {
+			return fmt.Errorf("invalid RPC file observation block")
+		}
+		observed = true
 	}
 	return nil
+}
+
+func validRPCFileObservation(block ToolResultBlock) bool {
+	if block.Bytes != len(block.Content) || block.Bytes > MaxFaceToolOutputBytes ||
+		block.Title != "" || block.Truncated || len(block.Warnings) != 0 || !utf8.ValidString(block.Content) {
+		return false
+	}
+	type observation struct {
+		CanonicalPath string `json:"canonical_path"`
+		SHA256        string `json:"sha256,omitempty"`
+		Size          *int64 `json:"size"`
+		MtimeUnixNs   *int64 `json:"mtime_unix_ns"`
+		HashSkipped   bool   `json:"hash_skipped,omitempty"`
+	}
+	value, err := StrictDecode[observation](json.RawMessage(block.Content))
+	if err != nil || value.CanonicalPath == "" || strings.ContainsRune(value.CanonicalPath, 0) ||
+		value.Size == nil || *value.Size < 0 || value.MtimeUnixNs == nil {
+		return false
+	}
+	if value.HashSkipped {
+		return value.SHA256 == ""
+	}
+	return validSHA256Digest(value.SHA256)
 }
 
 // ValidateRPCCancel 校验取消请求。

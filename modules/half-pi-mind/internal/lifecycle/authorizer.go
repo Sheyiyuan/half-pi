@@ -11,6 +11,7 @@ import (
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
@@ -137,6 +138,10 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	if frozen.CatalogVersion.Digest == "" {
 		tool, found = catalog.Find(frozen.Tool)
 	}
+	if !found && frozen.TargetNode != "" && (frozen.Tool == "exec_cmd" || frozen.Tool == "exec_ps") {
+		// 旧版 Windows 命令仍须通过 Mind 的统一命令策略。
+		tool, found = catalog.Find("exec_command")
+	}
 	if frozen.Tool == delegation.ToolName {
 		if frozen.TargetNode != "" {
 			// Hand 可以广告同名工具，按远端独有工具的策略审批。
@@ -160,8 +165,16 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		return denyAuthorization("Mind cannot verify a remote-only tool without explicit approval", "unknown_remote_tool")
 	}
 
+	// Transformer 可以更改参数，因此对冻结后的 tty 再执行一次强制审批。
+	tty := tools.IsTTYCommand(frozen.Tool, frozen.Args)
+	if tty {
+		if frozen.Background != nil {
+			return denyAuthorization(tools.DurableTTYError, "durable_tty")
+		}
+		decision, reason = coreexec.DecisionConfirm, tools.InteractiveExecWarning
+	}
 	defaultConfirm := found && tool.DefaultConfirm
-	forceUser := frozen.ForceUserApproval || defaultConfirm
+	forceUser := frozen.ForceUserApproval || defaultConfirm || tty
 	needsUser := forceUser
 	reasonCode := "policy_allow"
 	if reason == "" && forceUser {
@@ -221,8 +234,8 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	if approver == nil {
 		return denyAuthorization(reason, "approval_unavailable")
 	}
-	if requestctx.Source(ctx) == "face_completion" {
-		return denyAuthorization("completion cannot request user approval", "completion_approval_required")
+	if requestctx.Auxiliary(ctx) || requestctx.Source(ctx) == "face_completion" {
+		return denyAuthorization("auxiliary execution cannot request user approval", "completion_approval_required")
 	}
 
 	approvalRequest := approval.Request{
@@ -230,6 +243,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		ConversationID: frozen.Meta.ConversationID,
 		RequestID:      frozen.Meta.RequestID,
 		RunID:          frozen.RunID,
+		TargetNode:     frozen.TargetNode,
 		Tool:           frozen.Tool,
 		Reason:         reason,
 		ArgsDigest:     frozenAuthorizationDigest(frozen),
