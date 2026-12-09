@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commandPath, createFaceWebSDK, FaceFeature as F, MIND_ALWAYS_ON_FEATURES, sanitizeControlChars, TransportError,
-  validateResultData, validateServerMessage, WEB_OPT_IN_FEATURES, type FaceWebSDK, type FaceWebSDKOptions, type TabChannel, type CommandType,
+  validateCommand, validateResultData, validateServerMessage, WEB_OPT_IN_FEATURES, type FaceWebSDK, type FaceWebSDKOptions, type TabChannel, type CommandType,
 } from "../index.js";
 import { approval, digest, eventFeed, MockMindTransport, snapshots, time } from "./mock.js";
 
@@ -423,6 +423,71 @@ describe("chat lifecycle", () => {
     expect(sdk.getState().timelines.conv).toMatchObject({ pendingChats: [], lastChatStatus: "timed_out",
       lastChatFailure: { requestId: "existing-chat", code: "timeout" },
     });
+  });
+
+  it.each([false, true])("applies steers exactly once when the event precedes the result: %s", async eventFirst => {
+    const transport = new MockMindTransport();
+    transport.capFeatures.push(F.ChatSteer);
+    const { sdk } = await auth(transport);
+    expect(transport.last("face.capabilities.get").payload.accept_features).toContain(F.ChatSteer);
+    await sdk.conversations.select("conv");
+    await expect(sdk.chat.steer("idle")).rejects.toMatchObject({ code: "conflict" });
+    const send = sdk.chat.send("initial");
+    await eventually(() => expect(sdk.getState().timelines.conv?.stream?.chatId).toBe("chat-id"));
+    await expect(sdk.chat.steer("  ")).rejects.toMatchObject({ code: "invalid_command" });
+    await expect(sdk.chat.steer("界".repeat(90000))).rejects.toMatchObject({ code: "invalid_command" });
+
+    transport.overrides.set("face.chat.steer", () => {});
+    const steering = sdk.chat.steer(" raw steer ", "conv");
+    await eventually(() => expect(transport.sent.some(call => call.type === "face.chat.steer")).toBe(true));
+    const command = transport.last("face.chat.steer");
+    const { steer_id } = command.payload;
+    expect(command.payload).toMatchObject({
+      conversation_id: "conv", target_request_id: "chat-id", steer_id: expect.any(String), content: " raw steer ",
+    });
+    const data = { conversation_id: "conv", target_request_id: "chat-id", steer_id, accepted: true };
+    const event = { conversation_id: "conv", request_id: "chat-id", steer_id, content: "admitted steer", message_seq: 3, applied_at: time };
+    if (eventFirst) transport.event("chat.steered", event, 1, "chat-id");
+    transport.result(command, data);
+    await expect(steering).resolves.toEqual(data);
+    if (!eventFirst) {
+      expect(sdk.getState().timelines.conv?.stream?.pendingSteers).toEqual([{ steerId: steer_id, content: " raw steer " }]);
+      transport.event("chat.steered", event, 1, "chat-id");
+    }
+    expect(sdk.getState().timelines.conv?.stream?.pendingSteers ?? []).toEqual([]);
+    expect(sdk.getState().timelines.conv?.messages).toMatchObject([{ content: "admitted steer", role: "user", seq: 3 }]);
+
+    const persisted = { id: 27, role: "user", content: "admitted steer", request_id: "chat-id", seq: 3, created_at: time };
+    transport.snapshot = { ...snapshots, messages: [persisted] };
+    await sdk.conversations.select("conv");
+    transport.overrides.set("face.conversation.messages", call => transport.result(call, { messages: [persisted], has_more: false }));
+    transport.event("chat.steered", event, 2, "chat-id");
+    transport.result(transport.last("face.chat"), undefined, { chat_id: "chat-id", content: "complete" });
+    await send;
+    await eventually(() => expect(sdk.getState().timelines.conv?.messages).toEqual([persisted]));
+    expect(sdk.getState().timelines.conv?.stream).toBeUndefined();
+  });
+
+  it("validates steer commands, nested results and steered event correlation", () => {
+    const command = { request_id: "request", conversation_id: "conv", target_request_id: "chat-id", steer_id: "s", content: "follow up" };
+    expect(commandPath("face.chat.steer")).toBe("chat/steer");
+    expect(validateCommand("face.chat.steer", command)).toBe(true);
+    expect(validateCommand("face.chat.steer", { ...command, content: " \n" })).toBe(false);
+    expect(validateCommand("face.chat.steer", { ...command, content: "界".repeat(90000) })).toBe(false);
+    expect(validateCommand("face.chat.steer", { ...command, target_request_id: "chat\u0000" })).toBe(false);
+    expect(validateResultData("chat.steer", {
+      conversation_id: "conv", target_request_id: "chat-id", steer_id: "s", accepted: false, applied: true,
+    })).toBe(false);
+    const data = { conversation_id: "conv", request_id: "chat-id", steer_id: "s", content: "follow up", message_seq: 3, applied_at: time };
+    const event = { type: "chat.steered", event_seq: 1, conversation_id: "conv", request_id: "chat-id",
+      timestamp: time, message: "applied", level: "info", source: "mind", data };
+    expect(validateServerMessage("face.event", event)).toBe(true);
+    for (const invalid of [
+      { conversation_id: "other" }, { request_id: "other" }, { steer_id: "\t" },
+      { content: " " }, { content: "界".repeat(90000) }, { message_seq: -1 }, { applied_at: "invalid" },
+    ]) {
+      expect(validateServerMessage("face.event", { ...event, data: { ...data, ...invalid } })).toBe(false);
+    }
   });
 
   it("creates a conversation only on first send and stops on an authoritative terminal", async () => {

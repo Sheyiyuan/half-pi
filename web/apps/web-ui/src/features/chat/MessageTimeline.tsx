@@ -1,6 +1,6 @@
 import { Button } from "@/components/ui/button";
 import { ArrowDown, CircleAlert } from "lucide-react";
-import { memo, useCallback, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { FaceFeature, type Draft, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { ThinkingBlock } from "./ThinkingBlock";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
@@ -143,11 +143,45 @@ export function MessageTimeline({ state, onError, mobile = false, onRun }: {
   const pending = stream?.request;
   const sameRequest = (message: Message) => Boolean(message.request_id &&
     (message.request_id === stream?.requestId || message.request_id === stream?.chatId));
-  const showPending = pending && !timeline?.messages.some(message => message.role === "user" &&
-    sameRequest(message));
+  const initialUserCommitted = timeline?.messages.some(message => message.role === "user" && sameRequest(message) &&
+    !stream?.appliedSteers?.some(steer => steer.messageSeq === message.seq) &&
+    (stream?.historyBase === undefined ? message.content === pending?.content : message.seq <= stream.historyBase + 1));
   const committedResponses = stream
     ? timeline?.messages.filter(message => message.role === "assistant" && sameRequest(message)).length ?? 0 : 0;
   const liveResponses = stream?.responses.filter(response => response.response_index > committedResponses) ?? [];
+  const pendingPrompt = pending && !initialUserCommitted && <article className={userMessageClass}>
+    <span className="message-author">你</span>
+    <p className="whitespace-pre-wrap">{displayText(pending.content)}</p>
+  </article>;
+  const liveTools = timeline && <ToolList timeline={timeline} conversationId={id} mobile={mobile}
+    pane={pane} onRun={onRun} onDetailChange={detailChanged} />;
+  const beforeMessage = new Map<number, ReactNode>();
+  const firstTurnMessage = pendingPrompt && timeline?.messages.find(sameRequest);
+  if (firstTurnMessage) beforeMessage.set(firstTurnMessage.seq, pendingPrompt);
+  let responseCursor = 0;
+  const steers = stream?.appliedSteers ?? [];
+  for (const [index, steer] of steers.entries()) {
+    const start = responseCursor;
+    while (liveResponses[responseCursor] && liveResponses[responseCursor]!.response_index <= steer.responseIndex) {
+      responseCursor++;
+    }
+    beforeMessage.set(steer.messageSeq, <>
+      {beforeMessage.get(steer.messageSeq)}
+      {liveResponses.slice(start, responseCursor).map(renderLiveResponse)}
+      {index === 0 && liveTools}
+    </>);
+  }
+
+  function renderLiveResponse(response: typeof liveResponses[number]) {
+    if (!response.thinking && !response.content) return null;
+    const timing = stream?.thinkingTiming?.[response.response_index];
+    return <article className="message assistant-message min-w-0" key={response.response_index}>
+      <span className="message-author">助手</span>
+      {response.thinking && <ThinkingBlock content={response.thinking} streaming={!response.content && !response.complete}
+        startedAt={timing?.startedAt} endedAt={timing?.endedAt} />}
+      {response.content && <SafeMarkdown content={response.content} />}
+    </article>;
+  }
   const status = stream?.cancelling ? "停止确认中…" : stream ? "助手正在回复" :
     timeline?.lastChatStatus ? chatStatus[timeline.lastChatStatus] : "";
   const failure = !isDraftNew && !stream && (timeline?.lastChatStatus === "failed" || timeline?.lastChatStatus === "timed_out");
@@ -177,21 +211,11 @@ export function MessageTimeline({ state, onError, mobile = false, onRun }: {
             <p>发送第一条消息后，此对话将出现在最近对话中。</p>}
         </div> : !timeline && canRead ? <p className="timeline-empty">正在等待对话同步…</p> : null}
         {timeline && <CommittedTimeline messages={timeline.messages} tools={timeline.toolHistory} conversationId={id} mobile={mobile}
-          pane={pane} onRun={onRun} onDetailChange={detailChanged} />}
-        {showPending && <article className={userMessageClass}><span className="message-author">你</span>
-          <p className="whitespace-pre-wrap">{displayText(pending.content)}</p>
-        </article>}
-        {timeline && <ToolList timeline={timeline} conversationId={id} mobile={mobile} pane={pane} onRun={onRun} onDetailChange={detailChanged} />}
-        {stream && liveResponses.map(response => {
-          if (!response.thinking && !response.content) return null;
-          const timing = stream.thinkingTiming?.[response.response_index];
-          return <article className="message assistant-message min-w-0" key={`${stream.requestId}:${response.response_index}`}>
-            <span className="message-author">助手</span>
-            {response.thinking && <ThinkingBlock content={response.thinking} streaming={!response.content && !response.complete}
-              startedAt={timing?.startedAt} endedAt={timing?.endedAt} />}
-            {response.content && <SafeMarkdown content={response.content} />}
-          </article>;
-        })}
+          pane={pane} onRun={onRun} onDetailChange={detailChanged}
+          beforeMessage={beforeMessage.size ? beforeMessage : undefined} />}
+        {!firstTurnMessage && pendingPrompt}
+        {steers.length === 0 && liveTools}
+        {liveResponses.slice(responseCursor).map(renderLiveResponse)}
         {stream && !committedResponses && !liveResponses.some(response => response.thinking || response.content) &&
           <p className="text-[13px] text-hp-text-muted">正在等待回复…</p>}
         {stream?.gap && <p className="text-[13px] text-hp-text-muted">正在补齐回复片段…</p>}
@@ -222,8 +246,8 @@ interface ToolRowsProps {
   onDetailChange: (open: boolean) => void;
 }
 
-const CommittedTimeline = memo(function CommittedTimeline({ messages, tools, pane, ...props }: ToolRowsProps & {
-  messages: Timeline["messages"]; tools: Timeline["toolHistory"];
+const CommittedTimeline = memo(function CommittedTimeline({ messages, tools, pane, beforeMessage, ...props }: ToolRowsProps & {
+  messages: Timeline["messages"]; tools: Timeline["toolHistory"]; beforeMessage?: ReadonlyMap<number, ReactNode>;
 }) {
   // A history window can start in the middle of a Chat. Index tool messages only when
   // the issuing message is present so the ordinal cannot point at another tool's output.
@@ -234,9 +258,13 @@ const CommittedTimeline = memo(function CommittedTimeline({ messages, tools, pan
     // A gap can hide tool messages. Keep the known prefix without mapping later ordinals.
     if (lastSeq !== undefined && message.seq !== lastSeq + 1) chat = undefined;
     lastSeq = message.seq;
-    if (message.role === "user") {
+    if (message.role === "user" && message.request_id !== chat) {
       chat = message.request_id;
-      if (chat) toolSeqs.set(chat, []);
+      if (chat) {
+        // A second user message can be a steer within the same Chat.
+        if (toolSeqs.has(chat)) chat = undefined;
+        else toolSeqs.set(chat, []);
+      }
     }
     if (message.role === "tool" && chat && message.request_id === chat) toolSeqs.get(chat)?.push(message.seq);
   }
@@ -250,7 +278,9 @@ const CommittedTimeline = memo(function CommittedTimeline({ messages, tools, pan
   return <>{messages.map(message => {
     const rows = toolRows(Date.parse(message.created_at));
     const visible = message.role === "user" || message.role === "assistant";
-    return (visible || rows.length > 0) && <div key={message.seq} className="grid min-w-0 gap-3">
+    const preceding = beforeMessage?.get(message.seq);
+    return (visible || rows.length > 0 || preceding) && <div key={message.seq} className="grid min-w-0 gap-3">
+      {preceding}
       {rows}
       {visible && <CommittedMessage message={message} />}
     </div>;

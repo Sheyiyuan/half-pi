@@ -1,6 +1,6 @@
 import { WorkbenchDock, type MobileTab } from "@/components/agent/WorkbenchDock";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { FaceCommandError, FaceFeature, SDKError, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
+import { FaceCommandError, FaceFeature, SDKError, TransportError, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { ActivityPanel, PendingView } from "../features/activity/ActivityPanel";
 import { HandPickerSheet } from "../features/activity/HandPickerSheet";
 import type { ActivityTarget } from "../features/activity/activityModel";
@@ -195,6 +195,8 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
   const [queues, setQueues] = useState<ReadonlyMap<string, QueuedMessage>>(new Map());
   const currentQueues = useRef(queues);
   const queued = queues.get(id);
+  const [steering, setSteering] = useState<ReadonlySet<string>>(new Set());
+  const steeringRef = useRef(new Set<string>());
   const [settingsSaving, setSettingsSaving] = useState<ReadonlySet<string>>(new Set());
   const saving = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState<ReadonlySet<string>>(new Set());
@@ -317,21 +319,45 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
 
   async function submit() {
     const current = sdk.getState();
-    if (current.selection.id !== id || !canChat || !ready(current)) return;
+    if (current.selection.id !== id || !canChat || !ready(current) || steeringRef.current.has(id)) return;
     const active = current.timelines[id]?.stream;
     if (!active) {
       const message = currentQueues.current.get(id);
       if (!message || message.phase === "paused") await send();
       return;
     }
-    if (busySendBehavior === "block" || currentQueues.current.has(id) ||
-      (busySendBehavior === "interrupt" && (active.phase !== "streaming" || active.cancelling))) return;
+    const effectiveBehavior = busySendBehavior === "steer" && !supports(current, FaceFeature.ChatSteer) ? "followup" : busySendBehavior;
+    if (effectiveBehavior === "block" || currentQueues.current.has(id) ||
+      (effectiveBehavior !== "followup" && (active.phase !== "streaming" || active.cancelling))) return;
     const text = current.drafts[id]?.text.trim();
     if (!text) return;
-    const message: QueuedMessage = { text, mode: busySendBehavior, requestId: active.requestId, phase: "waiting" };
+    if (effectiveBehavior === "steer") {
+      steeringRef.current.add(id);
+      setSteering(new Set(steeringRef.current));
+      sdk.chat.updateDraft("", id);
+      try {
+        const result = await sdk.chat.steer(text, id);
+        if (!result.accepted) throw new SDKError("invalid_response");
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === "conflict" || code === "not_found" || (error instanceof TransportError && error.status === 404)) {
+          // Mind's terminal event may still be in transit. Send as soon as this conversation is idle.
+          setQueue(id, { text, mode: "followup", requestId: active.requestId, phase: "ready" });
+        } else {
+          const latest = sdk.getState().drafts[id]?.text;
+          sdk.chat.updateDraft(latest ? [text, latest].join("\n\n") : text, id);
+          if (sdk.getState().authenticated) onError(code);
+        }
+      } finally {
+        steeringRef.current.delete(id);
+        setSteering(new Set(steeringRef.current));
+      }
+      return;
+    }
+    const message: QueuedMessage = { text, mode: effectiveBehavior, requestId: active.requestId, phase: "waiting" };
     setQueue(id, message);
     sdk.chat.updateDraft("", id);
-    if (busySendBehavior === "interrupt") await execute(async () => {
+    if (effectiveBehavior === "interrupt") await execute(async () => {
       try {
         await sdk.chat.cancel(id);
       } catch (error) {
@@ -361,7 +387,8 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
     readOnlyNotice={readOnlyNotice} available={usable}
     sending={preparing || savingSettings} active={Boolean(stream)}
     queuedText={queued?.text} queuedMode={queued?.mode} queuePaused={queued?.phase === "paused"}
-    busySendBehavior={busySendBehavior} onEditQueue={editQueue} onCancelQueue={() => setQueue(id)}
+    busySendBehavior={busySendBehavior} steerSupported={supports(state, FaceFeature.ChatSteer)}
+    steering={steering.has(id)} pendingSteers={stream?.pendingSteers} onEditQueue={editQueue} onCancelQueue={() => setQueue(id)}
     usage={supports(state, FaceFeature.ChatUsage) && can(state, "face:sessions:read") && !isDraftNew ? timeline?.usage : undefined}
     contextWindow={usageContextWindow(state, id)} onOpenUsage={onOpenUsage}
     controls={catalog && <ComposerModelControls catalog={catalog}

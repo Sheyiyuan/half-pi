@@ -22,6 +22,7 @@ func TestOpenAPIWorkspaceCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	for command, feature := range map[string]protocol.FaceFeature{
+		protocol.TypeFaceChatSteer:   protocol.FaceFeatureChatSteer,
 		protocol.TypeFaceProjectList: protocol.FaceFeatureProjects, protocol.TypeFaceProjectUpsert: protocol.FaceFeatureProjects,
 		protocol.TypeFaceProjectDelete: protocol.FaceFeatureProjects, protocol.TypeFaceSettingsGet: protocol.FaceFeatureSettings,
 		protocol.TypeFaceSettingsSet: protocol.FaceFeatureSettings,
@@ -125,5 +126,34 @@ func TestOpenAPIProviderModels(t *testing.T) {
 		!slices.Equal(model.Required, []string{"id", "name", "display_name", "provider", "context_window", "max_tokens", "supports_reasoning"}) ||
 		model.Properties["already_configured"].Type != "boolean" || model.Properties["context_window_options"].MaxItems != 16 {
 		t.Errorf("invalid discovered model schema: %+v", model)
+	}
+}
+
+// TestOpenAPIChatSteeredEvent 验证事件的数据契约与 SSE 载荷同时发布。
+func TestOpenAPIChatSteeredEvent(t *testing.T) {
+	var spec struct {
+		Paths map[string]struct {
+			Get struct {
+				Responses map[string]struct {
+					Content map[string]struct {
+						Events map[string]json.RawMessage `json:"x-sse-events"`
+						Data   map[string]struct {
+							Required []string `json:"required"`
+						} `json:"x-face-event-data"`
+					} `json:"content"`
+				} `json:"responses"`
+			} `json:"get"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(OpenAPI(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	stream := spec.Paths[EventsPath].Get.Responses["200"].Content[EventStreamContentType]
+	if len(stream.Events[protocol.TypeFaceEvent]) == 0 {
+		t.Fatal("missing domain event SSE envelope schema")
+	}
+	fields := stream.Data[string(protocol.FaceEventChatSteered)].Required
+	if !slices.Equal(fields, []string{"conversation_id", "request_id", "steer_id", "content", "applied_at"}) {
+		t.Fatalf("steered event required fields = %v", fields)
 	}
 }

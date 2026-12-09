@@ -19,6 +19,7 @@ import (
 const (
 	chatRequestRetention = 10 * time.Minute
 	maxTerminalRequests  = 256
+	maxPendingSteers     = 8
 )
 
 type requestKey struct {
@@ -60,6 +61,9 @@ type requestRecord struct {
 	toolProgressLen atomic.Int64
 	toolOrdinal     atomic.Int64
 	currentTool     atomic.Int64
+	pendingSteers   []agentcore.SteerMessage
+	steers          map[string]steerEntry
+	steersClosed    bool
 }
 
 func (record *requestRecord) correlationID() string {
@@ -539,6 +543,7 @@ func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceR
 func (r *chatRegistry) completeLocked(record *requestRecord, result protocol.FaceResult) (*connection, context.CancelFunc) {
 	record.result = result
 	record.terminal = true
+	record.pendingSteers = nil
 	record.completedAt = time.Now().UTC()
 	if r.active[record.conversationID] == record {
 		delete(r.active, record.conversationID)

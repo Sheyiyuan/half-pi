@@ -8,7 +8,7 @@ import type { SessionInfo } from "./engine/session.js";
 
 export type * from "./protocol/wire.js";
 export type { CommandType, CommandPayload, Operation, ResultOperation, ResultData, DomainEvent, DomainEventType, ServerMessageType, ServerMessage, ServerPayload } from "./protocol/validators.js";
-export { FaceFeature, FaceSecurityMode } from "./protocol/wire.js";
+export { FaceCommand, FaceFeature, FaceSecurityMode } from "./protocol/wire.js";
 export { commandPath, validateCommand, validateResultData, validateServerMessage, serverMessageTypes } from "./protocol/validators.js";
 export { sanitizeControlChars } from "./protocol/schema.js";
 export { DirectMindTransport } from "./transport/direct.js";
@@ -44,7 +44,7 @@ export interface FaceWebSDK {
   subscribe(listener: () => void): () => void;
   registerExtension(extension: FaceSDKExtension): () => void;
   readonly conversations: ConversationActions;
-  readonly chat: Pick<ChatActions, "send" | "cancel" | "updateDraft" | "saveScrollAnchor">;
+  readonly chat: Pick<ChatActions, "send" | "steer" | "cancel" | "updateDraft" | "saveScrollAnchor">;
   readonly approvals: ApprovalActions;
   readonly hands: HandActions;
   readonly executions: ExecutionActions;
@@ -70,7 +70,7 @@ export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
     },
     projects: { refresh: engine.projects.refresh, upsert: engine.projects.upsert, delete: engine.projects.delete },
     settings: { refresh: engine.settings.refresh, update: engine.settings.update },
-    chat: { send: chats.send, cancel: chats.cancel, updateDraft: chats.updateDraft, saveScrollAnchor: chats.saveScrollAnchor },
+    chat: { send: chats.send, steer: chats.steer, cancel: chats.cancel, updateDraft: chats.updateDraft, saveScrollAnchor: chats.saveScrollAnchor },
     approvals: domains.approvals, hands: domains.hands, executions: domains.executions, work: domains.work, reports: domains.reports,
   };
 }

@@ -30,6 +30,7 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceApprovalResolve:         protocol.FaceApprovalResolve{},
 	protocol.TypeFaceCapabilitiesGet:         protocol.FaceCapabilitiesGet{},
 	protocol.TypeFaceChat:                    protocol.FaceChat{},
+	protocol.TypeFaceChatSteer:               protocol.FaceChatSteer{},
 	protocol.TypeFaceChatCancel:              protocol.FaceChatCancel{},
 	protocol.TypeFaceChatReceiptGet:          protocol.FaceChatReceiptGet{},
 	protocol.TypeFaceChatStreamGet:           protocol.FaceChatStreamGet{},
@@ -70,6 +71,7 @@ var commandPayloads = map[string]any{
 }
 
 var commandResultPayloads = map[string]any{
+	protocol.TypeFaceChatSteer:     protocol.FaceChatSteerResult{},
 	protocol.TypeFaceProjectList:   protocol.FaceProjectListResult{},
 	protocol.TypeFaceProjectUpsert: protocol.FaceProject{},
 	protocol.TypeFaceProjectDelete: struct{}{},
@@ -146,7 +148,15 @@ var describeAPI = sync.OnceValue(func() []byte {
 // OpenAPI 返回 Face HTTPS 路径、JSON 请求和 SSE 事件的数据契约。
 func OpenAPI() []byte { return describeAPI() }
 
+var domainEventPayloads = map[protocol.FaceEventType]any{
+	protocol.FaceEventChatSteered: protocol.FaceChatSteered{},
+}
+
 func eventOperation() object {
+	domainSchemas := make(object, len(domainEventPayloads))
+	for name, payload := range domainEventPayloads {
+		domainSchemas[string(name)] = jsonSchema(reflect.TypeOf(payload))
+	}
 	eventSchemas := make(object, len(eventPayloads))
 	for name, payload := range eventPayloads {
 		eventSchemas[name] = jsonSchema(reflect.TypeOf(payload))
@@ -162,7 +172,7 @@ func eventOperation() object {
 					"description": "Opaque identifier of this authenticated stream.", "schema": object{"type": "string"},
 				}},
 				"content": object{EventStreamContentType: object{
-					"schema": object{"type": "string"}, "x-sse-events": eventSchemas,
+					"schema": object{"type": "string"}, "x-sse-events": eventSchemas, "x-face-event-data": domainSchemas,
 				}},
 			},
 			"401": object{"description": "Invalid or revoked Face credentials"},
@@ -208,6 +218,8 @@ func commandOperation(typ string, dto reflect.Type) object {
 	if payload, ok := commandResultPayloads[typ]; ok {
 		operation["x-face-result-data"] = jsonSchema(reflect.TypeOf(payload))
 		switch typ {
+		case protocol.TypeFaceChatSteer:
+			operation["x-face-feature"] = protocol.FaceFeatureChatSteer
 		case protocol.TypeFaceProjectList, protocol.TypeFaceProjectUpsert, protocol.TypeFaceProjectDelete:
 			operation["x-face-feature"] = protocol.FaceFeatureProjects
 		case protocol.TypeFaceSettingsGet, protocol.TypeFaceSettingsSet:

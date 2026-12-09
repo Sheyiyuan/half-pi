@@ -329,6 +329,8 @@ function validProject(v: p.FaceProject): boolean {
 
 type CommandChecks = { [K in CommandType]?: (data: Infer<(typeof p.commandSchemas)[K]>) => boolean };
 const commandChecks: CommandChecks = {
+  "face.chat.steer": v => hasID(v.steer_id) && (!v.target_request_id || hasID(v.target_request_id)) &&
+    nonWhitespace.test(v.content) && utf8Bytes(v.content) <= 256 * 1024,
   "face.provider.upsert": v => {
     const apiKey = v.api_key ?? "";
     return validModelLabel(v.name) && validProviderBaseURL(v.base_url) && utf8Bytes(apiKey) <= 8192 &&
@@ -393,6 +395,7 @@ const checks: Checks = {
   "capabilities.get": validCapabilities,
   "chat.receipt.get": validReceipt,
   "chat.stream.get": validChatStream,
+  "chat.steer": v => hasID(v.steer_id) && hasID(v.target_request_id) && (!v.applied || v.accepted),
   "model.list": validModelCatalog,
   "model.upsert": validModelFields,
   "model.default.set": validModelFields,
@@ -473,6 +476,10 @@ export function validDomainEvent(event: DomainEvent): boolean {
       return (!!event.data.args || !event.data.projection_version) && validArgsProjection(event.data);
     case "chat.tool_completed":
       return (!!event.data.result || !event.data.projection_version) && validOutputProjection(event.data);
+    case "chat.steered":
+      return event.data.conversation_id === event.conversation_id && hasID(event.data.steer_id) &&
+        nonWhitespace.test(event.data.content) && utf8Bytes(event.data.content) <= 256 * 1024 &&
+        orderTime(event.data.applied_at, "0001-01-01T00:00:00Z") !== 0;
     case "chat.usage":
       return event.data.turns > 0 && validSessionUsage(event.data.turn, event.data.cumulative);
     case "conversation.changed":

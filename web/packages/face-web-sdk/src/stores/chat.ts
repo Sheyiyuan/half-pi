@@ -3,7 +3,7 @@ import { utf8Bytes } from "../protocol/schema.js";
 import type { DomainEvent } from "../protocol/validators.js";
 import {
   FaceFeature as F, FaceReasoningEffort, type FaceChat, type FaceChatDelta, type FaceChatStreamEnd,
-  type FaceErrorCode, type FaceResult, type FaceResultStatus, type FaceSecurityMode,
+  type FaceChatSteerResult, type FaceErrorCode, type FaceResult, type FaceResultStatus, type FaceSecurityMode,
 } from "../protocol/wire.js";
 import { FaceCommandError, SDKError, errorCode } from "../transport/transport.js";
 import { hasScope, matchesChat, mergeMessages, summaryMessage } from "./reducer.js";
@@ -108,6 +108,31 @@ export class ChatActions {
     }
   };
 
+  readonly steer = async (text: string, conversationId = this.engine.state().selection.id): Promise<FaceChatSteerResult> => {
+    const generation = this.engine.ready("face:chat", F.ChatSteer);
+    const state = this.engine.state();
+    if (!text.trim() || utf8Bytes(text) > (state.capabilities?.limits.max_chat_content_bytes ?? 256 * 1024)) {
+      throw new SDKError("invalid_command");
+    }
+    const stream = state.timelines[conversationId]?.stream;
+    if (!stream) throw new FaceCommandError("conflict");
+
+    const steerId = this.engine.id();
+    const result = await this.engine.data("chat.steer", {
+      conversation_id: conversationId, target_request_id: stream.chatId ?? stream.requestId,
+      steer_id: steerId, content: text,
+    });
+    if (result.conversation_id !== conversationId || result.steer_id !== steerId) throw new SDKError("invalid_response");
+    if (result.accepted && !result.applied && generation === this.engine.generation()) {
+      this.changeStream(conversationId, stream.requestId, value => {
+        if (value.appliedSteers?.some(steer => steer.steerId === steerId) ||
+          value.pendingSteers?.some(steer => steer.steerId === steerId)) return value;
+        return { ...value, pendingSteers: [...(value.pendingSteers ?? []), { steerId, content: text }] };
+      });
+    }
+    return result;
+  };
+
   readonly cancel = async (conversationId = this.engine.state().selection.id) => {
     const generation = this.engine.ready("face:chat");
     const stream = this.engine.state().timelines[conversationId]?.stream;
@@ -168,6 +193,7 @@ export class ChatActions {
       case "chat.started":
         if (!stream && this.engine.state().selection.id === id) this.setStream(id, {
           requestId: event.data.request_id, phase: "streaming", httpAccepted: false, cancelling: false,
+          historyBase: this.engine.state().timelines[id]?.messages.at(-1)?.seq ?? 0,
           responses: [], lastSeq: 0, gap: false,
         });
         break;

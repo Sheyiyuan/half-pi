@@ -5,7 +5,7 @@ export const MIND_ALWAYS_ON_FEATURES = Object.freeze([
 ] as const);
 
 export const WEB_OPT_IN_FEATURES = Object.freeze([
-  F.Models, F.ChatThinking, F.ChatUsage, F.Projects, F.Settings,
+  F.Models, F.ChatThinking, F.ChatUsage, F.ChatSteer, F.Projects, F.Settings,
   F.HistoryPaging, F.ChatReceipts, F.ChatCorrelation, F.ContextCompaction,
   F.ToolVisibility, F.HandSelection, F.PathCompletion, F.SkillReferences,
   F.ToolResultBlocks, F.TaskResults, F.Reports, F.ToolOutput, F.Delegations,

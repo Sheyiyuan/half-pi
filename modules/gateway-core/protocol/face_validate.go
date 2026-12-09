@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -19,7 +20,7 @@ func IsFaceCommandType(typ string) bool {
 	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest, TypeFaceProviderModels,
 		TypeFaceModelUpsert, TypeFaceModelDelete, TypeFaceModelDefaultSet, TypeFaceConversationSettingsSet,
 		TypeFaceProjectList, TypeFaceProjectUpsert, TypeFaceProjectDelete, TypeFaceSettingsGet, TypeFaceSettingsSet,
-		TypeFaceChat, TypeFaceChatCancel,
+		TypeFaceChat, TypeFaceChatCancel, TypeFaceChatSteer,
 		TypeFaceChatStreamGet, TypeFaceChatReceiptGet, TypeFaceCapabilitiesGet,
 		TypeFaceConversationList, TypeFaceConversationCreate,
 		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
@@ -78,6 +79,16 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 			} else {
 				err = ValidateFaceDelegationAuthorization(*v.Delegation)
 			}
+		}
+	case TypeFaceChatSteer:
+		var v FaceChatSteer
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id", v.ConversationID, "conversation_id")
+		}
+		if err == nil && (!utf8.Valid(payload) || !validFaceSteerID(v.SteerID) ||
+			v.TargetRequestID != "" && !validFaceSteerID(v.TargetRequestID) || !validFaceSteerContent(v.Content)) {
+			err = fmt.Errorf("invalid Chat steer identifier or content")
 		}
 	case TypeFaceChatCancel:
 		var v FaceChatCancel
@@ -767,6 +778,14 @@ func containsControlRune(value string) bool {
 	return strings.IndexFunc(value, unicode.IsControl) >= 0
 }
 
+func validFaceSteerID(value string) bool {
+	return len(value) <= MaxFaceSteerIDBytes && strings.TrimSpace(value) != "" && utf8.ValidString(value) && !containsControlRune(value)
+}
+
+func validFaceSteerContent(content string) bool {
+	return len(content) <= MaxFaceChatContentBytes && strings.TrimSpace(content) != "" && utf8.ValidString(content)
+}
+
 // ValidateFaceResultData 严格解码并校验支持结构化结果的操作数据。
 func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error {
 	var err error
@@ -809,6 +828,16 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		err = decodeFacePayload(data, &v)
 		if err == nil {
 			err = validateFaceCapabilities(v)
+		}
+	case FaceOperationChatSteer:
+		var v struct {
+			FaceChatSteerResult
+			Accepted *bool `json:"accepted"`
+		}
+		err = decodeFacePayload(data, &v)
+		if err == nil && (!utf8.Valid(data) || v.ConversationID == "" || !validFaceSteerID(v.TargetRequestID) ||
+			!validFaceSteerID(v.SteerID) || v.Accepted == nil || v.Applied && !*v.Accepted) {
+			err = fmt.Errorf("invalid Chat steer result")
 		}
 	case FaceOperationChatStreamGet:
 		var v ChatStreamGetResult
@@ -1673,6 +1702,20 @@ func validateFaceEvent(v FaceEvent) error {
 			return fmt.Errorf("invalid usage event")
 		}
 		return validateFaceSessionUsage(FaceSessionUsage{LastTurn: data.Turn, Cumulative: data.Cumulative, Turns: data.Turns})
+	case FaceEventChatSteered:
+		var data FaceChatSteered
+		if err := decodeFacePayload(v.Data, &data); err != nil {
+			return fmt.Errorf("data: %w", err)
+		}
+		if err := validateEventRequestID(v, data.RequestID); err != nil {
+			return err
+		}
+		appliedAt, err := time.Parse(time.RFC3339Nano, data.AppliedAt)
+		if !utf8.Valid(v.Data) || data.ConversationID != v.ConversationID || !validFaceSteerID(data.SteerID) ||
+			!validFaceSteerContent(data.Content) || data.MessageSeq < 0 || err != nil || appliedAt.IsZero() {
+			return fmt.Errorf("invalid Chat steered event data")
+		}
+		return nil
 	case FaceEventChatStarted:
 		var data ChatStartedEventData
 		if err := decodeFacePayload(v.Data, &data); err != nil {
@@ -2060,7 +2103,7 @@ func validateEventRequestID(v FaceEvent, requestID string) error {
 
 func validateFaceEventCorrelation(v FaceEvent) error {
 	switch v.Type {
-	case FaceEventChatUsage, FaceEventChatStarted, FaceEventChatToolCalled, FaceEventChatToolCompleted,
+	case FaceEventChatUsage, FaceEventChatStarted, FaceEventChatSteered, FaceEventChatToolCalled, FaceEventChatToolCompleted,
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled:
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
 	case FaceEventApprovalRequested, FaceEventApprovalResolved:
@@ -2147,7 +2190,7 @@ func validFaceScope(scope FaceScope) bool {
 
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
-	case FaceFeatureProjects, FaceFeatureSettings, FaceFeatureChatUsage, FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
+	case FaceFeatureProjects, FaceFeatureSettings, FaceFeatureChatUsage, FaceFeatureChatSteer, FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
@@ -2189,7 +2232,7 @@ func validFaceApprovalDecision(decision FaceApprovalDecision) bool {
 
 func validFaceEventType(typ FaceEventType) bool {
 	switch typ {
-	case FaceEventChatUsage, FaceEventChatStarted, FaceEventChatToolCalled, FaceEventChatToolCompleted,
+	case FaceEventChatUsage, FaceEventChatStarted, FaceEventChatSteered, FaceEventChatToolCalled, FaceEventChatToolCompleted,
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled,
 		FaceEventApprovalRequested, FaceEventApprovalResolved, FaceEventRemoteRunChanged,
 		FaceEventHandConnected, FaceEventHandDisconnected, FaceEventConversationChanged,
@@ -2216,7 +2259,7 @@ func validFaceOperation(operation FaceOperation) bool {
 		return true
 	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest, FaceOperationProviderModels,
 		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet,
-		FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
+		FaceOperationChat, FaceOperationChatCancel, FaceOperationChatSteer, FaceOperationConversationList,
 		FaceOperationChatStreamGet, FaceOperationChatReceiptGet, FaceOperationCapabilitiesGet,
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
 		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationReportList, FaceOperationSubscribe, FaceOperationApprovalResolve,

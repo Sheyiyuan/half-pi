@@ -91,7 +91,9 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
     conversations: { ...idle.conversations, select, startNewDraft },
     projects, settings,
     models: { ...idle.models, setConversationSettings },
-    chat: { ...idle.chat, updateDraft: (text, id = state.selection.id) => {
+    chat: { ...idle.chat, steer: vi.fn(async (_text, id = state.selection.id) => ({
+      conversation_id: id, target_request_id: state.timelines[id]?.stream?.requestId ?? "chat", steer_id: "steer", accepted: true,
+    })), updateDraft: (text, id = state.selection.id) => {
       patch({ drafts: { ...state.drafts, [id]: { ...state.drafts[id], text } } });
     }, saveScrollAnchor: vi.fn() },
   };

@@ -1,6 +1,6 @@
 import { createContext, createElement, useContext, useRef, useState, type ReactNode } from "react";
 
-export type BusySendBehavior = "followup" | "interrupt" | "block";
+export type BusySendBehavior = "steer" | "followup" | "interrupt" | "block";
 
 export interface UIPrefs {
   toolDisplay: "collapsed" | "expand_active" | "compact";
@@ -13,13 +13,13 @@ const storageKey = "half-pi.ui.prefs.v1";
 export const defaultUIPrefs: Readonly<UIPrefs> = {
   toolDisplay: "collapsed",
   thinkingDisplay: "auto_collapse",
-  busySendBehavior: "followup",
+  busySendBehavior: "steer",
 };
 
 const choices: { [Key in keyof UIPrefs]: readonly UIPrefs[Key][] } = {
   toolDisplay: ["collapsed", "expand_active", "compact"],
   thinkingDisplay: ["auto_collapse", "always_collapsed", "always_expanded", "hidden"],
-  busySendBehavior: ["followup", "interrupt", "block"],
+  busySendBehavior: ["steer", "followup", "interrupt", "block"],
 };
 
 function normalizePrefs(input: unknown, fallback = defaultUIPrefs): UIPrefs {

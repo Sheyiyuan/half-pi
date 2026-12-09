@@ -37,7 +37,10 @@ test("opens all six categories, exposes Mind presets and role previews, and clos
   const tabs = within(screen.getByRole("tablist", { name: "设置类别" }));
   expect(tabs.getAllByRole("tab")).toHaveLength(6);
   expect(tabs.getByRole("tab", { name: "通用与交互", selected: true })).toBeVisible();
-  expect(screen.getByText("中途插话 (Steer)").parentElement).toHaveAttribute("aria-disabled", "true");
+  const steer = screen.getByRole("button", { name: "中途插话" });
+  expect(steer).toBeEnabled();
+  expect(steer).toHaveAttribute("aria-pressed", "true");
+  expect(screen.queryByText("中途插话 (Steer)")).toBeNull();
   expect(window.localStorage).toHaveLength(0);
   await user.click(tabs.getByRole("tab", { name: "模型与提供商" }));
   expect(screen.getByText("官方目录 · 2026-12-08")).toBeVisible();

@@ -41,6 +41,8 @@ export interface ChatStream {
   status?: FaceResultStatus;
   request?: FaceChat;
   historyBase?: number;
+  pendingSteers?: readonly { steerId: string; content: string }[];
+  appliedSteers?: readonly { steerId: string; messageSeq: number; responseIndex: number }[];
 }
 export interface LiveTool {
   requestId: string;

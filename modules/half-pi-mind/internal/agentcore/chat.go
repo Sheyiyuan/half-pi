@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
@@ -278,9 +279,25 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				return "", err
 			}
 		}
+		var pendingSteers []SteerMessage
 		if len(resp.ToolCalls) == 0 {
-			if err = c.saveFinalReplyLocked(ctx, assistantMsg); err != nil {
+			drain := transport.DrainFinalSteers
+			if drain == nil {
+				drain = transport.DrainSteers
+			}
+			if drain != nil {
+				pendingSteers = drain()
+			}
+			if len(pendingSteers) == 0 {
+				err = c.saveFinalReplyLocked(ctx, assistantMsg)
+			} else {
+				err = c.saveSessionLocked(assistantMsg)
+			}
+			if err != nil {
 				return "", err
+			}
+			if len(pendingSteers) > 0 {
+				c.retainTurnReasoning(turnReasoning, assistantMsg, resp, 1)
 			}
 		}
 		if buffered && transport.ThinkingDelta != nil && reasoningView != "" {
@@ -308,7 +325,15 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			Sensitive: map[string]any{"content": content},
 		})
 		if len(resp.ToolCalls) == 0 {
-			return content, nil
+			if len(pendingSteers) == 0 {
+				return content, nil
+			}
+			input, _, err = c.applyPendingSteers(ctx, traceMeta, requestID, transport, pendingSteers)
+			if err != nil {
+				return "", err
+			}
+			repeats, previous = 0, toolStepSignature{}
+			continue
 		}
 		if len(resp.ToolCalls) != 1 {
 			repeats = 0
@@ -387,14 +412,67 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		if err = c.saveToolBatch(ctx, batch, evidence); err != nil {
 			return "", err
 		}
-		assistantMsg.ReasoningContent, assistantMsg.ReasoningSignature = resp.ReasoningContent, resp.ReasoningSignature
-		assistantMsg.ReasoningBlocks = resp.ReasoningBlocks
-		if c.store == nil {
-			c.history[len(c.history)-len(batch)] = assistantMsg
-		} else {
-			turnReasoning[c.persistedSeq-len(batch)+1] = assistantMsg
+		c.retainTurnReasoning(turnReasoning, assistantMsg, resp, len(batch))
+		steeredInput, applied, steerErr := c.applyPendingSteers(ctx, traceMeta, requestID, transport, nil)
+		if steerErr != nil {
+			return "", steerErr
+		}
+		if applied > 0 {
+			input = steeredInput
+			repeats, previous = 0, toolStepSignature{}
 		}
 	}
+}
+
+func (c *Core) retainTurnReasoning(turnReasoning map[int]llm.Message, message llm.Message, response *llm.LLMResponse, batchSize int) {
+	message.ReasoningContent, message.ReasoningSignature = response.ReasoningContent, response.ReasoningSignature
+	message.ReasoningBlocks = response.ReasoningBlocks
+	if c.store == nil || c.sessionID == "" {
+		c.history[len(c.history)-batchSize] = message
+	} else {
+		turnReasoning[c.persistedSeq-batchSize+1] = message
+	}
+}
+
+func (c *Core) applyPendingSteers(ctx context.Context, traceMeta corelifecycle.Meta, requestID string, transport ChatTransport, pending []SteerMessage) (lastInput string, applied int, err error) {
+	if pending == nil && transport.DrainSteers != nil {
+		pending = transport.DrainSteers()
+	}
+	for _, steer := range pending {
+		if err := ctx.Err(); err != nil {
+			return "", applied, err
+		}
+		admitted, err := c.admitMessage(ctx, traceMeta, steer.Content)
+		if err != nil {
+			return "", applied, err
+		}
+		if strings.TrimSpace(admitted) == "" || len(admitted) > protocol.MaxFaceChatContentBytes {
+			return "", applied, fmt.Errorf("admitted Chat steer is empty or exceeds %d bytes", protocol.MaxFaceChatContentBytes)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", applied, err
+		}
+		message := llm.Message{Role: llm.RoleUser, Content: admitted, RequestID: requestID}
+		if err := c.saveSessionLocked(message); err != nil {
+			return "", applied, err
+		}
+		messageSeq := len(c.history)
+		if c.store != nil && c.sessionID != "" {
+			messageSeq = c.persistedSeq
+		}
+		c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseMessagePersisted, corelifecycle.RedactedEvent{
+			InputLength: len(admitted), InputDigest: corelifecycle.HashString(admitted),
+		})
+		if transport.SteerApplied != nil {
+			transport.SteerApplied(ChatSteerApplied{
+				SteerID: steer.SteerID, Content: admitted, MessageSeq: messageSeq,
+				AppliedAt: time.Now().UTC().Format(time.RFC3339Nano),
+			})
+		}
+		lastInput = admitted
+		applied++
+	}
+	return lastInput, applied, nil
 }
 
 func (c *Core) admitMessage(ctx context.Context, meta corelifecycle.Meta, input string) (string, error) {

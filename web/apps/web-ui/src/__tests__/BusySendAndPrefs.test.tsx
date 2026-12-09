@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FaceFeature, SDKError, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import { FaceCommandError, FaceFeature, SDKError, TransportError, type ChatStream, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
 import { expect, test, vi } from "vitest";
 import { App } from "../App";
 import { ReasoningBlock } from "../components/agent/ReasoningBlock";
@@ -16,11 +16,23 @@ const stream = {
 } as const;
 const other = { ...phaseConversation, conversation_id: "conv-2", name: "独立对话" };
 
-function busySetup(mode?: UIPrefs["busySendBehavior"]) {
+function busySetup(mode?: UIPrefs["busySendBehavior"], supportsSteer = false, phase: "stream" | "tool" | "approval" = "stream") {
+  const initialTimeline = {
+    ...emptyTimeline, stream,
+    liveTools: phase === "tool" ? [{ requestId: stream.requestId, tool: "test_tool", progress: [], gap: false }] : [],
+  };
+  const approvals: FaceSDKState["approvals"] = phase === "approval" ? {
+    pending: { conversationId: conv, submitting: false, request: {
+      approval_id: "pending", conversation_id: conv, request_id: stream.requestId, tool: "test_tool",
+      reason: "test approval", args_digest: "sha256:test", expires_at: phaseNow,
+    } },
+  } : {};
   if (mode) window.localStorage.setItem(prefsKey, JSON.stringify({ busySendBehavior: mode }));
   const fixture = sdkFixture({
-    ...phaseOnline, capabilities: access(), conversations: [phaseConversation, other],
-    timelines: { [conv]: { ...emptyTimeline, stream }, [other.conversation_id]: emptyTimeline },
+    ...phaseOnline, capabilities: access(["face:chat", "face:sessions:read", "face:sessions:write", "face:approve"],
+      supportsSteer ? [FaceFeature.ChatSteer] : []),
+    conversations: [phaseConversation, other], approvals, approvalConversationIds: phase === "approval" ? [conv] : [],
+    timelines: { [conv]: initialTimeline, [other.conversation_id]: emptyTimeline },
     drafts: { [conv]: { text: "  后续问题  " } },
   });
   const { sdk, patch } = fixture;
@@ -29,19 +41,29 @@ function busySetup(mode?: UIPrefs["busySendBehavior"]) {
     return { request_id: "sent", status: "succeeded" };
   });
   const cancel = vi.fn<FaceWebSDK["chat"]["cancel"]>(async () => {
-    patch({ timelines: { ...sdk.getState().timelines, [conv]: { ...emptyTimeline, stream: { ...stream, cancelling: true } } } });
+    updateStream({ cancelling: true });
     return { request_id: "cancel", status: "succeeded" };
   });
-  render(<App sdk={{ ...sdk, chat: { ...sdk.chat, send, cancel } }} />);
+  function updateStream(changes: Partial<ChatStream>) {
+    const timeline = sdk.getState().timelines[conv]!;
+    patch({ timelines: { ...sdk.getState().timelines, [conv]: { ...timeline, stream: { ...timeline.stream!, ...changes } } } });
+  }
+  const steer = vi.fn<FaceWebSDK["chat"]["steer"]>(async text => {
+    updateStream({ pendingSteers: [{ steerId: "steer", content: text }] });
+    return { conversation_id: conv, target_request_id: stream.requestId, steer_id: "steer", accepted: true };
+  });
+  render(<App sdk={{ ...sdk, chat: { ...sdk.chat, send, steer, cancel } }} />);
   function finish(status: "succeeded" | "cancelled" | "failed") {
     act(() => patch({ timelines: { ...sdk.getState().timelines, [conv]: { ...emptyTimeline, lastChatStatus: status } } }));
   }
-  return { ...fixture, input: screen.getByRole("textbox", { name: "消息" }), user: userEvent.setup(), send, cancel, finish };
+  return { ...fixture, input: screen.getByRole("textbox", { name: "消息" }), user: userEvent.setup(), send, steer, cancel, finish, updateStream };
 }
 
 test("follow-up queues trimmed messages, edits or cancels them, and sends once after success", async () => {
   const { user, input, send, cancel, finish } = busySetup();
   expect(window.localStorage).toHaveLength(0);
+  expect(screen.getByRole("button", { name: "排队发送" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "停止" })).toBeEnabled();
   await user.click(input);
   await user.keyboard("{Enter}");
   expect(screen.getByText("已排队，本轮结束后自动发送")).toBeVisible();
@@ -65,8 +87,74 @@ test("follow-up queues trimmed messages, edits or cancels them, and sends once a
   expect(screen.queryByRole("button", { name: "取消排队" })).toBeNull();
 });
 
-test("interrupt requests cancellation immediately and waits for cancellation before sending", async () => {
-  const { user, input, send, cancel, finish } = busySetup("interrupt");
+test("steers on Enter and clears the pending preview on application or turn end", async () => {
+  const { user, input, steer, cancel, send, finish, updateStream } = busySetup(undefined, true);
+  expect(screen.getByRole("button", { name: "插话" })).toBeEnabled();
+  await user.click(input);
+  await user.keyboard("{Enter}");
+  expect(steer).toHaveBeenCalledExactlyOnceWith("后续问题", conv);
+  expect(cancel).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(input).toHaveValue("");
+  expect(screen.getByText("已插话，将在当前步骤后生效")).toBeVisible();
+  expect(screen.getByText("后续问题")).toBeVisible();
+  expect(screen.getByRole("button", { name: "停止" })).toBeEnabled();
+  act(() => updateStream({ pendingSteers: [] }));
+  expect(screen.queryByText("已插话，将在当前步骤后生效")).toBeNull();
+  await user.type(input, "再插话");
+  await user.click(screen.getByRole("button", { name: "插话" }));
+  expect(screen.getByText("已插话，将在当前步骤后生效")).toBeVisible();
+  finish("succeeded");
+  expect(screen.queryByText("已插话，将在当前步骤后生效")).toBeNull();
+});
+
+test.each([
+  ["conflict", new FaceCommandError("conflict")],
+  ["404", new TransportError("http_error", 404)],
+] as const)("falls back to sending after %s and preserves a newer draft", async (_code, error) => {
+  const { user, input, steer, send, finish } = busySetup("steer", true);
+  let rejectSteer!: (error: Error) => void;
+  steer.mockImplementationOnce(() => new Promise((_, reject) => { rejectSteer = reject; }));
+  await user.click(screen.getByRole("button", { name: "插话" }));
+  await user.type(input, "下一份草稿");
+  await act(async () => { rejectSteer(error); });
+  expect(send).not.toHaveBeenCalled();
+  finish("succeeded");
+  expect(send).toHaveBeenCalledExactlyOnceWith("后续问题");
+  expect(input).toHaveValue("下一份草稿");
+  expect(screen.queryByRole("button", { name: "关闭通知" })).toBeNull();
+});
+
+test("restores rejected steer text ahead of a newer draft when the queue is full", async () => {
+  const { user, input, steer, send } = busySetup("steer", true);
+  let rejectSteer!: (error: Error) => void;
+  steer.mockImplementationOnce(() => new Promise((_, reject) => { rejectSteer = reject; }));
+  await user.click(screen.getByRole("button", { name: "插话" }));
+  await user.type(input, "下一份草稿");
+  await act(async () => { rejectSteer(new FaceCommandError("busy", true)); });
+  expect(input).toHaveValue("后续问题\n\n下一份草稿");
+  expect(send).not.toHaveBeenCalled();
+  expect(screen.getByText("对话正在运行，请在回复结束后重试。")).toBeVisible();
+});
+
+test("retains the original prompt and orders the streamed responses around the steer", () => {
+  const { patch, sdk } = busySetup("steer", true);
+  act(() => patch({ timelines: { ...sdk.getState().timelines, [conv]: {
+    ...emptyTimeline,
+    messages: [{ id: 3, seq: 3, role: "user", content: "中途问题", request_id: stream.requestId, created_at: phaseNow }],
+    stream: { ...stream, historyBase: 0, request: { request_id: stream.requestId, conversation_id: conv, content: "最初问题" },
+      responses: [{ response_index: 1, content: "当时回复", complete: true }, { response_index: 2, content: "插话回复", complete: false }],
+      appliedSteers: [{ steerId: "steer", messageSeq: 3, responseIndex: 1 }],
+    },
+  } } }));
+  const history = screen.getByRole("region", { name: "消息历史" });
+  const messages = within(history).getAllByRole("article");
+  expect(messages.map(message => message.querySelector("p")?.textContent)).toEqual(["最初问题", "当时回复", "中途问题", "插话回复"]);
+});
+
+test.each(["stream", "tool", "approval"] as const)("interrupt during %s waits for cancellation before sending", async phase => {
+  const { user, input, send, cancel, finish } = busySetup("interrupt", false, phase);
+  expect(screen.getByRole("button", { name: "停止" })).toBeEnabled();
   expect(screen.getByRole("button", { name: "停止并发送" })).toBeEnabled();
   await user.click(input);
   await user.keyboard("{Enter}");
@@ -195,6 +283,12 @@ test("theme and UI preferences write only after changes and restore system theme
   expect(JSON.parse(window.localStorage.getItem(prefsKey)!)).toEqual({
     toolDisplay: "collapsed", thinkingDisplay: "auto_collapse", busySendBehavior: "block",
   });
+  for (const name of ["中途插话", "排队追问", "停止并发送", "仅编辑草稿"]) {
+    expect(screen.getByRole("button", { name })).toBeEnabled();
+  }
+  await user.click(screen.getByRole("button", { name: "中途插话" }));
+  expect(JSON.parse(window.localStorage.getItem(prefsKey)!).busySendBehavior).toBe("steer");
+  expect(screen.getByRole("button", { name: "中途插话" })).toHaveAttribute("aria-pressed", "true");
   expect(window.sessionStorage).toHaveLength(0);
 });
 

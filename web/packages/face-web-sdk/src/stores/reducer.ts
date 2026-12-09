@@ -79,6 +79,11 @@ function applyCapabilities(state: State, capabilities: FaceCapabilitiesResult, s
   }
   if (!canChat) {
     next.timelines = updateDict(next.timelines, timeline => ({ ...timeline, stream: undefined }));
+  } else if (!capabilities.features.includes(FaceFeature.ChatSteer)) {
+    next.timelines = updateDict(next.timelines, timeline => {
+      if (!timeline.stream?.pendingSteers) return timeline;
+      return { ...timeline, stream: { ...timeline.stream, pendingSteers: undefined } };
+    });
   }
   if (!hasScope(next, "face:approve")) {
     next.approvals = dict();
@@ -255,6 +260,30 @@ function applyEvent(state: State, event: DomainEvent): State {
     }
     case "chat.tool_called":
     case "chat.tool_completed": return hasScope(state, "face:chat") ? applyToolEvent(state, event) : state;
+    case "chat.steered": {
+      if (!hasScope(state, "face:chat") || !state.capabilities?.features.includes(FaceFeature.ChatSteer)) return state;
+      return timelineUpdate(state, id, timeline => {
+        const { data } = event;
+        const current = timeline.stream;
+        const matching = current && matchesChat(current, data.request_id);
+        if (matching && current.appliedSteers?.some(steer => steer.steerId === data.steer_id)) return timeline;
+        const seq = data.message_seq || (timeline.messages.at(-1)?.seq ?? 0) + 1;
+        // A buffered event can arrive after the authoritative history page.
+        const messages = timeline.messages.some(message => message.seq === seq) ? timeline.messages :
+          mergeMessages(timeline.messages, [{
+            id: seq, role: "user", content: data.content, request_id: data.request_id,
+            seq, created_at: data.applied_at,
+          }]);
+        const stream = matching ? {
+          ...current,
+          pendingSteers: current.pendingSteers?.filter(steer => steer.steerId !== data.steer_id),
+          appliedSteers: [...(current.appliedSteers ?? []), {
+            steerId: data.steer_id, messageSeq: seq, responseIndex: current.responses.at(-1)?.response_index ?? 0,
+          }],
+        } : current;
+        return { ...timeline, messages, stream };
+      });
+    }
     case "chat.usage": {
       if (!state.capabilities?.features.includes(FaceFeature.ChatUsage) || !hasScope(state, "face:sessions:read")) return state;
       const { turn, cumulative, turns, context_window } = event.data;

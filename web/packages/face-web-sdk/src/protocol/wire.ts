@@ -10,6 +10,7 @@ export const MAX_THINKING_STREAM_CHUNKS = 4096;
 export const FaceFeature = {
   Models: 'models.v1',
   ChatUsage: 'chat_usage.v1',
+  ChatSteer: 'chat_steer.v1',
   Projects: 'projects.v1',
   Settings: 'settings.v1',
   ChatThinking: 'chat_thinking.v1',
@@ -40,7 +41,9 @@ export const FaceFeature = {
 } as const;
 export type FaceFeature = typeof FaceFeature[keyof typeof FaceFeature];
 
-export const FaceEventType = enumOf('chat.started', 'chat.usage', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed');
+export const FaceCommand = { ChatSteer: 'face.chat.steer' } as const;
+
+export const FaceEventType = enumOf('chat.started', 'chat.steered', 'chat.usage', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed');
 export type FaceEventType = Infer<typeof FaceEventType>;
 
 export const FaceCommandMeta = object({
@@ -95,6 +98,34 @@ export const FaceChat = object({
   delegation: optional(FaceDelegationAuthorization),
 });
 export type FaceChat = Infer<typeof FaceChat>;
+
+export const FaceChatSteer = object({
+  request_id: nonempty,
+  conversation_id: nonempty,
+  target_request_id: optional(nonempty),
+  steer_id: nonempty,
+  content: str,
+});
+export type FaceChatSteer = Infer<typeof FaceChatSteer>;
+
+export const FaceChatSteerResult = object({
+  conversation_id: nonempty,
+  target_request_id: nonempty,
+  steer_id: nonempty,
+  accepted: bool,
+  applied: optional(bool),
+});
+export type FaceChatSteerResult = Infer<typeof FaceChatSteerResult>;
+
+export const FaceChatSteered = object({
+  conversation_id: nonempty,
+  request_id: nonempty,
+  steer_id: nonempty,
+  content: str,
+  message_seq: optional(uint),
+  applied_at: timestamp,
+});
+export type FaceChatSteered = Infer<typeof FaceChatSteered>;
 
 export const FaceChatCancel = object({
   request_id: nonempty,
@@ -599,7 +630,7 @@ export const FaceWorkList = object({
 });
 export type FaceWorkList = Infer<typeof FaceWorkList>;
 
-export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set');
+export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.steer', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set');
 export type FaceOperation = Infer<typeof FaceOperation>;
 
 export const FaceAccepted = object({
@@ -1502,6 +1533,7 @@ export const commandSchemas = {
   'face.capabilities.get': FaceCapabilitiesGet,
   'face.chat': FaceChat,
   'face.chat.cancel': FaceChatCancel,
+  [FaceCommand.ChatSteer]: FaceChatSteer,
   'face.chat.receipt.get': FaceChatReceiptGet,
   'face.chat.stream.get': FaceChatStreamGet,
   'face.conversation.compact': FaceConversationCompact,
@@ -1570,6 +1602,7 @@ export const resultSchemas = {
   'capabilities.get': FaceCapabilitiesResult,
   'chat.receipt.get': ChatReceiptGetResult,
   'chat.stream.get': ChatStreamGetResult,
+  'chat.steer': FaceChatSteerResult,
   'conversation.compact': FaceCompactResult,
   'conversation.compact.status': FaceCompactStatus,
   'conversation.create': ConversationCreateResult,
@@ -1627,6 +1660,7 @@ export const eventDataSchemas = {
   'chat.tool_called': ChatToolCalledEventData,
   'chat.tool_completed': ChatToolCompletedEventData,
   'chat.usage': ChatUsageEventData,
+  'chat.steered': FaceChatSteered,
   'compact.completed': CompactCompletedEventData,
   'compact.failed': CompactFailedEventData,
   'compact.requested': CompactRequestedEventData,

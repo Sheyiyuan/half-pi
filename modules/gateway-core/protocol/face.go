@@ -16,6 +16,8 @@ const (
 	MaxFaceMessageListLimit = 500
 	// MaxFaceChatContentBytes 限制单次 Face Chat 输入的 UTF-8 字节数。
 	MaxFaceChatContentBytes = 256 << 10
+	// MaxFaceSteerIDBytes 限制插话及其目标请求标识符的 UTF-8 字节数。
+	MaxFaceSteerIDBytes = 128
 	// MaxFaceChatDeltaBytes 限制单条 Chat 增量的 UTF-8 字节数。
 	MaxFaceChatDeltaBytes = 4 << 10
 	// MaxFaceChatStreamBytes 限制单个 Chat 可恢复文本的总字节数。
@@ -57,7 +59,9 @@ const (
 )
 
 const (
-	TypeFaceChat                 = "face.chat"
+	TypeFaceChat = "face.chat"
+	// TypeFaceChatSteer 标识 Mid-turn Steer 命令。
+	TypeFaceChatSteer            = "face.chat.steer"
 	TypeFaceChatCancel           = "face.chat.cancel"
 	TypeFaceChatStreamGet        = "face.chat.stream.get"
 	TypeFaceChatReceiptGet       = "face.chat.receipt.get"
@@ -249,6 +253,8 @@ const (
 type FaceEventType string
 
 const (
+	// FaceEventChatSteered 表示插话已写入会话历史。
+	FaceEventChatSteered         FaceEventType = "chat.steered"
 	FaceEventChatStarted         FaceEventType = "chat.started"
 	FaceEventChatToolCalled      FaceEventType = "chat.tool_called"
 	FaceEventChatToolCompleted   FaceEventType = "chat.tool_completed"
@@ -281,7 +287,9 @@ const (
 type FaceOperation string
 
 const (
-	FaceOperationChat                 FaceOperation = "chat"
+	FaceOperationChat FaceOperation = "chat"
+	// FaceOperationChatSteer 标识插话命令的接纳与结果。
+	FaceOperationChatSteer            FaceOperation = "chat.steer"
 	FaceOperationChatCancel           FaceOperation = "chat.cancel"
 	FaceOperationChatStreamGet        FaceOperation = "chat.stream.get"
 	FaceOperationChatReceiptGet       FaceOperation = "chat.receipt.get"
@@ -372,6 +380,37 @@ type FaceChatCancel struct {
 	TargetRequestID string `json:"target_request_id"`
 	ConversationID  string `json:"conversation_id"`
 	Reason          string `json:"reason,omitempty"`
+}
+
+// FaceFeatureChatSteer 协商对活跃 Chat 轮次的中途插话。
+const FaceFeatureChatSteer FaceFeature = "chat_steer.v1"
+
+// FaceChatSteer 请求向当前活跃的 Chat 轮次注入一条中途插话消息。
+type FaceChatSteer struct {
+	RequestID       string `json:"request_id"`
+	ConversationID  string `json:"conversation_id"`
+	TargetRequestID string `json:"target_request_id,omitempty"`
+	SteerID         string `json:"steer_id"`
+	Content         string `json:"content"`
+}
+
+// FaceChatSteerResult 返回中途插话命令的接纳与生效状态。
+type FaceChatSteerResult struct {
+	ConversationID  string `json:"conversation_id"`
+	TargetRequestID string `json:"target_request_id"`
+	SteerID         string `json:"steer_id"`
+	Accepted        bool   `json:"accepted"`
+	Applied         bool   `json:"applied,omitempty"`
+}
+
+// FaceChatSteered 表示中途插话已写入会话历史并生效。
+type FaceChatSteered struct {
+	ConversationID string `json:"conversation_id"`
+	RequestID      string `json:"request_id"`
+	SteerID        string `json:"steer_id"`
+	Content        string `json:"content"`
+	MessageSeq     int    `json:"message_seq,omitempty"`
+	AppliedAt      string `json:"applied_at"`
 }
 
 // FaceChatStreamGet 请求读取活动或短期保留 Chat 的可恢复文本前缀。

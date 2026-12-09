@@ -121,6 +121,21 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 		TextDelta:         stream.Write,
 		ThinkingDelta:     stream.WriteThinking,
 		ResponseCompleted: stream.Complete,
+		DrainSteers: func() []agentcore.SteerMessage {
+			return g.chats.drainSteers(record, false)
+		},
+		DrainFinalSteers: func() []agentcore.SteerMessage {
+			return g.chats.drainSteers(record, true)
+		},
+		SteerApplied: func(applied agentcore.ChatSteerApplied) {
+			g.chats.markSteerApplied(record, applied.SteerID)
+			g.version.Add(1)
+			g.publishChatEvent(record.conversationID, chatID, protocol.FaceEventChatSteered,
+				"Chat steer applied", protocol.FaceEventLevelInfo, protocol.FaceChatSteered{
+					ConversationID: record.conversationID, RequestID: chatID,
+					SteerID: applied.SteerID, Content: applied.Content, MessageSeq: applied.MessageSeq, AppliedAt: applied.AppliedAt,
+				})
+		},
 		UsageRecorded: func(usage agentcore.ChatUsage) {
 			g.version.Add(1)
 			g.publishChatEvent(record.conversationID, chatID, protocol.FaceEventChatUsage,
@@ -290,6 +305,24 @@ func chatTerminalEvent(result protocol.FaceResult) (protocol.FaceEventType, stri
 	default:
 		return protocol.FaceEventChatFailed, "Chat failed", protocol.FaceEventLevelError,
 			protocol.ChatFailedEventData{RequestID: result.RequestID, Code: protocol.FaceErrorInternal}
+	}
+}
+
+func (g *Gateway) handleChatSteer(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
+	request, _ := protocol.DecodePayload[protocol.FaceChatSteer](&env)
+	meta := protocol.FaceCommandMeta{RequestID: request.RequestID, ConversationID: request.ConversationID}
+	if !g.requireFeature(state, meta, protocol.FaceFeatureChatSteer) ||
+		!g.requireScope(state, identity, meta, protocol.FaceScopeChat) || !g.requireConversation(state, meta) {
+		return
+	}
+	result, code, message := g.chats.enqueueSteer(request.ConversationID, request.TargetRequestID,
+		request.SteerID, request.Content, g.legacyChatPrincipalID(state, identity))
+	if code != "" {
+		g.sendError(state, meta, code, message, code == protocol.FaceErrorBusy)
+		return
+	}
+	if g.sendAccepted(state, meta, protocol.FaceOperationChatSteer, 0) {
+		g.sendResult(state, meta, protocol.FaceOperationChatSteer, result)
 	}
 }
 

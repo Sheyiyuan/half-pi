@@ -23,6 +23,9 @@ export interface PromptComposerProps {
   queuedMode?: "followup" | "interrupt";
   queuePaused?: boolean;
   busySendBehavior?: BusySendBehavior;
+  steerSupported?: boolean;
+  steering?: boolean;
+  pendingSteers?: readonly { steerId: string; content: string }[];
   onCancelQueue?: () => void;
   onEditQueue?: () => void;
   onChange: (text: string) => void;
@@ -33,15 +36,20 @@ export interface PromptComposerProps {
 export function PromptComposer({
   text, recoveryText, canChat, available, mobile, visible = true, sending, active, canStop,
   stopping, controls, footerAccessory, onChange, onSend, onStop, queuedText, queuedMode, queuePaused,
-  busySendBehavior = "block", onCancelQueue, onEditQueue,
+  busySendBehavior = "block", steerSupported, steering, pendingSteers, onCancelQueue, onEditQueue,
 }: PromptComposerProps) {
   const composing = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const [dismissedRecovery, setDismissedRecovery] = useState<string>();
   const showRecovery = recoveryText && recoveryText !== text && recoveryText !== dismissedRecovery;
   const hasText = Boolean(text.trim());
-  const canQueue = !queuedText && (busySendBehavior === "followup" || (busySendBehavior === "interrupt" && canStop && !stopping));
-  const canSend = canChat && available && hasText && (active ? canQueue : !sending && (!queuedText || queuePaused));
+  const effectiveBusyBehavior = busySendBehavior === "steer" && !steerSupported ? "followup" : busySendBehavior;
+  const busyLabel = effectiveBusyBehavior === "steer" ? "插话" : effectiveBusyBehavior === "followup" ? "排队发送" :
+    effectiveBusyBehavior === "interrupt" && hasText && canStop && !stopping ? "停止并发送" : undefined;
+  const canSend = canChat && available && hasText && !steering && (active
+    ? !queuedText && !!busyLabel && (effectiveBusyBehavior !== "steer" || (canStop && !stopping))
+    : !sending && (!queuedText || queuePaused));
+  const pendingSteer = active && pendingSteers?.at(-1);
 
   useLayoutEffect(() => {
     if (!visible || !input.current) return;
@@ -84,6 +92,10 @@ export function PromptComposer({
         <Button variant="quiet" size="sm" onClick={onCancelQueue}>取消排队</Button>
       </div>
     </div>}
+    {pendingSteer && <div className="mx-2 mt-2 min-w-0 rounded-md bg-hp-sidebar px-2.5 py-1.5" role="status">
+      <p className="text-xs font-medium">已插话，将在当前步骤后生效</p>
+      <p className="truncate text-xs text-hp-text-secondary">{displayText(pendingSteer.content)}</p>
+    </div>}
     <Textarea className="max-h-[min(24dvh,176px)] min-h-14 resize-none rounded-none border-0 bg-card px-3 py-2.5 text-base focus-visible:shadow-none max-md:max-h-[min(21dvh,130px)]" ref={input} rows={2} value={text} onChange={event => onChange(event.target.value)}
       aria-label="消息" placeholder={active ? "编辑下一条消息…" : "输入消息…"} onKeyDown={keyDown}
       onCompositionStart={() => { composing.current = true; }}
@@ -92,17 +104,15 @@ export function PromptComposer({
     {controls}
     <div className="flex flex-wrap items-center justify-between gap-2 px-2 pb-2 pt-1">
       <span className="text-xs text-hp-text-secondary">{sending && !active ? "正在提交…" : !available ? "草稿保留在此标签页" :
-        !mobile && (!active || busySendBehavior !== "block") ? "Enter 发送 · Shift + Enter 换行" : ""}</span>
+        !mobile && (!active || effectiveBusyBehavior !== "block") ? "Enter 发送 · Shift + Enter 换行" : ""}</span>
       <div className="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5">
         {footerAccessory}
         {active ? <div className="flex shrink-0 flex-wrap justify-end gap-1">
           <Button variant="default" onClick={onStop} disabled={!canStop || stopping}>
             <Square size={14} aria-hidden="true" />{stopping ? "停止确认中…" : "停止"}
           </Button>
-          {!queuedText && (busySendBehavior === "followup" || (busySendBehavior === "interrupt" && hasText && canStop && !stopping)) &&
-            <Button type="submit" variant="primary" disabled={!canSend}>
-              {busySendBehavior === "interrupt" ? "停止并发送" : "排队发送"}
-            </Button>}
+          {!queuedText && busyLabel &&
+            <Button type="submit" variant="primary" disabled={!canSend}>{busyLabel}</Button>}
         </div> : <Button type="submit" variant="primary" disabled={!canSend}>
           <ArrowUp size={17} aria-hidden="true" />发送
         </Button>}

@@ -33,6 +33,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleChat(state, identity, env)
 	case protocol.TypeFaceChatCancel:
 		g.handleChatCancel(state, identity, env)
+	case protocol.TypeFaceChatSteer:
+		g.handleChatSteer(state, identity, env)
 	case protocol.TypeFaceChatStreamGet:
 		g.handleChatStreamGet(state, identity, env)
 	case protocol.TypeFaceChatReceiptGet:
@@ -129,7 +131,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	maps.Copy(nextFeatures, state.features)
 	for _, feature := range request.AcceptFeatures {
 		switch protocol.FaceFeature(feature) {
-		case protocol.FaceFeatureProjects, protocol.FaceFeatureSettings, protocol.FaceFeatureChatUsage, protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
+		case protocol.FaceFeatureProjects, protocol.FaceFeatureSettings, protocol.FaceFeatureChatUsage, protocol.FaceFeatureChatSteer, protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureHistoryPaging, protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation,
 			protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
 			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
@@ -181,7 +183,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		features = append(features, protocol.FaceFeatureToolVisibility)
 	}
 	for _, feature := range []protocol.FaceFeature{
-		protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureChatUsage, protocol.FaceFeatureProjects, protocol.FaceFeatureSettings,
+		protocol.FaceFeatureModels, protocol.FaceFeatureChatThinking, protocol.FaceFeatureChatUsage, protocol.FaceFeatureChatSteer, protocol.FaceFeatureProjects, protocol.FaceFeatureSettings,
 		protocol.FaceFeatureChatReceipts, protocol.FaceFeatureChatCorrelation, protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion, protocol.FaceFeatureSkillReferences,
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
@@ -717,6 +719,9 @@ func (g *Gateway) validateSubscription(state *connection, identity protocol.Face
 		filter.conversations[conversationID] = struct{}{}
 	}
 	for _, eventType := range request.EventTypes {
+		if eventType == protocol.FaceEventChatSteered && !g.connectionHasFeature(state, protocol.FaceFeatureChatSteer) {
+			return subscription{}, protocol.FaceErrorInvalidRequest, "Chat steer feature was not negotiated"
+		}
 		if isCompactEvent(eventType) && !g.connectionHasFeature(state, protocol.FaceFeatureContextCompaction) {
 			return subscription{}, protocol.FaceErrorInvalidRequest, "Compact feature was not negotiated"
 		}
@@ -768,7 +773,7 @@ func transientScope(transient protocol.FaceTransientType) protocol.FaceScope {
 
 func eventScope(eventType protocol.FaceEventType) protocol.FaceScope {
 	switch eventType {
-	case protocol.FaceEventChatStarted, protocol.FaceEventChatToolCalled, protocol.FaceEventChatToolCompleted,
+	case protocol.FaceEventChatStarted, protocol.FaceEventChatSteered, protocol.FaceEventChatToolCalled, protocol.FaceEventChatToolCompleted,
 		protocol.FaceEventChatCompleted, protocol.FaceEventChatFailed, protocol.FaceEventChatCancelled:
 		return protocol.FaceScopeChat
 	case protocol.FaceEventApprovalRequested, protocol.FaceEventApprovalResolved:
@@ -791,7 +796,7 @@ func eventScope(eventType protocol.FaceEventType) protocol.FaceScope {
 
 func commandScope(messageType string) protocol.FaceScope {
 	switch messageType {
-	case protocol.TypeFaceChat, protocol.TypeFaceChatCancel:
+	case protocol.TypeFaceChat, protocol.TypeFaceChatCancel, protocol.TypeFaceChatSteer:
 		return protocol.FaceScopeChat
 	case protocol.TypeFaceChatStreamGet, protocol.TypeFaceConversationList, protocol.TypeFaceConversationSnapshot,
 		protocol.TypeFaceConversationMessages, protocol.TypeFaceConversationToolHistory, protocol.TypeFaceReportList,

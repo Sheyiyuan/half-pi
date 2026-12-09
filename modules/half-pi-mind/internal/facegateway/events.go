@@ -309,6 +309,11 @@ func (g *Gateway) matchesLocked(state *connection, event domainEvent) bool {
 			return false
 		}
 	}
+	if event.typ == protocol.FaceEventChatSteered {
+		if _, ok := state.features[protocol.FaceFeatureChatSteer]; !ok {
+			return false
+		}
+	}
 	if isCompactEvent(event.typ) {
 		if _, ok := state.features[protocol.FaceFeatureContextCompaction]; !ok {
 			return false
