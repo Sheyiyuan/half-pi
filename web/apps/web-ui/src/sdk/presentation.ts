@@ -18,6 +18,7 @@ export function errorCode(error: unknown): string {
 const errors = new Map([
   ["unauthorized", "登录已失效或未获授权，请检查凭据后重新登录。"],
   ["principal_changed", "登录身份已变更，请重新登录。"],
+  ["principal_drift", "登录身份已变更，请重新登录。"],
   ["client_occupied", "该凭据正在另一客户端使用。请断开原连接，或使用独立凭据。"],
   ["invalid_credentials", "凭据无效，请检查标签、Token 和应用密钥。"],
   ["invalid_server_url", "请输入 Mind 的 HTTP 或 HTTPS 根地址，例如 https://mind.example.com:15707。"],

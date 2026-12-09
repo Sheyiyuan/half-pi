@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-12-03T11:23:43Z",
-  "updated_at": "2026-12-09T07:39:23Z",
+  "updated_at": "2026-12-09T07:53:34Z",
   "files": {
     ".dockerignore": {
       "role": "index",
@@ -89,9 +89,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "f464d683feebfd934082bda588e695338b99a5c9f30c65bb894e794b0e6d9607",
-      "size": 253877,
-      "normalized_sha256": "f464d683feebfd934082bda588e695338b99a5c9f30c65bb894e794b0e6d9607"
+      "sha256": "cbfef072f625894b9d470057f9626727896a79d1aa9b9f3cd09edc50beef2844",
+      "size": 254945,
+      "normalized_sha256": "cbfef072f625894b9d470057f9626727896a79d1aa9b9f3cd09edc50beef2844"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -371,15 +371,15 @@
     },
     "docs/web-face-architecture.md": {
       "role": "index",
-      "sha256": "5763eee87e1abc3403b7e72540f3091069161bcb72efff9be2e71e56c0143277",
-      "size": 18177,
-      "normalized_sha256": "5763eee87e1abc3403b7e72540f3091069161bcb72efff9be2e71e56c0143277"
+      "sha256": "2beb3fb5921984b9e64770ef4d194cc004502fbdf7029d2bb6e740281eb90011",
+      "size": 19733,
+      "normalized_sha256": "2beb3fb5921984b9e64770ef4d194cc004502fbdf7029d2bb6e740281eb90011"
     },
     "docs/web-face-product.md": {
       "role": "index",
-      "sha256": "cb546e3c2b97d2a383d90e4269e0bcfef5acda1f30329baba676b776b31a8386",
-      "size": 20805,
-      "normalized_sha256": "cb546e3c2b97d2a383d90e4269e0bcfef5acda1f30329baba676b776b31a8386"
+      "sha256": "0c9e24cfb68b410eb27c00535d0547da8dd30708848bbaf39ab45c9bd2a361f6",
+      "size": 22029,
+      "normalized_sha256": "0c9e24cfb68b410eb27c00535d0547da8dd30708848bbaf39ab45c9bd2a361f6"
     },
     "docs/web-ui-design-system-todo.md": {
       "role": "index",
@@ -5499,9 +5499,9 @@
     },
     "web/apps/web-ui/src/__tests__/AuthView.test.tsx": {
       "role": "observe",
-      "sha256": "9be5f8b0fdec18726b5d4dbbc8964c99a96f77e9f521133a4514df2bc7156148",
-      "size": 2400,
-      "normalized_sha256": "9be5f8b0fdec18726b5d4dbbc8964c99a96f77e9f521133a4514df2bc7156148"
+      "sha256": "577044f4b5d9b44775f3b3a3cf8b0712d1595f8f969dda9c25c7ffb8c09a13ad",
+      "size": 12018,
+      "normalized_sha256": "577044f4b5d9b44775f3b3a3cf8b0712d1595f8f969dda9c25c7ffb8c09a13ad"
     },
     "web/apps/web-ui/src/__tests__/BusySendAndPrefs.test.tsx": {
       "role": "observe",
@@ -5574,6 +5574,12 @@
       "sha256": "849790e0f3bfabffde48d3bcf1225cb0406a340aeec9a642f4762f05ea79e252",
       "size": 21715,
       "normalized_sha256": "849790e0f3bfabffde48d3bcf1225cb0406a340aeec9a642f4762f05ea79e252"
+    },
+    "web/apps/web-ui/src/__tests__/credentialStorage.test.ts": {
+      "role": "observe",
+      "sha256": "378db2c6d40eb3e9ac83ebf786ebadbbe514ba62bee41457b637aed1579c78e2",
+      "size": 5112,
+      "normalized_sha256": "378db2c6d40eb3e9ac83ebf786ebadbbe514ba62bee41457b637aed1579c78e2"
     },
     "web/apps/web-ui/src/__tests__/fixture.ts": {
       "role": "index",
@@ -5787,9 +5793,9 @@
     },
     "web/apps/web-ui/src/features/auth/AuthView.tsx": {
       "role": "index",
-      "sha256": "d9a0753496dc105fbd26414c5b9fb743713a48a414d97b3b97a6046e07ade23e",
-      "size": 4846,
-      "normalized_sha256": "d9a0753496dc105fbd26414c5b9fb743713a48a414d97b3b97a6046e07ade23e"
+      "sha256": "ca00a8aa33fd5219499326209e58f52e2ce76d393c39c229e4d078aaf5cd0add",
+      "size": 9587,
+      "normalized_sha256": "ca00a8aa33fd5219499326209e58f52e2ce76d393c39c229e4d078aaf5cd0add"
     },
     "web/apps/web-ui/src/features/chat/ChatComposer.tsx": {
       "role": "index",
@@ -5973,9 +5979,9 @@
     },
     "web/apps/web-ui/src/sdk/SDKProvider.tsx": {
       "role": "index",
-      "sha256": "5a3f6a6c57c36c3d1bdb578bf8471ecaa3ca02e2f582222a9ce8470f6f44b3e5",
-      "size": 961,
-      "normalized_sha256": "5a3f6a6c57c36c3d1bdb578bf8471ecaa3ca02e2f582222a9ce8470f6f44b3e5"
+      "sha256": "95a85821244b013ea77d389c3c9129d2437f679ff0e590bc8a1ea8d4a0f248f2",
+      "size": 1582,
+      "normalized_sha256": "95a85821244b013ea77d389c3c9129d2437f679ff0e590bc8a1ea8d4a0f248f2"
     },
     "web/apps/web-ui/src/sdk/conversationLocation.ts": {
       "role": "index",
@@ -5983,11 +5989,17 @@
       "size": 620,
       "normalized_sha256": "da16a5f514a7b1c1a05d6ae4f41bd5d746350ac0923312e2f8ed6090a2566884"
     },
+    "web/apps/web-ui/src/sdk/credentialStorage.ts": {
+      "role": "index",
+      "sha256": "59a74ef2a2330b5dec138b11b0d5853711cc09446126eb2346804e5cdfca5742",
+      "size": 3012,
+      "normalized_sha256": "59a74ef2a2330b5dec138b11b0d5853711cc09446126eb2346804e5cdfca5742"
+    },
     "web/apps/web-ui/src/sdk/presentation.ts": {
       "role": "index",
-      "sha256": "5c0fdfd7b6f23b0ce215a1275a5fe5415b2422c74470c1cee4473f85d65ac869",
-      "size": 5980,
-      "normalized_sha256": "5c0fdfd7b6f23b0ce215a1275a5fe5415b2422c74470c1cee4473f85d65ac869"
+      "sha256": "9756093dded30fbbccd91ba7f5dc40e83efaa361184c5fa58d5ee6e43079b397",
+      "size": 6049,
+      "normalized_sha256": "9756093dded30fbbccd91ba7f5dc40e83efaa361184c5fa58d5ee6e43079b397"
     },
     "web/apps/web-ui/src/sdk/uiPrefs.ts": {
       "role": "index",

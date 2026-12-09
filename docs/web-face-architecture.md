@@ -17,8 +17,10 @@ WebUI Face 采用 **零后端 BFF、纯前端静态 SPA 直连 Mind HTTPS/SSE** 
 flowchart LR
     subgraph Browser["浏览器（桌面 / 手机 / 未来桌面或移动壳层）"]
         UI["web/apps/web-ui<br/>React + TS + Vite 纯静态 SPA<br/>布局 · 渲染 · 无障碍 · Role UI 槽位"]
-        SDK["web/packages/face-web-sdk<br/>框架无关纯 TS SDK<br/>fetch SSE · 串行 POST 队列 · 协议校验<br/>断线对账 · BroadcastChannel 多标签页"]
+        SDK["web/packages/face-web-sdk<br/>框架无关纯 TS SDK · 凭据仅驻内存<br/>fetch SSE · 串行 POST 队列 · 协议校验<br/>断线对账 · BroadcastChannel 多标签页"]
+        CredentialStorage["WebUI credentialStorage.ts<br/>localStorage · half-pi.face.credentials.v1"]
         UI <--> SDK
+        UI <-->|"勾选后保存 · 启动时读取<br/>退出或凭据失效时清除"| CredentialStorage
     end
 
     subgraph DeployA["形态 A：独立静态托管（Nginx / Caddy / Vite / CDN）"]
@@ -32,13 +34,13 @@ flowchart LR
     end
 
     StaticHost -. "加载纯静态资源" .-> Browser
-    SDK <-->|"直连 HTTPS<br/>Basic Auth (仅存 JS 内存) + Half-Pi-Session-ID"| FaceHTTP
+    SDK <-->|"直连 HTTPS<br/>Basic Auth + Half-Pi-Session-ID"| FaceHTTP
 ```
 
 ### 1.1 架构取舍与安全边界说明
 
 选择纯前端直连方案（无 BFF）意味着明确接受并落实以下安全契约：
-- **凭据仅驻留运行时内存**：`serverUrl`、`label`、`token`、`applicationKey` 仅保存在 SDK 实例的闭包/内存变量中，**严禁**写入 `localStorage`、`sessionStorage`、Cookie、IndexedDB、URL 或诊断日志；刷新/关闭标签页或注销后立即清零。
+- **SDK 凭据仅驻内存**。`@half-pi/face-web-sdk` 在运行时持有连接凭据。浏览器持久化由 `web/apps/web-ui/src/sdk/credentialStorage.ts` 负责。登录成功且勾选「在此浏览器记住凭据」时，WebUI 将 `serverUrl`、`label`、`token`、`applicationKey` 写入同源 `localStorage` 的 `half-pi.face.credentials.v1`，用于刷新或重开页面时自动重连。退出登录、`401 unauthorized` 或 `principal_changed` 等失效状态会立即清除该条目。禁止将秘密写入 `sessionStorage`、Cookie、IndexedDB、URL、控制台日志或诊断记录。
 - **严格 XSS 防护与 CSP**：由于无 `HttpOnly` Cookie 隔离层，前端必须把防 XSS 当作最高优先级：Markdown 经 `DOMPurify` 白名单净化（仅放行 `http:`/`https:`/`mailto:`），工具参数/日志/Diff 全部以纯文本节点渲染，Mind 静态托管与推荐反代配置默认下发严格 `Content-Security-Policy`（禁止 inline script、禁止 `object-src`、`frame-ancestors 'none'`）。
 - **严格 CORS 白名单**：Mind 仅在 `server.cors_allowed_origins` 显式配置精确 Origin 时返回 `Access-Control-Allow-Origin`（绝不使用通配符 `*`），并始终附带 `Vary: Origin`；同源由 Mind `web_dir` 托管时无需配置 CORS。
 - **极佳扩展性**：任何第三方前端（Vue / Svelte / Electron / Tauri / React Native / CLI Node 工具）均可直接复用 `@half-pi/face-web-sdk`，天然支持登录时切换不同 Mind 实例地址。
@@ -69,7 +71,7 @@ web/                                    # 根目录纯前端 pnpm workspace（�
         └── src/
             ├── main.tsx
             ├── tokens/                 # 对齐 wiki/src/styles/custom.css 的明暗 CSS 变量
-            ├── sdk/                    # useSyncExternalStore 适配 hooks
+            ├── sdk/                    # useSyncExternalStore 适配 hooks 与浏览器凭据存储
             ├── layouts/                # DesktopWorkbench / MobileShell / 断点与 visualViewport hook
             ├── components/             # 安全 Markdown、Diff/Log、焦点陷阱弹层、无障碍状态徽章
             ├── features/               # auth / conversations / chat / approvals / tools / activity / hands / work / reports
@@ -182,9 +184,11 @@ export interface FaceWebSDK {
 
 ## 5. React WebUI 应用架构（`web/apps/web-ui`）
 
-- **登录页（`AuthView`）**：新增 **Mind 服务地址（Server URL）** 输入项：
-  - 若通过 Mind `web_dir` 同源访问，默认自动填充当前源地址（可折叠或一键展开修改，开箱零配置）。
-  - 若独立静态部署，允许用户输入 `https://<mind-host>:15707`（可仅记住非敏感的 `serverUrl` 便利默认值，凭据三元组永不持久化）。
+- **登录页（`AuthView`）**
+  - 优先以已保存凭据或 `half-pi.face.last-login.v1` 的非秘密地址和标签预填表单。没有地址提示时默认使用当前 HTTP(S) 源。独立静态部署时可改填 `https://<mind-host>:15707`。
+  - 「在此浏览器记住凭据」默认勾选。手动登录成功后，选中时保存凭据及地址和标签提示，取消勾选时清除两个存储条目。失败时清空两项秘密输入，且本次提交的凭据不会被保存。
+  - 启动时使用已保存凭据自动连接，表单在连接期间锁定，秘密输入框保持空白。用户可取消连接并清除凭据。离线或连接占用等临时失败保留凭据，界面提供重试和清除操作。
+  - `SDKProvider` 在显式断开连接前清除已保存凭据，并订阅 SDK 状态，在未认证且凭据失效时同步清除。`AuthView` 在启动时已有失效通知或连接因 `unauthorized`、`principal_changed`、`principal_drift`、`invalid_credentials` 失败时跳过自动重试。地址与标签提示保留供下次登录使用。
 - **响应式布局与视口管理**：
   - `wide`（`>= 1200 px`）：左栏 `248 px` + 主对话区最大 `760 px`（左右 `24 px`）+ 按需右栏 `352 px`。
   - `medium`（`768–1199 px`）：可折叠左栏 + 主对话区 + 右侧 Overlay 抽屉。
@@ -211,5 +215,5 @@ export interface FaceWebSDK {
 | --- | --- | --- |
 | **Mind HTTP CORS & 静态托管测试** | `go test -race -count=1 ./cmd/half-pi-mind/... ./internal/config/...` | 精确 Origin 白名单命中/拒止、禁止 `*`、OPTIONS 预检、`Half-Pi-Session-ID` 暴露头、`web_dir` SPA fallback、路径穿越防御、严格 CSP 头、`/api/v1/*` 不受静态路由干扰 |
 | **Web SDK 纯逻辑单测** | Vitest（Mock `fetch` / `BroadcastChannel`） | `fetch` SSE 分块解码与多行 data、Basic Auth + `Half-Pi-Session-ID` 校验、单连接串行 POST 队列与 `503` 退避重试、连接代际隔离、断网回执/流恢复、scope 收窄清详情、`BroadcastChannel` 多标签页接管、Work 版本冲突与报告去重、Web 4 Extension |
-| **React 组件与无障碍测试** | Vitest + Testing Library + jsdom | 登录页 Server URL 与凭据零落盘、Markdown XSS 净化、IME 组词防误发、审批卡焦点防误触、Diff/Log 安全渲染、Hand `busy` 回滚、Work 全状态流转 |
-| **真实进程浏览器 E2E** | 真实 `half-pi-mind`（启用 `web_dir` 或 `cors_allowed_origins`）+ `half-pi-hand` + 浏览器实机验证 | 桌面 `1440px` / 手机 `390px`、明暗双主题、登录→流式 Chat→单次审批→工具展开/Diff→Hand 切换、零横向溢出、零控制台报错、Storage/URL 零凭据泄露 |
+| **React 组件与无障碍测试** | Vitest + Testing Library + jsdom | 凭据缓存校验与存储异常、勾选后保存和启动重连、取消勾选后清除两项存储、连接取消、失效和退出清理、临时失败后重试、秘密输入框在自动重连时保持空白、Markdown XSS 净化、IME 组词防误发、审批卡焦点防误触、Diff/Log 安全渲染、Hand `busy` 回滚、Work 全状态流转 |
+| **真实进程浏览器 E2E** | 真实 `half-pi-mind`（启用 `web_dir` 或 `cors_allowed_origins`）+ `half-pi-hand` + 浏览器实机验证 | 桌面 `1440px` / 手机 `390px`、明暗双主题、登录→流式 Chat→单次审批→工具展开/Diff→Hand 切换、重新打开页面自动重连、退出登录与凭据失效时清除缓存、零横向溢出、零控制台报错、`sessionStorage` / Cookie / IndexedDB / URL / 控制台日志 / 诊断记录中无凭据秘密 |

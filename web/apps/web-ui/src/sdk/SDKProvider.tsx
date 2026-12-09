@@ -1,5 +1,6 @@
-import { createContext, useContext, useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createFaceWebSDK, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import { clearSavedCredentials, isCredentialInvalidCode } from "./credentialStorage";
 
 const SDKContext = createContext<FaceWebSDK | null>(null);
 
@@ -13,7 +14,25 @@ export function SDKProvider({ sdk: supplied, children }: { sdk?: FaceWebSDK; chi
   }, [supplied]);
 
   const sdk = supplied ?? owned;
-  return sdk ? <SDKContext.Provider key={sdk.getState().tabId} value={sdk}>{children}</SDKContext.Provider> : null;
+  const contextSDK = useMemo<FaceWebSDK | null>(() => sdk ? {
+    ...sdk,
+    disconnect: async () => {
+      clearSavedCredentials();
+      return sdk.disconnect();
+    },
+  } : null, [sdk]);
+
+  useEffect(() => {
+    if (!sdk) return;
+    const checkInvalidation = () => {
+      const state = sdk.getState();
+      if (!state.authenticated && isCredentialInvalidCode(state.notice?.code)) clearSavedCredentials();
+    };
+    checkInvalidation();
+    return sdk.subscribe(checkInvalidation);
+  }, [sdk]);
+
+  return contextSDK ? <SDKContext.Provider key={contextSDK.getState().tabId} value={contextSDK}>{children}</SDKContext.Provider> : null;
 }
 
 export function useSDK() {
