@@ -1,0 +1,96 @@
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { FaceFeature, FaceCommandError, type FaceResult } from "@half-pi/face-web-sdk";
+import { expect, test, vi } from "vitest";
+import { ApprovalCard } from "../features/approvals/ApprovalCard";
+import { PendingView } from "../features/activity/ActivityPanel";
+import { SDKProvider } from "../sdk/SDKProvider";
+import { access, deferred, projectedArgs, sdkFixture, phaseOnline } from "./fixture";
+
+const request = {
+  approval_id: "approval-1", conversation_id: "conv-1", tool: "exec_command", reason: "命令需要单次审批",
+  args_digest: "sha256:args", expires_at: "2099-01-01T00:00:00Z", args: projectedArgs(),
+  scan_warnings: ["包含受限字段"], projection_version: "tool-display.v1",
+};
+const scopes = access(["face:sessions:read", "face:tasks:read", "face:approve"], [FaceFeature.DelegationApprovals]);
+const cards = { "approval-1": { request, conversationId: "conv-1", submitting: false } };
+
+test("手机待处理直接打开审批，焦点安全、按一次锁定并由 Mind 确认", async () => {
+  const user = userEvent.setup();
+  const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: scopes, approvals: cards, approvalConversationIds: ["conv-1", "older"] });
+  const reply = deferred<FaceResult>();
+  sdk.approvals.resolve = vi.fn(() => reply.promise);
+  render(<SDKProvider sdk={sdk}><PendingView onOpen={vi.fn()} /></SDKProvider>);
+  expect(screen.getByText(/已同步当前及最近/)).toBeInTheDocument();
+  const button = screen.getByRole("button", { name: /exec_command.*待单次审批/ });
+  const pane = button.closest<HTMLElement>("[data-scroll-anchor]")!;
+  pane.scrollTop = 58;
+  await user.click(button);
+  const sheet = screen.getByRole("dialog", { name: "审批详情" });
+  const allow = within(sheet).getByRole("button", { name: "仅允许本次" });
+  expect(within(sheet).getByRole("heading", { name: "待单次审批" })).toHaveFocus();
+  expect(allow).not.toHaveFocus();
+  await user.click(allow);
+  expect(allow).toBeDisabled();
+  expect(within(sheet).getByRole("button", { name: "拒绝本次" })).toBeDisabled();
+  expect(within(sheet).getByText("等待 Mind 确认…")).toBeInTheDocument();
+  await user.click(allow);
+  expect(sdk.approvals.resolve).toHaveBeenCalledExactlyOnceWith("approval-1", "allow_once");
+  await act(async () => {
+    patch({ approvals: { "approval-1": { ...cards["approval-1"], resolution: {
+      approval_id: "approval-1", decision: "allow_once", actor: "user-1",
+    } } } });
+    reply.resolve({ request_id: "resolve-1", status: "succeeded" });
+  });
+  expect(within(sheet).getByText("已允许")).toBeInTheDocument();
+  expect(within(sheet).getByText("裁决者 user-1")).toBeInTheDocument();
+  expect(allow).not.toBeInTheDocument();
+  await user.click(within(sheet).getByRole("button", { name: "关闭审批详情" }));
+  expect(pane.scrollTop).toBe(58);
+});
+
+test("透明投影呈现四类字段，校验元数据默认折叠，摘要模式保留摘要信息", () => {
+  const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: scopes, approvals: cards });
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+  expect(screen.getByText("src/main.go")).toBeInTheDocument();
+  expect(screen.getByText("[masked]")).toBeInTheDocument();
+  expect(screen.getByText("已隐藏")).toBeInTheDocument();
+  expect(screen.getByText("前缀")).toBeInTheDocument();
+  expect(screen.getByText("已截断 · 原长 500 B")).toBeInTheDocument();
+  expect(screen.getByText("包含受限字段").closest("details")).toBeNull();
+  const metadata = screen.getByText("校验元数据").closest("details")!;
+  expect(metadata).not.toHaveAttribute("open");
+  expect(metadata).toContainElement(screen.getByText("tool-display.v1"));
+  expect(metadata).toContainElement(screen.getByText("sha256:args"));
+  expect(metadata).toContainElement(screen.getByText("复制参数摘要"));
+  expect(screen.queryByText(/secret-/)).not.toBeInTheDocument();
+  act(() => patch({ detailMode: "summary" }));
+  expect(screen.getByText("摘要模式：服务端已省略原始参数")).toBeInTheDocument();
+  expect(screen.getByText("sha256:args")).toBeVisible();
+  expect(screen.getByText("命令需要单次审批")).toBeInTheDocument();
+  expect(screen.queryByText("校验元数据")).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "参数" })).not.toBeInTheDocument();
+  expect(screen.queryByText("src/main.go")).not.toBeInTheDocument();
+  act(() => patch({ capabilities: access(["face:sessions:read"]) }));
+  expect(screen.queryByRole("button", { name: "仅允许本次" })).not.toBeInTheDocument();
+  expect(screen.queryByText("sha256:args")).not.toBeInTheDocument();
+});
+
+test("委派目标、权威过期与另一端裁决使用只读状态", async () => {
+  const other = { ...request, delegation: { delegation_id: "delegate", hand_id: "hand-b", step: 1, policy_version: "v1" } };
+  const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: scopes, approvals: {
+    "approval-1": { request: other, conversationId: "conv-1", submitting: false },
+  } });
+  sdk.approvals.resolve = vi.fn().mockRejectedValue(new FaceCommandError("approval_expired"));
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+  expect(screen.getByRole("heading", { name: "委派证据单次审批" })).toBeInTheDocument();
+  expect(screen.getByText("hand-b")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "拒绝本次" }));
+  expect(await screen.findByText("已过期")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "仅允许本次" })).not.toBeInTheDocument();
+  act(() => patch({ approvals: { "approval-1": { ...cards["approval-1"], resolution: {
+    approval_id: "approval-1", decision: "deny_once", actor: "repl-user",
+  } } } }));
+  expect(screen.getByText("已由另一端裁决")).toBeInTheDocument();
+  expect(screen.getByText("裁决者 repl-user")).toBeInTheDocument();
+});

@@ -1,0 +1,599 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  commandPath, createFaceWebSDK, FaceFeature as F, MIND_ALWAYS_ON_FEATURES, sanitizeControlChars, TransportError,
+  validateResultData, validateServerMessage, WEB_OPT_IN_FEATURES, type FaceWebSDK, type FaceWebSDKOptions, type TabChannel, type CommandType,
+} from "../index.js";
+import { approval, digest, eventFeed, MockMindTransport, snapshots, time } from "./mock.js";
+
+const credentials = {
+  serverUrl: "https://mind.example:15707", label: "operator", applicationKey: "a".repeat(32), token: "b".repeat(32),
+};
+const clients: FaceWebSDK[] = [];
+afterEach(() => {
+  for (const sdk of clients.splice(0)) sdk.dispose();
+  vi.useRealTimers();
+});
+const eventually = (assert: () => void) => vi.waitFor(assert, { interval: 2, timeout: 1000 });
+const makeSDK = (options: FaceWebSDKOptions) => {
+  let n = 0;
+  const sdk = createFaceWebSDK({
+    randomId: () => "id-" + ++n, commandTimeoutMs: 250, chatTimeoutMs: 1000, reconnectMinMs: 1, reconnectMaxMs: 8,
+    broadcastChannelFactory: () => undefined, ...options,
+  });
+  clients.push(sdk);
+  return sdk;
+};
+const auth = async (transport = new MockMindTransport()) => {
+  const sdk = makeSDK({ transport });
+  await sdk.connect(credentials);
+  expect(sdk.getState().mindStatus).toBe("ready");
+  return { sdk, transport };
+};
+
+async function reconnect(sdk: FaceWebSDK, transport: MockMindTransport): Promise<void> {
+  const count = transport.streams.length;
+  transport.disconnect();
+  expect(sdk.getState().browserStatus).toBe("reconnecting");
+  await eventually(() => expect(transport.streams).toHaveLength(count + 1));
+  await eventually(() => expect(sdk.getState().mindStatus).toBe("ready"));
+}
+
+function mindHTTP() {
+  const domain = new MockMindTransport();
+  const getSignals: AbortSignal[] = [];
+  const getFailures: number[] = [];
+  const postFailures: number[] = [];
+  let feed: ReturnType<typeof eventFeed> | undefined;
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    if (init?.method === "GET") {
+      const signal = init.signal!;
+      getSignals.push(signal);
+      const failure = getFailures.shift();
+      if (failure || feed) return new Response(null, { status: failure ?? 409 });
+      const opened = eventFeed("session-" + getSignals.length);
+      feed = opened;
+      signal.addEventListener("abort", () => { if (feed === opened) feed = undefined; }, { once: true });
+      await domain.openEvents({ onEvent: opened.frame, onError: () => {} });
+      return opened.response;
+    }
+    const failure = postFailures.shift();
+    if (failure) return new Response(null, { status: failure });
+    const type = ("face." + new URL(String(url)).pathname.slice("/api/v1/".length).replaceAll("/", ".")) as CommandType;
+    await domain.send(type, JSON.parse(String(init?.body)));
+    return new Response(null, { status: 202 });
+  };
+  return { fetch, domain, getSignals, getFailures, postFailures, drop: () => { feed?.end(); feed = undefined; } };
+}
+
+function tabBus() {
+  const names: string[] = [];
+  const messages: unknown[] = [];
+  const channels = new Map<string, Set<(data: unknown) => void>>();
+  function factory(name: string): TabChannel {
+    names.push(name);
+    const peers = channels.get(name) ?? new Set<(data: unknown) => void>();
+    channels.set(name, peers);
+    let receive: (data: unknown) => void;
+    return {
+      addEventListener(_type, listener) { receive = data => listener({ data }); peers.add(receive); },
+      postMessage(message) {
+        messages.push(message);
+        for (const peer of peers) if (peer !== receive) queueMicrotask(() => { if (peers.has(peer)) peer(message); });
+      },
+      close() { peers.delete(receive); },
+    };
+  }
+  return { factory, names, messages };
+}
+
+const message = (seq: number, content: string) => ({ id: seq, seq, content, role: "assistant", created_at: time });
+
+describe("Face protocol validation", () => {
+  it("matches command paths, structured payloads, errors and UTF-8 limits", () => {
+    expect(commandPath("face.conversation.tool_history")).toBe("conversation/tool_history");
+    expect(commandPath("face.conversation.compact.status")).toBe("conversation/compact/status");
+    expect(() => commandPath("face.chat.delta")).toThrow(TypeError);
+    const event = {
+      conversation_id: "conv", request_id: "chat-id", response_index: 1, seq: 1, offset: 0, delta: "你好",
+    };
+    expect(validateServerMessage("face.chat.delta", event)).toBe(true);
+    expect(validateServerMessage("face.chat.delta", { ...event, seq: 0 })).toBe(false);
+    expect(validateServerMessage("face.chat.delta", { ...event, chat_id: "not a wire field" })).toBe(false);
+    expect(validateServerMessage("face.chat.delta", { ...event, delta: "好".repeat(1366) })).toBe(false);
+    expect(validateServerMessage("face.error", { code: "conflict", message: "invalid", retryable: false })).toBe(true);
+    expect(validateResultData("chat.receipt.get", { target_request_id: "req", state: "committed_terminal" })).toBe(false);
+    expect(validateResultData("conversation.messages", { messages: [message(2, "b"), message(1, "a")], has_more: false })).toBe(false);
+    expect(validateResultData("task.log", { task_id: "task", offset: 0, next_offset: 1, data: "YQ==", data_bytes: 1, digest, eof: false, truncated: false })).toBe(true);
+    expect(validateResultData("task.log", { task_id: "task", offset: 0, next_offset: 2, data: "YQ==", data_bytes: 1, digest, eof: false, truncated: false })).toBe(false);
+    expect(sanitizeControlChars("x\x1b[31m\x00\x7f\x9b\n\r\t")).toBe("x[31m\n\r\t");
+  });
+
+  it("isolates malformed nested results and never stores raw diagnostics", async () => {
+    const { sdk, transport } = await auth();
+    transport.overrides.set("face.hand.list", call => {
+      transport.result(call, { conversations: [], token: credentials.token });
+      transport.result(call, { hands: [] });
+    });
+    const hands = await sdk.hands.list();
+    expect(hands).toEqual([]);
+    const before = sdk.getState();
+    transport.emit(credentials.applicationKey, { secret: "secret value" });
+    transport.emit("face.event", { message: credentials.token });
+    const state = sdk.getState();
+    expect(state).not.toBe(before);
+    expect(state.diagnostics).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "face.result", code: "invalid_correlation", count: 1 }),
+      expect.objectContaining({ type: "unknown", code: "invalid_payload", count: 1 }),
+      expect.objectContaining({ type: "face.event", code: "invalid_payload", count: 1 }),
+    ]));
+    expect(JSON.stringify(state)).not.toContain(credentials.token);
+    expect(JSON.stringify(state)).not.toContain(credentials.applicationKey);
+    expect(JSON.stringify(state)).not.toContain("secret value");
+    expect(Object.isFrozen(state.diagnostics)).toBe(true);
+  });
+
+  it("cleans up a timed-out command and ignores its late result", async () => {
+    const { sdk, transport } = await auth();
+    transport.overrides.set("face.hand.list", () => {});
+    await expect(sdk.hands.list()).rejects.toMatchObject({ code: "command_timeout" });
+    const expired = transport.last("face.hand.list");
+    transport.overrides.delete("face.hand.list");
+    await expect(sdk.hands.list()).resolves.toEqual([]);
+    const before = sdk.getState();
+    transport.result(expired, { hands: [] });
+    expect(sdk.getState()).toBe(before);
+  });
+});
+
+describe("connection reconciliation", () => {
+  it("negotiates only opt-in features and forces summary mode for observers", async () => {
+    const transport = new MockMindTransport();
+    transport.profile = "observer";
+    const { sdk } = await auth(transport);
+    const requested = transport.last("face.capabilities.get").payload.accept_features;
+    expect(requested).toEqual(WEB_OPT_IN_FEATURES);
+    for (const feature of MIND_ALWAYS_ON_FEATURES) expect(requested).not.toContain(feature);
+    expect(sdk.getState().capabilities?.features).toEqual(expect.arrayContaining([...MIND_ALWAYS_ON_FEATURES]));
+    expect(transport.last("face.subscribe").payload.detail_mode).toBe("summary");
+    const listener = vi.fn();
+    expect(sdk.getState()).toBe(sdk.getState());
+    const stop = sdk.subscribe(listener);
+    sdk.chat.updateDraft("draft");
+    expect(listener).toHaveBeenCalledTimes(1);
+    stop();
+    sdk.chat.updateDraft("draft 2");
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("scrubs cached tool and approval details against narrowed permissions", async () => {
+    const { sdk, transport } = await auth();
+    const history = {
+      request_id: "chat-id", ordinal: 1, tool: "exec_command", detail_mode: "transparent", args_digest: digest,
+      args_bytes: 4, projection_version: "tool-display.v1", args: approval.args,
+      success: false, complete: false, created_at: time,
+    };
+    transport.snapshot = { ...snapshots, pending_approvals: [approval], tool_history: [history] };
+    await sdk.conversations.select("conv");
+    sdk.chat.updateDraft("still here");
+    expect(JSON.stringify(sdk.getState())).toContain("private detail");
+    transport.profile = "observer";
+    transport.scopes = transport.scopes.filter(s => s !== "face:approve");
+    await reconnect(sdk, transport);
+    expect(sdk.getState().detailMode).toBe("summary");
+    expect(Object.keys(sdk.getState().approvals)).toHaveLength(0);
+    expect(JSON.stringify(sdk.getState())).not.toContain("private detail");
+    expect(sdk.getState().drafts.conv?.text).toBe("still here");
+    expect(sdk.getState().timelines.conv?.toolHistory[0]?.tool).toBe("exec_command");
+  });
+
+  it("fences old stream callbacks and HTTP replies across reconnect", async () => {
+    const { sdk, transport } = await auth();
+    await sdk.conversations.select("conv");
+    transport.overrides.set("face.hand.get", () => {});
+    const pending = sdk.hands.get("old");
+    const rejected = expect(pending).rejects.toMatchObject({ code: "disconnected" });
+    await eventually(() => expect(transport.last("face.hand.get")).toBeTruthy());
+    const oldCall = transport.last("face.hand.get");
+    const generation = sdk.getState().connectionGeneration;
+    await reconnect(sdk, transport);
+    await rejected;
+    expect(sdk.getState().connectionGeneration).toBeGreaterThan(generation);
+    const clean = sdk.getState();
+    transport.emit("face.result", { request_id: oldCall.payload.request_id, status: "succeeded", data: {
+      hand: { hand_id: "old", hostname: "test", os: "linux", arch: "amd64", connected: true },
+    } }, 0);
+    transport.emit("face.chat.delta", {
+      conversation_id: "conv", request_id: "chat-id", seq: 1, response_index: 1, offset: 0, delta: "stale",
+    }, 0);
+    transport.emit("face.error", { code: "unauthorized", message: "old stream", retryable: false }, 0);
+    expect(sdk.getState()).toBe(clean);
+  });
+
+  it("replays events after the snapshot acceptance using connection sequence numbers", async () => {
+    const { sdk, transport } = await auth();
+    transport.overrides.set("face.conversation.snapshot", call => {
+      transport.event("approval.requested", approval, 4, "chat-id");
+      transport.accept(call, { snapshot_version: 999 });
+      transport.event("approval.requested", { ...approval, approval_id: "late" }, 5, "chat-id");
+      transport.emit("face.snapshot", { request_id: call.payload.request_id, snapshot: transport.snapshot });
+    });
+    await sdk.conversations.select("conv");
+    expect(sdk.getState().approvals.approval).toBeUndefined();
+    expect(sdk.getState().approvals.late?.request?.approval_id).toBe("late");
+  });
+
+  it.each(["principal drift", "invalidation"] as const)("wipes all retained state on %s", async cause => {
+    const { sdk, transport } = await auth();
+    await sdk.conversations.select("conv");
+    sdk.chat.updateDraft("sensitive draft");
+    if (cause === "principal drift") {
+      transport.principal = "different";
+      transport.disconnect();
+    } else transport.emit("face.error", { code: "unauthorized", message: "revoked", retryable: false });
+    await eventually(() => expect(sdk.getState().authenticated).toBe(false));
+    expect(sdk.getState().capabilities).toBeUndefined();
+    expect(sdk.getState().conversations).toEqual([]);
+    expect(Object.keys(sdk.getState().drafts)).toHaveLength(0);
+    expect(Object.keys(sdk.getState().timelines)).toHaveLength(0);
+    expect(transport.streams.at(-1)?.closed).toBe(true);
+    expect(transport.hasCredentials).toBe(false);
+  });
+
+
+  it("backs off after an SSE drop and reconciles receipts, resumed streams and reports", async () => {
+    vi.useFakeTimers();
+    const mind = mindHTTP();
+    const sdk = makeSDK({ fetch: mind.fetch, reconnectMinMs: 10, reconnectMaxMs: 25 });
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    mind.domain.overrides.set("face.chat", () => {});
+    const sending = expect(sdk.chat.send("keep message")).rejects.toMatchObject({ code: "disconnected" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sdk.getState().timelines.conv?.stream?.httpAccepted).toBe(true);
+    const target = mind.domain.last("face.chat").payload.request_id;
+    mind.domain.overrides.set("face.chat.receipt.get", call => {
+      expect(call.payload.target_request_id).toBe(target);
+      mind.domain.result(call, { state: "active", target_request_id: target, chat_id: "chat-id" });
+    });
+    mind.domain.overrides.set("face.chat.stream.get", call => {
+      expect(call.payload.target_request_id).toBe("chat-id");
+      mind.domain.result(call, {
+        target_request_id: "chat-id", last_seq: 1, terminal: false,
+        responses: [{ response_index: 1, content: "半派", complete: false }],
+      });
+    });
+    const initial = sdk.getState();
+    const before = mind.domain.sent.length;
+    mind.getFailures.push(503, 503, 503);
+    mind.drop();
+    await vi.advanceTimersByTimeAsync(0);
+    await sending;
+    expect(sdk.getState().mindStatus).toBe("reconnecting");
+    for (const [delay, expectedDial] of [[10, 2], [20, 3], [25, 4], [25, 5]] as const) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(mind.getSignals).toHaveLength(expectedDial - 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mind.getSignals).toHaveLength(expectedDial);
+    }
+    expect(sdk.getState().mindStatus).toBe("ready");
+    expect(sdk.getState().connectionGeneration).toBeGreaterThan(initial.connectionGeneration);
+    expect(sdk.getState().upstreamGeneration).toBeGreaterThan(initial.upstreamGeneration);
+    expect(sdk.getState().timelines.conv?.stream?.responses[0]?.content).toBe("半派");
+    expect(mind.domain.sent.slice(before).map(call => call.type)).toEqual(expect.arrayContaining([
+      "face.capabilities.get", "face.subscribe", "face.conversation.snapshot", "face.chat.receipt.get",
+      "face.chat.stream.get", "face.report.list",
+    ]));
+  });
+
+  it("stands by for a same-browser lease and claims it only after the old stream aborts", async () => {
+    const mind = mindHTTP();
+    const bus = tabBus();
+    const options = { fetch: mind.fetch, broadcastChannelFactory: bus.factory, tabProbeTimeoutMs: 5 };
+    let a = 0, b = 0;
+    const first = makeSDK({ ...options, randomId: () => "first-" + ++a });
+    const second = makeSDK({ ...options, randomId: () => "second-" + ++b });
+    await first.connect(credentials);
+    first.chat.updateDraft("保留旧标签页草稿");
+    await second.connect({ ...credentials, serverUrl: credentials.serverUrl + "/" });
+    expect(second.getState().tabStatus).toBe("standby");
+    expect(mind.getSignals).toHaveLength(1);
+    await expect(second.conversations.select("conv")).rejects.toMatchObject({ code: "tab_not_active" });
+    const before = mind.domain.sent.length;
+    const leaseEpoch = first.getState().leaseEpoch;
+    await second.claimActiveTab();
+    expect(first.getState().tabStatus).toBe("superseded");
+    expect(mind.getSignals[0]?.aborted).toBe(true);
+    expect(mind.getSignals).toHaveLength(2);
+    expect(second.getState()).toMatchObject({ tabStatus: "active", mindStatus: "ready" });
+    expect(second.getState().leaseEpoch).toBeGreaterThan(leaseEpoch);
+    expect(mind.domain.sent.slice(before).map(call => call.type)).toContain("face.subscribe");
+    expect(first.getState().drafts[first.getState().selection.id]?.text).toBe("保留旧标签页草稿");
+    expect(bus.names).toEqual(Array(2).fill("half-pi-face-tabs:" + credentials.serverUrl + "|" + credentials.label));
+    expect(bus.messages).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "claim" }), expect.objectContaining({ type: "released" }),
+    ]));
+    expect(JSON.stringify(bus.messages)).not.toContain(credentials.applicationKey);
+    expect(JSON.stringify(bus.messages)).not.toContain(credentials.token);
+    await first.claimActiveTab();
+    expect(first.getState().mindStatus).toBe("ready");
+    expect(second.getState().tabStatus).toBe("superseded");
+    expect(mind.getSignals[1]?.aborted).toBe(true);
+  });
+
+  it("surfaces an external 409 without retaining a failed connection", async () => {
+    const mind = mindHTTP();
+    const bus = tabBus();
+    mind.getFailures.push(409);
+    const sdk = makeSDK({ fetch: mind.fetch, broadcastChannelFactory: bus.factory, tabProbeTimeoutMs: 5 });
+    await expect(sdk.connect(credentials)).rejects.toMatchObject({ code: "client_occupied" });
+    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "client_occupied" } });
+    expect(bus.messages.filter(value => (value as { type: string }).type === "probe")).toHaveLength(2);
+    expect(mind.getSignals).toHaveLength(1);
+  });
+
+  it("reconnects after a command 409 and wipes state on command 401", async () => {
+    const mind = mindHTTP();
+    const sdk = makeSDK({ fetch: mind.fetch });
+    await sdk.connect(credentials);
+    sdk.chat.updateDraft("保留草稿");
+    mind.postFailures.push(409);
+    await expect(sdk.hands.list()).rejects.toMatchObject({ code: "disconnected" });
+    await eventually(() => expect(sdk.getState()).toMatchObject({ mindStatus: "ready", upstreamGeneration: 2 }));
+    expect(sdk.getState().drafts[sdk.getState().selection.id]?.text).toBe("保留草稿");
+    mind.postFailures.push(401);
+    await expect(sdk.hands.list()).rejects.toMatchObject({ code: "unauthorized" });
+    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "unauthorized" } });
+    expect(sdk.getState().serverUrl).toBeUndefined();
+    expect(mind.getSignals[1]?.aborted).toBe(true);
+    expect(sdk.getState().drafts).toEqual({});
+  });
+
+});
+
+describe("chat lifecycle", () => {
+  it.each(["stream-end-first", "result-first"])("records a correlated Chat failure with %s delivery", async order => {
+    const { sdk, transport } = await auth();
+    await sdk.conversations.select("conv");
+    const sending = expect(sdk.chat.send("first message")).rejects.toMatchObject({ code: "context_limit" });
+    await eventually(() => expect(sdk.getState().timelines.conv?.stream?.httpAccepted).toBe(true));
+    const call = transport.last("face.chat");
+    if (order === "stream-end-first") {
+      transport.emit("face.chat.stream.end", {
+        conversation_id: "conv", request_id: "chat-id", last_seq: 0, response_count: 0, complete: false, status: "failed",
+      });
+      transport.event("chat.failed", { request_id: "chat-id", code: "internal_error" }, 1, "chat-id");
+      expect(sdk.getState().timelines.conv?.lastChatFailure).toMatchObject({ code: "internal_error" });
+    }
+    transport.result(call, undefined, { chat_id: "chat-id", status: "failed", error_code: "context_limit", error: "Context limit reached" });
+    await sending;
+    if (order === "result-first") {
+      transport.event("chat.failed", { request_id: "chat-id", code: "internal_error" }, 1, "chat-id");
+    }
+    expect(sdk.getState().timelines.conv).toMatchObject({
+      stream: undefined, lastChatStatus: "failed",
+      lastChatFailure: { requestId: call.payload.request_id, chatId: "chat-id", code: "context_limit", message: "Context limit reached" },
+    });
+    const next = expect(sdk.chat.send("next message")).resolves.toMatchObject({ status: "succeeded" });
+    await eventually(() => expect(sdk.getState().timelines.conv?.stream?.httpAccepted).toBe(true));
+    expect(sdk.getState().timelines.conv?.lastChatFailure).toBeUndefined();
+    transport.result(transport.last("face.chat"), undefined, { chat_id: "chat-id" });
+    await next;
+  });
+
+  it("records a failed Chat already pending when the conversation was opened", async () => {
+    const { sdk, transport } = await auth();
+    transport.snapshot = { ...snapshots, pending_chats: [{ request_id: "existing-chat", started_at: time }] };
+    await sdk.conversations.select("conv");
+    transport.event("chat.failed", { request_id: "unrelated-chat", code: "internal_error" }, 1, "unrelated-chat");
+    expect(sdk.getState().timelines.conv?.lastChatFailure).toBeUndefined();
+    transport.event("chat.failed", { request_id: "existing-chat", code: "timeout" }, 2, "existing-chat");
+    expect(sdk.getState().timelines.conv).toMatchObject({ pendingChats: [], lastChatStatus: "timed_out",
+      lastChatFailure: { requestId: "existing-chat", code: "timeout" },
+    });
+  });
+
+  it("creates a conversation only on first send and stops on an authoritative terminal", async () => {
+    const { sdk, transport } = await auth();
+    const draft = sdk.conversations.startNewDraft();
+    sdk.chat.updateDraft("first message");
+    sdk.chat.saveScrollAnchor({ messageSeq: 2, offset: 44 });
+    const offset = transport.sent.length;
+    const send = sdk.chat.send();
+    await eventually(() => expect(transport.last("face.chat")).toBeTruthy());
+    const call = transport.last("face.chat");
+    expect(transport.sent.slice(offset).filter(c => c.type !== "face.subscribe" || c.payload.conversation_ids?.toString() === "conv").map(c => c.type))
+      .toEqual(["face.conversation.create", "face.subscribe", "face.conversation.snapshot", "face.chat"]);
+    expect(sdk.getState().drafts[draft]).toBeUndefined();
+    expect(sdk.getState().drafts.conv?.scrollAnchor?.offset).toBe(44);
+    expect(call.payload).toMatchObject({ conversation_id: "conv", content: "first message" });
+    await sdk.chat.cancel();
+    expect(sdk.getState().timelines.conv?.stream?.cancelling).toBe(true);
+    expect(transport.last("face.chat.cancel").payload.target_request_id).toBe("chat-id");
+    sdk.chat.updateDraft("next question");
+    transport.emit("face.chat.stream.end", {
+      conversation_id: "conv", request_id: "chat-id", last_seq: 0, response_count: 0, complete: true, status: "succeeded",
+    });
+    transport.result(call, undefined, { chat_id: "chat-id", content: "complete" });
+    await expect(send).resolves.toMatchObject({ status: "succeeded" });
+    expect(sdk.getState().timelines.conv?.stream).toBeUndefined();
+    expect(sdk.getState().drafts.conv?.text).toBe("next question");
+  });
+
+  it.each(["active", "terminal", "history_committed", "unknown", "interrupted", "expired", "missing"] as const)(
+    "recovers a 202 without acceptance using the %s receipt state", async receiptState => {
+      const { sdk, transport } = await auth();
+      await sdk.conversations.select("conv");
+      const sendMode = vi.fn();
+      transport.overrides.set("face.chat", sendMode);
+      const sending = sdk.chat.send("keep original");
+      const rejected = expect(sending).rejects.toMatchObject({ code: "disconnected" });
+      await eventually(() => expect(sdk.getState().timelines.conv?.stream).toMatchObject({ phase: "submitting", httpAccepted: true }));
+      const original = transport.last("face.chat");
+      const target = original.payload.request_id;
+      if (receiptState === "missing") transport.capFeatures = transport.capFeatures.filter(f => f !== F.ChatReceipts);
+      else transport.overrides.set("face.chat.receipt.get", call => {
+        expect(call.payload.target_request_id).toBe(target);
+        const common = { state: receiptState, target_request_id: target };
+        transport.result(call, receiptState === "terminal" ? {
+          ...common, chat_id: "chat-id", history_seq: 5,
+          result: { request_id: target, chat_id: "chat-id", conversation_id: "conv", status: "succeeded", content: "done" },
+        } : receiptState === "active" ? { ...common, chat_id: "chat-id" } :
+          receiptState === "history_committed" ? { ...common, history_seq: 5 } : common);
+      });
+      transport.overrides.set("face.chat.stream.get", call => {
+        expect(call.payload.target_request_id).toBe("chat-id");
+        transport.result(call, {
+          target_request_id: "chat-id", last_seq: 1, terminal: false,
+          responses: [{ response_index: 1, content: "你", complete: false }],
+        });
+      });
+      transport.overrides.set("face.conversation.messages", call => {
+        transport.result(call, { messages: [message(5, "done")], has_more: false });
+      });
+      await reconnect(sdk, transport);
+      await rejected;
+      if (receiptState === "active") {
+        expect(transport.last("face.chat").payload).toEqual(original.payload);
+        expect(sendMode).toHaveBeenCalledTimes(2);
+        transport.emit("face.chat.delta", {
+          conversation_id: "conv", request_id: "chat-id", seq: 2, response_index: 1, offset: 3, delta: "好",
+        });
+        expect(sdk.getState().timelines.conv?.stream).toMatchObject({
+          chatId: "chat-id", phase: "streaming", responses: [{ content: "你好" }],
+        });
+      } else if (receiptState === "terminal" || receiptState === "history_committed") {
+        expect(sdk.getState().timelines.conv?.stream).toBeUndefined();
+        expect(sdk.getState().timelines.conv?.messages.at(-1)?.content).toBe("done");
+        expect(sdk.getState().drafts.conv?.text).toBe("");
+      } else {
+        expect(sdk.getState().timelines.conv?.stream).toBeUndefined();
+        expect(sdk.getState().drafts.conv?.text).toBe("keep original");
+        expect(sdk.getState().notice?.code).toBe(receiptState === "missing"
+          ? "chat_receipts_unavailable" : "chat_receipt_" + receiptState);
+        expect(sendMode).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+});
+
+describe("domain actions", () => {
+  it("keeps the confirmed Hand through a busy rejection and updates only on success", async () => {
+    const { sdk, transport } = await auth();
+    transport.overrides.set("face.hand.select", () => {});
+    const changing = sdk.hands.select("conv", "new");
+    const rejected = expect(changing).rejects.toMatchObject({ code: "busy" });
+    expect(sdk.getState().conversations[0]?.active_hand).toBe("old");
+    expect(sdk.getState().handSelections.conv).toBe("new");
+    await eventually(() => expect(transport.last("face.hand.select")).toBeTruthy());
+    transport.fail(transport.last("face.hand.select"), "busy");
+    await rejected;
+    expect(sdk.getState().conversations[0]?.active_hand).toBe("old");
+    expect(sdk.getState().handSelections.conv).toBeUndefined();
+    expect(sdk.getState().notice?.code).toBe("busy");
+    transport.overrides.set("face.hand.select", call => transport.result(call, { conversation_id: "conv", active_hand: "new" }));
+    await sdk.hands.select("conv", "new");
+    expect(sdk.getState().conversations[0]?.active_hand).toBe("new");
+  });
+
+  it("locks an approval immediately and refreshes the race outcome", async () => {
+    const { sdk, transport } = await auth();
+    transport.snapshot = { ...snapshots, pending_approvals: [approval] };
+    await sdk.conversations.select("conv");
+    transport.overrides.set("face.approval.resolve", () => {});
+    const resolving = sdk.approvals.resolve("approval", "deny_once");
+    const rejected = expect(resolving).rejects.toMatchObject({ code: "request_conflict" });
+    expect(sdk.getState().approvals.approval?.submitting).toBe(true);
+    await expect(sdk.approvals.resolve("approval", "allow_once")).rejects.toMatchObject({ code: "operation_pending" });
+    await eventually(() => expect(transport.last("face.approval.resolve")).toBeTruthy());
+    transport.snapshot = snapshots;
+    transport.event("approval.resolved", { approval_id: "approval", decision: "allow_once", actor: "other" });
+    transport.fail(transport.last("face.approval.resolve"), "request_conflict");
+    await rejected;
+    expect(sdk.getState().approvals.approval).toMatchObject({ submitting: false, resolution: { actor: "other", decision: "allow_once" } });
+    expect(transport.sent.filter(c => c.type === "face.approval.resolve")).toHaveLength(1);
+    expect(sdk.getState().notice?.code).toBe("request_conflict");
+  });
+
+  it("uses Work expected_version and refreshes a conflict before unlocking", async () => {
+    const { sdk, transport } = await auth();
+    const steps = [
+      { ordinal: 1, hand_id: "first", task_id: "failed", status: "running" },
+      { ordinal: 2, hand_id: "second", task_id: "baseline", status: "queued" },
+    ];
+    const base = { work_id: "work", version: 7, status: "running", control_allowed: true, steps };
+    transport.overrides.set("face.work.get", call => transport.result(call, base));
+    await sdk.work.get("conv", "work");
+    transport.overrides.set("face.work.takeover", () => {});
+    const taking = sdk.work.takeover("conv", "work");
+    const rejected = expect(taking).rejects.toMatchObject({ code: "request_conflict" });
+    expect(sdk.getState().work.work?.phase).toBe("pausing");
+    await eventually(() => expect(transport.last("face.work.takeover").payload.expected_version).toBe(7));
+    transport.overrides.set("face.work.get", call => transport.result(call, { ...base, version: 8, control_state: "stopping" }));
+    transport.fail(transport.last("face.work.takeover"), "request_conflict");
+    await rejected;
+    expect(sdk.getState().work.work).toMatchObject({ phase: "pausing", submitting: false, detail: { version: 8, control_state: "stopping" } });
+    expect(sdk.getState().notice?.code).toBe("request_conflict");
+    transport.overrides.set("face.work.cancel", call => transport.result(call, {
+      ...base, version: 9, control_state: "cancelling", control_allowed: false,
+    }));
+    await sdk.work.cancel("conv", "work");
+    expect(transport.last("face.work.cancel").payload.expected_version).toBe(8);
+    expect(sdk.getState().work.work).toMatchObject({ phase: "cancelling", submitting: false, detail: { version: 9 } });
+    transport.overrides.set("face.work.get", call => transport.result(call, {
+      ...base, version: 10, status: "cancelled", control_allowed: false, report_id: "report",
+    }));
+    const stop = sdk.work.watchWork("work", { intervalMs: 250, maxPolls: 2 });
+    await eventually(() => expect(sdk.getState().work.work?.detail.status).toBe("cancelled"));
+    expect(sdk.getState().work.work?.phase).toBeUndefined();
+    stop();
+  });
+
+  it("merges overlapping report pages and preserves the newer cursor", async () => {
+    const { sdk, transport } = await auth();
+    const report = (id: string) => ({
+      report_id: id, subject_id: "task", subject_kind: "task", report_kind: "task_terminal", outcome: "failed",
+      needs_action: false, evidence: [], created_at: time, finished_at: time,
+    });
+    transport.overrides.set("face.report.list", call => transport.result(call, {
+      reports: call.payload.before ? [report("r1"), report("r2")] : [report("r2"), report("r3")],
+      older_cursor: call.payload.before ? undefined : "r2", newer_cursor: call.payload.before ? "r2" : "r3",
+      has_more: !call.payload.before,
+    }));
+    await sdk.reports.list("conv");
+    await sdk.reports.loadMore("conv");
+    expect(sdk.getState().reports.conv?.items.map(r => r.report_id)).toEqual(["r1", "r2", "r3"]);
+    expect(sdk.getState().reports.conv?.newerCursor).toBe("r3");
+    expect(sdk.getState().reports.conv?.olderCursor).toBeUndefined();
+  });
+});
+
+describe("extension registry", () => {
+  it("negotiates features, sends only validated events to extensions and resets on downgrade/invalidation", async () => {
+    const transport = new MockMindTransport();
+    transport.capFeatures.push("roles.v1");
+    const sdk = makeSDK({ transport });
+    const onEvent = vi.fn();
+    const onCapabilitiesChanged = vi.fn();
+    const onReset = vi.fn();
+    sdk.registerExtension({
+      id: "roles", requestedFeatures: ["roles.v1"],
+      validatePayload: (type, data) => type === "role.changed" && typeof (data as { role_id?: unknown })?.role_id === "string",
+      onEvent, onCapabilitiesChanged, onReset,
+    });
+    await sdk.connect(credentials);
+    onReset.mockClear();
+    expect(transport.last("face.capabilities.get").payload.accept_features).toContain("roles.v1");
+    expect(onCapabilitiesChanged).toHaveBeenCalledOnce();
+    transport.event("role.changed", { role_id: 42 }, 1);
+    transport.event("role.changed", { role_id: "role-a" }, 2);
+    expect(onEvent).toHaveBeenCalledOnce();
+    expect(onEvent.mock.calls[0]?.[0].data).toEqual({ role_id: "role-a" });
+    transport.profile = "observer";
+    await reconnect(sdk, transport);
+    expect(onReset).toHaveBeenCalledOnce();
+    transport.principal = "different";
+    transport.disconnect();
+    await eventually(() => expect(sdk.getState().notice?.code).toBe("principal_changed"));
+    expect(onReset).toHaveBeenCalledTimes(2);
+  });
+});

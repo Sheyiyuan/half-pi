@@ -1,4 +1,4 @@
-.PHONY: all build run-mind run-face run-hand clean test test-release-compat test-super-agent-pilot-docker lint
+.PHONY: all build web-build web-test run-mind run-face run-hand clean test test-release-compat test-super-agent-pilot-docker lint
 
 # ── Default ──
 all: build
@@ -13,6 +13,12 @@ build:
 	@echo "→ bin/half-pi-mind"
 	@echo "→ bin/half-pi-face"
 	@echo "→ bin/half-pi-hand"
+
+web-build:
+	pnpm --dir web build
+
+web-test:
+	pnpm --dir web test
 
 # ── Run modules ──
 run-mind:

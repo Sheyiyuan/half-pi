@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["vite/client", "vitest/globals"],
+    "paths": {
+      "@half-pi/face-web-sdk": ["../../packages/face-web-sdk/src/index.ts"]
+    }
+  },
+  "include": ["src", "vite.config.ts"]
+}

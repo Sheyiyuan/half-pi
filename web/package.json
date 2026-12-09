@@ -1,0 +1,11 @@
+{
+  "name": "half-pi-web-workspace",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "build": "pnpm --filter @half-pi/face-web-sdk build && pnpm --filter @half-pi/web-ui build",
+    "dev": "pnpm --filter @half-pi/web-ui dev"
+  }
+}

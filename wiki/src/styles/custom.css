@@ -22,9 +22,9 @@
 }
 
 :root[data-theme='light'] {
-	--sl-color-accent-low: #def4fc;
-	--sl-color-accent: #087da8;
-	--sl-color-accent-high: #173f50;
+	--sl-color-accent-low: #eef5ff;
+	--sl-color-accent: #006ae6;
+	--sl-color-accent-high: #0a2e66;
 	--sl-color-white: #151719;
 	--sl-color-gray-1: #292e32;
 	--sl-color-gray-2: #4b555d;
@@ -38,7 +38,7 @@
 	--hp-warning: #8a6500;
 	--hp-danger: #b42318;
 	--hp-state: #18794e;
-	--hp-trust: #087da8;
+	--hp-trust: #006ae6;
 	--hp-border: #d7dce0;
 }
 
