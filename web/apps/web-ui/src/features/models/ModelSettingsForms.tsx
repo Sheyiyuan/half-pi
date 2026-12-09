@@ -1,6 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import type {
-  FaceModelUpsert, FaceProviderAdapter, FaceProviderUpsert, FaceReasoningEffort, FaceReasoningLevel, FaceSDKState,
+  FaceDiscoveredModel, FaceModelUpsert, FaceProviderAdapter, FaceProviderModelsResult, FaceProviderUpsert,
+  FaceReasoningEffort, FaceReasoningLevel, FaceSDKState,
 } from "@half-pi/face-web-sdk";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -124,27 +125,35 @@ export function ProviderForm({ provider, presets, disabled, onSave, onCancel }: 
   </form>;
 }
 
-export function ModelForm({ model, providers, presets, disabled, onSave, onCancel }: FormProps<Omit<FaceModelUpsert, "request_id">> & {
+export function ModelForm({ model, providers, presets, initialDraft, discoveredByProvider, onDiscoverModels, disabled, onSave, onCancel }: FormProps<Omit<FaceModelUpsert, "request_id">> & {
   model?: Catalog["models"][number];
   providers: Catalog["providers"];
   presets?: OfficialCatalog;
+  initialDraft?: FaceDiscoveredModel;
+  discoveredByProvider?: ReadonlyMap<string, FaceProviderModelsResult>;
+  onDiscoverModels?: (providerName: string) => Promise<FaceProviderModelsResult | undefined>;
 }) {
-  const [providerName, setProviderName] = useState(model?.provider ?? providers[0]?.name ?? "");
+  const initial = model ?? initialDraft;
+  const [providerName, setProviderName] = useState(initial?.provider ?? providers[0]?.name ?? "");
   const [presetId, setPresetId] = useState("");
-  const [id, setId] = useState(model?.id ?? "");
-  const [name, setName] = useState(model?.name ?? "");
-  const [window, setWindow] = useState(model?.context_window?.toString() ?? "");
-  const [maxTokens, setMaxTokens] = useState(model?.max_tokens?.toString() ?? "");
-  const [tierInput, setTierInput] = useState(model?.context_window_options?.join(", ") ?? "");
-  const [supportsReasoning, setSupportsReasoning] = useState(model?.supports_reasoning ?? false);
-  const [levels, setLevels] = useState<readonly FaceReasoningLevel[]>(model?.reasoning_levels ?? []);
-  const [defaultEffort, setDefaultEffort] = useState<FaceReasoningEffort>(model?.default_reasoning_effort ?? "");
+  const [id, setId] = useState(initial?.id ?? "");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [window, setWindow] = useState(model?.context_window.toString() ?? tokenInput(initialDraft?.context_window));
+  const [maxTokens, setMaxTokens] = useState(model?.max_tokens.toString() ?? tokenInput(initialDraft?.max_tokens));
+  const [tierInput, setTierInput] = useState(initial?.context_window_options?.join(", ") ?? "");
+  const [supportsReasoning, setSupportsReasoning] = useState(initial?.supports_reasoning ?? false);
+  const [levels, setLevels] = useState<readonly FaceReasoningLevel[]>(initial?.reasoning_levels ?? []);
+  const [defaultEffort, setDefaultEffort] = useState<FaceReasoningEffort>(initial?.default_reasoning_effort ?? "");
   const [makeDefault, setMakeDefault] = useState(false);
   const fieldId = useId();
   const tierHelpId = `${fieldId}-tier-help`;
 
-  const adapter = providers.find(provider => provider.name === providerName)?.adapter;
-  const officialModels = presets?.models.filter(item => item.provider === adapter || item.provider === providerName) ?? [];
+  const selectedProvider = providers.find(provider => provider.name === providerName);
+  const canDiscover = Boolean(onDiscoverModels && selectedProvider?.api_key_set);
+  const officialModels = presets?.models.filter(item => item.provider === selectedProvider?.adapter || item.provider === providerName) ?? [];
+  const officialIDs = new Set(officialModels.map(item => item.id));
+  const discovery = discoveredByProvider?.get(providerName);
+  const liveModels = discovery?.models.filter(item => !officialIDs.has(item.id)) ?? [];
   const contextWindow = Number(window);
   const tiers = tierInput.trim() ? tierInput.split(/[,，]/).map(parseContextTier) : [];
   const validTiers = tiers.filter((size): size is number => size !== undefined).sort((a, b) => a - b);
@@ -155,12 +164,12 @@ export function ModelForm({ model, providers, presets, disabled, onSave, onCance
 
   function fillPreset(nextId: string) {
     setPresetId(nextId);
-    const preset = officialModels.find(item => presetValue(item) === nextId);
+    const preset = [...officialModels, ...liveModels].find(item => presetValue(item) === nextId);
     if (!preset) return;
     setId(preset.id);
     setName(preset.name);
-    setWindow(String(preset.context_window));
-    setMaxTokens(String(preset.max_tokens));
+    setWindow(tokenInput(preset.context_window));
+    setMaxTokens(tokenInput(preset.max_tokens));
     setTierInput((preset.context_window_options ?? []).join(", "));
     setSupportsReasoning(preset.supports_reasoning);
     setLevels(preset.reasoning_levels ?? []);
@@ -205,17 +214,25 @@ export function ModelForm({ model, providers, presets, disabled, onSave, onCance
             </SelectContent>
           </Select>
         </div>
-        {!model && officialModels.length > 0 && <div className={fieldClass}>
+        {!model && (officialModels.length > 0 || canDiscover) && <div className={fieldClass}>
           <label htmlFor={`${fieldId}-preset`}>从预设填充</label>
-          <Select value={presetId || customPreset} disabled={disabled} onValueChange={value => fillPreset(value === customPreset ? "" : value)}>
-            <SelectTrigger id={`${fieldId}-preset`} className={triggerClass}><SelectValue /></SelectTrigger>
-            <SelectContent>
-              <SelectItem value={customPreset}>自定义模型（手动填写）</SelectItem>
-              {officialModels.map(preset => <SelectItem key={presetValue(preset)} value={presetValue(preset)}>
-                {displayText(preset.display_name)} · {displayText(preset.id)}
-              </SelectItem>)}
-            </SelectContent>
-          </Select>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Select value={presetId || customPreset} disabled={disabled} onValueChange={value => fillPreset(value === customPreset ? "" : value)}>
+              <SelectTrigger id={`${fieldId}-preset`} className={`${triggerClass} min-w-0 flex-1`}><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value={customPreset}>自定义模型（手动填写）</SelectItem>
+                {officialModels.map(preset => <SelectItem key={presetValue(preset)} value={presetValue(preset)}>
+                  {displayText(preset.display_name)} · {displayText(preset.id)}
+                </SelectItem>)}
+                {liveModels.map(preset => <SelectItem key={presetValue(preset)} value={presetValue(preset)}>
+                  实时 · {displayText(preset.display_name)} · {displayText(preset.id)}
+                </SelectItem>)}
+              </SelectContent>
+            </Select>
+            {onDiscoverModels && <Button variant="quiet" size="sm" disabled={disabled || !canDiscover}
+              onClick={() => void onDiscoverModels(providerName)}>从提供商实时拉取</Button>}
+          </div>
+          {discovery && <Badge variant="secondary" role="status">已实时拉取 {discovery.models.length} 个模型</Badge>}
         </div>}
         <div className={fieldClass}>
           <label htmlFor={`${fieldId}-model-id`}>模型 ID</label>
@@ -284,8 +301,12 @@ export function ModelForm({ model, providers, presets, disabled, onSave, onCance
   </form>;
 }
 
-function presetValue(preset: OfficialCatalog["models"][number]) {
+function presetValue(preset: Pick<FaceDiscoveredModel, "provider" | "id">) {
   return JSON.stringify([preset.provider, preset.id]);
+}
+
+function tokenInput(value = 0) {
+  return value > 0 ? String(value) : "";
 }
 
 function FormActions({ onCancel, disabled }: { onCancel: () => void; disabled?: boolean }) {

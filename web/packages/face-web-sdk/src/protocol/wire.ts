@@ -168,6 +168,9 @@ export type FaceProviderDelete = Infer<typeof FaceProviderDelete>;
 export const FaceProviderTest = object({ request_id: nonempty, name: str, model_id: optional(str) });
 export type FaceProviderTest = Infer<typeof FaceProviderTest>;
 
+export const FaceProviderModels = object({ request_id: nonempty, name: str });
+export type FaceProviderModels = Infer<typeof FaceProviderModels>;
+
 const modelFields = {
   id: str, name: str, provider: str,
 };
@@ -246,7 +249,7 @@ export const FaceOfficialProviderPreset = object({
 });
 export type FaceOfficialProviderPreset = Infer<typeof FaceOfficialProviderPreset>;
 
-export const FaceOfficialModelPreset = object({
+const modelPresetFields = {
   ...modelFields,
   display_name: str,
   context_window: uint,
@@ -257,8 +260,16 @@ export const FaceOfficialModelPreset = object({
   reasoning_levels: optional(array(FaceReasoningLevel)),
   default_reasoning_effort: optional(FaceReasoningEffort),
   doc_url: optional(str),
-});
+};
+
+export const FaceOfficialModelPreset = object(modelPresetFields);
 export type FaceOfficialModelPreset = Infer<typeof FaceOfficialModelPreset>;
+
+export const FaceDiscoveredModel = object({ ...modelPresetFields, already_configured: optional(bool) });
+export type FaceDiscoveredModel = Infer<typeof FaceDiscoveredModel>;
+
+export const FaceProviderModelsResult = object({ provider: str, models: array(FaceDiscoveredModel) });
+export type FaceProviderModelsResult = Infer<typeof FaceProviderModelsResult>;
 
 export const FaceOfficialCatalog = object({
   updated_at: nonempty,
@@ -588,7 +599,7 @@ export const FaceWorkList = object({
 });
 export type FaceWorkList = Infer<typeof FaceWorkList>;
 
-export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set');
+export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set');
 export type FaceOperation = Infer<typeof FaceOperation>;
 
 export const FaceAccepted = object({
@@ -1517,6 +1528,7 @@ export const commandSchemas = {
   'face.project.list': FaceProjectList,
   'face.project.upsert': FaceProjectUpsert,
   'face.provider.delete': FaceProviderDelete,
+  'face.provider.models': FaceProviderModels,
   'face.provider.test': FaceProviderTest,
   'face.provider.upsert': FaceProviderUpsert,
   'face.report.list': FaceReportList,
@@ -1581,6 +1593,7 @@ export const resultSchemas = {
   'project.list': FaceProjectListResult,
   'project.upsert': FaceProject,
   'provider.delete': object({}),
+  'provider.models': FaceProviderModelsResult,
   'provider.test': FaceProviderTestResult,
   'provider.upsert': FaceProviderView,
   'report.list': FaceReportListResult,

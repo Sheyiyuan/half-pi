@@ -5,7 +5,21 @@ import { ModelSettingsView } from "../features/models/ModelSettingsView";
 import { formatContextK, parseContextTier } from "../features/models/modelPresentation";
 import { SDKProvider } from "../sdk/SDKProvider";
 import { access, modelCatalog, phaseOnline, sdkFixture } from "./fixture";
-import { FaceCommandError, FaceFeature } from "@half-pi/face-web-sdk";
+import { FaceCommandError, FaceFeature, type FaceDiscoveredModel, type FaceProviderModelsResult } from "@half-pi/face-web-sdk";
+
+const latestModel: FaceDiscoveredModel = {
+  id: "newest", name: "newest", display_name: "Newest Model", provider: "desk",
+  context_window: 65536, max_tokens: 4096, context_window_options: [32768, 65536],
+  supports_reasoning: true, reasoning_levels: ["low", "high"], default_reasoning_effort: "high",
+};
+const discovery: FaceProviderModelsResult = {
+  provider: "desk",
+  models: [
+    latestModel,
+    { ...latestModel, id: "reasoner", name: "reasoner", display_name: "Configured Reasoner" },
+    { ...latestModel, id: "ds-v4-flash", name: "ds-v4-flash", display_name: "DeepSeek Flash", already_configured: true },
+  ],
+};
 
 function setup(canManage: boolean) {
   const catalog = { ...modelCatalog, can_manage: canManage };
@@ -18,6 +32,7 @@ function setup(canManage: boolean) {
     upsertProvider: vi.fn<typeof sdk.models.upsertProvider>(async () => provider),
     deleteProvider: vi.fn<typeof sdk.models.deleteProvider>(async () => {}),
     testProvider: vi.fn<typeof sdk.models.testProvider>(async () => ({ ok: true, latency_ms: 42, message: "connected" })),
+    discoverProviderModels: vi.fn<typeof sdk.models.discoverProviderModels>(async () => discovery),
     upsertModel: vi.fn<typeof sdk.models.upsertModel>(async () => model),
     deleteModel: vi.fn<typeof sdk.models.deleteModel>(async () => {}),
     setDefaultModel: vi.fn<typeof sdk.models.setDefaultModel>(async () => ({ ...model, is_default: true })),
@@ -106,6 +121,67 @@ test("shows provider test latency, safe failure text and localized conflict", as
   models.deleteProvider.mockRejectedValueOnce(new FaceCommandError("conflict", false));
   await user.click(screen.getByRole("button", { name: "删除" }));
   expect(screen.getByRole("alert")).toHaveTextContent(/当前配置存在冲突/);
+});
+
+test("discovers provider models, marks configured entries and opens an editable draft to save", async () => {
+  const { models, user } = setup(true);
+  await user.click(screen.getByRole("tab", { name: "提供商" }));
+  await user.click(screen.getByRole("button", { name: "拉取模型" }));
+  expect(models.discoverProviderModels).toHaveBeenCalledWith("desk");
+  expect(await screen.findByText("共发现 3 个模型")).toBeVisible();
+  const discovered = within(screen.getByRole("list", { name: "实时发现的模型" }));
+  expect(discovered.getAllByText("已添加")).toHaveLength(2);
+  const latest = within(discovered.getByText("Newest Model").closest("li")!);
+  expect(latest.getByText("newest")).toBeVisible();
+  expect(latest.getByText("支持思考")).toBeVisible();
+  expect(latest.getByText("上下文 64K")).toBeVisible();
+  await user.click(latest.getByRole("button", { name: "添加" }));
+
+  expect(screen.getByRole("tab", { name: "模型", selected: true })).toBeVisible();
+  const form = within(screen.getByRole("form", { name: "添加模型" }));
+  expect(form.getByLabelText("模型 ID")).toHaveValue(latestModel.id);
+  expect(form.getByLabelText("模型 ID")).not.toHaveAttribute("readonly");
+  expect(form.getByLabelText("模型名称")).toHaveValue(latestModel.name);
+  expect(form.getByLabelText("提供商")).toHaveTextContent("desk");
+  expect(form.getByLabelText("上下文大小")).toHaveValue(65536);
+  expect(form.getByLabelText("最大输出 Token")).toHaveValue(4096);
+  expect(form.getByLabelText("支持思考")).toBeChecked();
+  await user.click(form.getByRole("button", { name: "保存" }));
+  expect(models.upsertModel).toHaveBeenCalledWith(expect.objectContaining({
+    id: latestModel.id, name: latestModel.name, provider: "desk", context_window: 65536, max_tokens: 4096,
+    context_window_options: [32768, 65536], supports_reasoning: true, reasoning_levels: ["low", "high"], default_reasoning_effort: "high",
+  }));
+  expect(screen.queryByRole("form", { name: "添加模型" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "添加模型" }));
+  expect(screen.getByLabelText("模型 ID")).toHaveValue("");
+});
+
+test("fetches live presets from the add form and fills a new model while preserving official presets", async () => {
+  const { models, user } = setup(true);
+  await user.click(screen.getByRole("button", { name: "添加模型" }));
+  const form = within(screen.getByRole("form", { name: "添加模型" }));
+  await user.click(form.getByRole("button", { name: "从提供商实时拉取" }));
+  expect(models.discoverProviderModels).toHaveBeenCalledWith("desk");
+  expect(await form.findByText("已实时拉取 3 个模型")).toBeVisible();
+  await user.click(form.getByLabelText("从预设填充"));
+  expect(screen.getAllByRole("option", { name: /DeepSeek Flash/ })).toHaveLength(1);
+  expect(screen.getByRole("option", { name: "DeepSeek Flash · ds-v4-flash" })).toBeVisible();
+  await user.click(screen.getByRole("option", { name: "实时 · Newest Model · newest" }));
+  expect(form.getByLabelText("模型 ID")).toHaveValue(latestModel.id);
+  expect(form.getByLabelText("模型名称")).toHaveValue(latestModel.name);
+  expect(form.getByLabelText("上下文大小")).toHaveValue(65536);
+  expect(form.getByLabelText("最大输出 Token")).toHaveValue(4096);
+  expect(form.getByLabelText("上下文上限（Mind 压缩预算）")).toHaveValue("32768, 65536");
+  expect(form.getByLabelText("支持思考")).toBeChecked();
+  expect(form.getByLabelText("低")).toBeChecked();
+  expect(form.getByLabelText("高")).toBeChecked();
+  expect(form.getByLabelText("默认思考强度")).toHaveTextContent(/^高$/);
+  expect(models.upsertModel).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("tab", { name: "提供商" }));
+  expect(screen.getByText("共发现 3 个模型")).toBeVisible();
+  expect(models.discoverProviderModels).toHaveBeenCalledOnce();
+  await user.click(screen.getByRole("button", { name: "收起" }));
+  expect(screen.queryByRole("list", { name: "实时发现的模型" })).not.toBeInTheDocument();
 });
 
 test("adds and edits a reasoning model, preserves capabilities and sets default or deletes", async () => {

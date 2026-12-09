@@ -22,6 +22,17 @@ const (
 	FaceOperationConversationSettingsSet FaceOperation = "conversation.settings.set"
 )
 
+const (
+	// TypeFaceProviderModels 标识实时发现提供商模型的命令。
+	TypeFaceProviderModels = "face.provider.models"
+
+	// FaceOperationProviderModels 标识实时发现提供商模型的操作。
+	FaceOperationProviderModels FaceOperation = "provider.models"
+
+	// MaxFaceProviderDiscoveredModels 是一次实时发现可返回的模型数量上限。
+	MaxFaceProviderDiscoveredModels = 200
+)
+
 // FaceModelList 请求当前提供商和模型目录。
 type FaceModelList struct {
 	RequestID string `json:"request_id"`
@@ -89,6 +100,35 @@ type FaceProviderTestResult struct {
 	OK        bool   `json:"ok"`
 	LatencyMS int64  `json:"latency_ms"`
 	Message   string `json:"message"`
+}
+
+// FaceProviderModels 请求从指定提供商实时拉取可用模型列表。
+type FaceProviderModels struct {
+	RequestID string `json:"request_id"`
+	Name      string `json:"name"`
+}
+
+// FaceDiscoveredModel 是从提供商实时发现并与官方目录合并后的模型元数据。
+type FaceDiscoveredModel struct {
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	DisplayName            string   `json:"display_name"`
+	Provider               string   `json:"provider"`
+	ContextWindow          int      `json:"context_window"`
+	MaxTokens              int      `json:"max_tokens"`
+	ContextWindowOptions   []int    `json:"context_window_options,omitempty"`
+	LongContextThreshold   int      `json:"long_context_threshold,omitempty"`
+	SupportsReasoning      bool     `json:"supports_reasoning"`
+	ReasoningLevels        []string `json:"reasoning_levels,omitempty"`
+	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty"`
+	DocURL                 string   `json:"doc_url,omitempty"`
+	AlreadyConfigured      bool     `json:"already_configured,omitempty"`
+}
+
+// FaceProviderModelsResult 返回提供商实时发现的模型列表。
+type FaceProviderModelsResult struct {
+	Provider string                `json:"provider"`
+	Models   []FaceDiscoveredModel `json:"models"`
 }
 
 // FaceModelUpsert 创建或替换模型设置，可同时设为默认。

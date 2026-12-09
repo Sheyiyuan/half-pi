@@ -16,7 +16,7 @@ import (
 // IsFaceCommandType 判断消息类型是否为 Face 发往 Mind 的 command。
 func IsFaceCommandType(typ string) bool {
 	switch typ {
-	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest,
+	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest, TypeFaceProviderModels,
 		TypeFaceModelUpsert, TypeFaceModelDelete, TypeFaceModelDefaultSet, TypeFaceConversationSettingsSet,
 		TypeFaceProjectList, TypeFaceProjectUpsert, TypeFaceProjectDelete, TypeFaceSettingsGet, TypeFaceSettingsSet,
 		TypeFaceChat, TypeFaceChatCancel,
@@ -57,7 +57,7 @@ func IsFaceMessageType(typ string) bool {
 func ValidateFacePayload(typ string, payload json.RawMessage) error {
 	var err error
 	switch typ {
-	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest,
+	case TypeFaceModelList, TypeFaceProviderUpsert, TypeFaceProviderDelete, TypeFaceProviderTest, TypeFaceProviderModels,
 		TypeFaceModelUpsert, TypeFaceModelDelete, TypeFaceModelDefaultSet, TypeFaceConversationSettingsSet:
 		err = validateFaceModelCommand(typ, payload)
 	case TypeFaceChat:
@@ -775,7 +775,7 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		err = validateFaceProjectResult(operation, data)
 	case FaceOperationSettingsGet, FaceOperationSettingsSet:
 		err = validateFaceSettingsResult(data)
-	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest,
+	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest, FaceOperationProviderModels,
 		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet:
 		err = validateFaceModelResult(operation, data)
 	case FaceOperationConversationList:
@@ -2214,7 +2214,7 @@ func validFaceOperation(operation FaceOperation) bool {
 	switch operation {
 	case FaceOperationProjectList, FaceOperationProjectUpsert, FaceOperationProjectDelete, FaceOperationSettingsGet, FaceOperationSettingsSet:
 		return true
-	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest,
+	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest, FaceOperationProviderModels,
 		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet,
 		FaceOperationChat, FaceOperationChatCancel, FaceOperationConversationList,
 		FaceOperationChatStreamGet, FaceOperationChatReceiptGet, FaceOperationCapabilitiesGet,

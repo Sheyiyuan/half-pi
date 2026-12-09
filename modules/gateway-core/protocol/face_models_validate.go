@@ -8,6 +8,8 @@ import (
 	"strings"
 )
 
+const maxDiscoveredModelInteger = 1<<53 - 1
+
 // ValidFaceReasoningEffort 校验会话允许的推理强度。
 func ValidFaceReasoningEffort(effort string) bool {
 	switch effort {
@@ -64,6 +66,15 @@ func validateFaceModelCommand(typ string, data json.RawMessage) error {
 		requestID = v.RequestID
 		if !validModelLabel(v.Name) || (v.ModelID != "" && !validModelLabel(v.ModelID)) {
 			return fmt.Errorf("invalid provider name or model_id")
+		}
+	case TypeFaceProviderModels:
+		var v FaceProviderModels
+		if err := decodeFacePayload(data, &v); err != nil {
+			return err
+		}
+		requestID = v.RequestID
+		if !validModelLabel(v.Name) {
+			return fmt.Errorf("invalid provider name")
 		}
 	case TypeFaceModelUpsert:
 		var v FaceModelUpsert
@@ -252,6 +263,8 @@ func validateFaceModelResult(operation FaceOperation, data json.RawMessage) erro
 		if v.LatencyMS < 0 || v.Message == "" || len(v.Message) > 1024 {
 			return fmt.Errorf("invalid provider test result")
 		}
+	case FaceOperationProviderModels:
+		return validateFaceProviderModelsResult(data)
 	case FaceOperationConversationSettingsSet:
 		var v FaceConversationSettingsResult
 		if err := decodeFacePayload(data, &v); err != nil {
@@ -270,6 +283,71 @@ func validateFaceModelResult(operation FaceOperation, data json.RawMessage) erro
 		}
 		if strings.TrimSpace(string(data)) == "null" {
 			return fmt.Errorf("delete result must be an object")
+		}
+	}
+	return nil
+}
+
+func validateFaceProviderModelsResult(data json.RawMessage) error {
+	var v struct {
+		Provider string            `json:"provider"`
+		Models   []json.RawMessage `json:"models"`
+	}
+	if err := decodeFacePayload(data, &v); err != nil {
+		return err
+	}
+	if err := requireJSONFields(data, "provider", "models"); err != nil {
+		return err
+	}
+	if !validModelLabel(v.Provider) || v.Models == nil || len(v.Models) > MaxFaceProviderDiscoveredModels {
+		return fmt.Errorf("invalid provider model list")
+	}
+	seen := make(map[string]bool, len(v.Models))
+	for _, raw := range v.Models {
+		var m FaceDiscoveredModel
+		if err := decodeFacePayload(raw, &m); err != nil {
+			return err
+		}
+		if err := validateModelOptionTypes(raw); err != nil {
+			return err
+		}
+		if err := validateDiscoveredModelJSON(raw); err != nil {
+			return err
+		}
+		if !validModelLabel(m.DisplayName) || m.Provider != v.Provider || m.LongContextThreshold < 0 || seen[m.ID] {
+			return fmt.Errorf("invalid discovered model metadata")
+		}
+		if int64(m.ContextWindow) > maxDiscoveredModelInteger || int64(m.MaxTokens) > maxDiscoveredModelInteger ||
+			int64(m.LongContextThreshold) > maxDiscoveredModelInteger {
+			return fmt.Errorf("discovered model limits exceed the supported integer range")
+		}
+		for _, size := range m.ContextWindowOptions {
+			if int64(size) > maxDiscoveredModelInteger {
+				return fmt.Errorf("discovered model context_window_options exceed the supported integer range")
+			}
+		}
+		if err := validateModelFields(m.ID, m.Name, m.Provider, nil, m.ReasoningLevels, m.DefaultReasoningEffort,
+			m.ContextWindowOptions, m.ContextWindow, m.MaxTokens, 0, m.SupportsReasoning); err != nil {
+			return err
+		}
+		seen[m.ID] = true
+	}
+	return nil
+}
+
+func validateDiscoveredModelJSON(data json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	for _, name := range []string{"id", "name", "display_name", "provider", "context_window", "max_tokens", "supports_reasoning"} {
+		if _, ok := fields[name]; !ok {
+			return fmt.Errorf("%s is required", name)
+		}
+	}
+	for _, value := range fields {
+		if string(value) == "null" {
+			return fmt.Errorf("discovered model fields must not be null")
 		}
 	}
 	return nil

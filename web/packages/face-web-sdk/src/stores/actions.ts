@@ -568,6 +568,11 @@ export class ModelsActions {
     return this.engine.data("provider.test", { name, model_id: modelId });
   };
 
+  readonly discoverProviderModels = async (name: string) => {
+    this.engine.ready("face:models:manage", F.Models);
+    return this.engine.data("provider.models", { name });
+  };
+
   readonly upsertModel = (input: Omit<FaceModelUpsert, "request_id">) =>
     this.mutate(() => this.engine.data("model.upsert", input));
 

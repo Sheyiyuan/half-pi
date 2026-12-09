@@ -22,7 +22,7 @@ import (
 func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentity, env protocol.Envelope) {
 	switch env.Type {
 	case protocol.TypeFaceModelList, protocol.TypeFaceProviderUpsert, protocol.TypeFaceProviderDelete,
-		protocol.TypeFaceProviderTest, protocol.TypeFaceModelUpsert, protocol.TypeFaceModelDelete,
+		protocol.TypeFaceProviderTest, protocol.TypeFaceProviderModels, protocol.TypeFaceModelUpsert, protocol.TypeFaceModelDelete,
 		protocol.TypeFaceModelDefaultSet, protocol.TypeFaceConversationSettingsSet:
 		g.handleModelCommand(state, identity, env)
 	case protocol.TypeFaceProjectList, protocol.TypeFaceProjectUpsert, protocol.TypeFaceProjectDelete:

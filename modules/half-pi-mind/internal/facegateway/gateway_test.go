@@ -26,6 +26,7 @@ func (gatewayTestLLM) Chat(context.Context, *llm.LLMRequest) (*llm.LLMResponse, 
 type gatewayFixture struct {
 	gateway       *Gateway
 	store         *store.Store
+	databasePath  string
 	hub           *hub.Hub
 	authority     *remoteexec.Authority
 	tasks         *remoteexec.TaskService
@@ -39,7 +40,8 @@ func newGatewayFixture(t *testing.T, queueSize int) *gatewayFixture {
 
 func newGatewayFixtureWithProvider(t *testing.T, queueSize int, provider llm.Provider) *gatewayFixture {
 	t.Helper()
-	db, err := store.New(filepath.Join(t.TempDir(), "gateway.db"))
+	databasePath := filepath.Join(t.TempDir(), "gateway.db")
+	db, err := store.New(databasePath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +76,7 @@ func newGatewayFixtureWithProvider(t *testing.T, queueSize int, provider llm.Pro
 		_ = db.Close()
 	})
 	return &gatewayFixture{
-		gateway: gateway, store: db, hub: h, authority: authority,
+		gateway: gateway, store: db, databasePath: databasePath, hub: h, authority: authority,
 		tasks: tasks, approvals: approvals, conversations: manager,
 	}
 }

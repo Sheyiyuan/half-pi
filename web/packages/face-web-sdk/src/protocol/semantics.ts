@@ -335,6 +335,7 @@ const commandChecks: CommandChecks = {
       !controlRune.test(apiKey) && (!apiKey || (!edgeWhitespace.test(apiKey) && !v.clear_api_key));
   },
   "face.provider.delete": v => validModelLabel(v.name),
+  "face.provider.models": v => validModelLabel(v.name),
   "face.provider.test": v => validModelLabel(v.name) && validOptionalLabel(v.model_id),
   "face.model.upsert": validModelFields,
   "face.model.delete": v => validModelLabel(v.id),
@@ -396,6 +397,8 @@ const checks: Checks = {
   "model.upsert": validModelFields,
   "model.default.set": validModelFields,
   "provider.upsert": validProviderView,
+  "provider.models": v => validModelLabel(v.provider) && v.models.length <= 200 && unique(v.models.map(m => m.id)) &&
+    v.models.every(m => validModelLabel(m.display_name) && m.provider === v.provider && validModelFields(m)),
   "provider.test": v => !!v.message && utf8Bytes(v.message) <= 1024,
   "project.list": v => v.projects.every(validProject),
   "project.upsert": validProject,

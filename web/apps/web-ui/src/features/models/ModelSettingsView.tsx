@@ -1,6 +1,8 @@
-import { Plus, RefreshCw, X } from "lucide-react";
+import { Download, Plus, RefreshCw, X } from "lucide-react";
 import { useState } from "react";
-import type { FaceModelUpsert, FaceProviderTestResult, FaceProviderUpsert, FaceSDKState } from "@half-pi/face-web-sdk";
+import type {
+  FaceDiscoveredModel, FaceModelUpsert, FaceProviderModelsResult, FaceProviderTestResult, FaceProviderUpsert, FaceSDKState,
+} from "@half-pi/face-web-sdk";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
@@ -39,10 +41,11 @@ export function ModelsSettingsPanel({ initialEditModelId }: { initialEditModelId
   const operation = useOperation();
   const disabled = operation.busy || !ready(state);
   const [tab, setTab] = useState<Tab>("models");
-  const [editing, setEditing] = useState<{ tab: Tab; id?: string } | undefined>(
+  const [editing, setEditing] = useState<{ tab: Tab; id?: string; draftModel?: FaceDiscoveredModel } | undefined>(
     initialEditModelId ? { tab: "models", id: initialEditModelId } : undefined,
   );
   const [probes, setProbes] = useState<ReadonlyMap<string, FaceProviderTestResult>>(new Map());
+  const [discovered, setDiscovered] = useState<ReadonlyMap<string, FaceProviderModelsResult>>(new Map());
 
   function selectTab(next: Tab) {
     if (tab === next) return;
@@ -57,7 +60,7 @@ export function ModelsSettingsPanel({ initialEditModelId }: { initialEditModelId
   async function saveProvider(input: Omit<FaceProviderUpsert, "request_id">) {
     const saved = await operation.run(() => sdk.models.upsertProvider(input));
     if (saved) {
-      forgetProbe(saved.name);
+      forgetProviderResults(saved.name);
       setEditing(undefined);
     }
   }
@@ -70,10 +73,30 @@ export function ModelsSettingsPanel({ initialEditModelId }: { initialEditModelId
     });
   }
 
+  function forgetProviderResults(name: string) {
+    forgetProbe(name);
+    setDiscovered(previous => {
+      const next = new Map(previous);
+      next.delete(name);
+      return next;
+    });
+  }
+
   async function testProvider(name: string) {
     forgetProbe(name);
     const result = await operation.run(() => sdk.models.testProvider(name));
     if (result) setProbes(previous => new Map(previous).set(name, result));
+  }
+
+  async function discoverProviderModels(name: string) {
+    const result = await operation.run(() => sdk.models.discoverProviderModels(name));
+    if (result) setDiscovered(previous => new Map(previous).set(name, result));
+    return result;
+  }
+
+  function addDiscoveredModel(model: FaceDiscoveredModel) {
+    setEditing({ tab: "models", draftModel: model });
+    setTab("models");
   }
 
   const editModel = editing?.tab === "models" && catalog?.models.find(item => item.id === editing.id);
@@ -110,6 +133,7 @@ export function ModelsSettingsPanel({ initialEditModelId }: { initialEditModelId
           </div>}
           {canManage && editing?.tab === "models" && (!editing.id || editModel) && catalog.providers.length > 0 &&
             <ModelForm key={editing.id ?? ""} model={editModel || undefined} providers={catalog.providers} presets={catalog.presets} disabled={disabled}
+              initialDraft={editing.draftModel} discoveredByProvider={discovered} onDiscoverModels={discoverProviderModels}
               onSave={saveModel} onCancel={() => setEditing(undefined)} />}
           {!catalog.models.length && <p className={emptyClass}>暂无已配置的模型</p>}
           <ul className="grid list-none gap-2" aria-label="模型列表">
@@ -156,10 +180,12 @@ export function ModelsSettingsPanel({ initialEditModelId }: { initialEditModelId
           <ul className="grid list-none gap-2" aria-label="提供商列表">
             {catalog.providers.map(provider => <ProviderRecord key={provider.name} provider={provider} canManage={canManage}
               disabled={disabled} probe={probes.get(provider.name)} onTest={() => void testProvider(provider.name)}
+              discovered={discovered.get(provider.name)} configuredModels={catalog.models}
+              onDiscover={() => discoverProviderModels(provider.name)} onAddModel={addDiscoveredModel}
               onEdit={() => setEditing({ tab: "providers", id: provider.name })}
               onDelete={() => void operation.run(async () => {
                 await sdk.models.deleteProvider(provider.name);
-                forgetProbe(provider.name);
+                forgetProviderResults(provider.name);
                 if (editing?.tab === "providers" && editing.id === provider.name) setEditing(undefined);
               })} />)}
           </ul>
@@ -169,15 +195,24 @@ export function ModelsSettingsPanel({ initialEditModelId }: { initialEditModelId
   </div>;
 }
 
-function ProviderRecord({ provider, canManage, disabled, probe, onTest, onEdit, onDelete }: {
+function ProviderRecord({ provider, canManage, disabled, probe, discovered, configuredModels, onTest, onDiscover, onAddModel, onEdit, onDelete }: {
   provider: Catalog["providers"][number];
   canManage: boolean;
   disabled: boolean;
   probe?: FaceProviderTestResult;
+  discovered?: FaceProviderModelsResult;
+  configuredModels: Catalog["models"];
   onTest: () => void;
+  onDiscover: () => Promise<FaceProviderModelsResult | undefined>;
+  onAddModel: (model: FaceDiscoveredModel) => void;
   onEdit: () => void;
   onDelete: () => void;
 }) {
+  const [collapsed, setCollapsed] = useState(false);
+  const canDiscover = canManage && provider.api_key_set;
+  const expanded = canDiscover && Boolean(discovered) && !collapsed;
+  const configuredModelKeys = new Set(configuredModels.filter(m => m.provider === provider.name).flatMap(m => [m.id, m.name]));
+
   return <li className={recordClass}>
     <div className={actionsClass}>
       <h3 className="text-sm font-semibold">{displayText(provider.name)}</h3>
@@ -189,6 +224,9 @@ function ProviderRecord({ provider, canManage, disabled, probe, onTest, onEdit, 
     <p className="mt-1 mb-2 text-xs text-hp-text-secondary"><code>{displayText(provider.base_url)}</code></p>
     <div className={actionsClass}>
       <Button variant="quiet" size="sm" disabled={disabled || !canManage} onClick={onTest}>测试连通</Button>
+      {canDiscover && <Button variant="quiet" size="sm" disabled={disabled} aria-expanded={expanded} onClick={async () => {
+        if (await onDiscover()) setCollapsed(false);
+      }}><Download size={16} aria-hidden="true" />拉取模型</Button>}
       {canManage && <>
         <Button variant="quiet" size="sm" disabled={disabled} onClick={onEdit}>编辑</Button>
         <Button variant="destructive" size="sm" disabled={disabled} onClick={onDelete}>删除</Button>
@@ -197,5 +235,31 @@ function ProviderRecord({ provider, canManage, disabled, probe, onTest, onEdit, 
         {probe.ok ? `连通正常 · ${probe.latency_ms} ms` : displayText(probe.message)}
       </Badge>}
     </div>
+    {expanded && discovered && <div className="mt-2 border-t border-border pt-2">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-sm font-medium" role="status">共发现 {discovered.models.length} 个模型</p>
+        <Button variant="quiet" size="sm" onClick={() => setCollapsed(true)}>收起</Button>
+      </div>
+      {discovered.models.length ? <ul className="grid list-none divide-y divide-border" aria-label="实时发现的模型">
+        {discovered.models.map(model => {
+          const configured = model.already_configured || configuredModelKeys.has(model.id);
+          return <li key={model.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
+            <div className="min-w-0">
+              <div className={actionsClass}>
+                <span className="text-sm font-medium">{displayText(model.display_name)}</span>
+                {model.supports_reasoning && <Badge variant="secondary">支持思考</Badge>}
+              </div>
+              <div className="flex flex-wrap gap-x-2 text-xs text-muted-foreground">
+                {model.display_name !== model.id && <code>{displayText(model.id)}</code>}
+                {model.context_window > 0 && <span>上下文 {formatContextK(model.context_window)}</span>}
+                {model.max_tokens > 0 && <span>最大输出 {model.max_tokens.toLocaleString("zh-CN")}</span>}
+              </div>
+            </div>
+            {configured ? <Badge variant="secondary">已添加</Badge> :
+              <Button variant="default" size="sm" disabled={disabled} onClick={() => onAddModel(model)}>添加</Button>}
+          </li>;
+        })}
+      </ul> : <p className={emptyClass}>未发现可用模型</p>}
+    </div>}
   </li>;
 }

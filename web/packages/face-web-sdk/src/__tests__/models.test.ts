@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commandPath, createFaceWebSDK, FaceFeature as F, validateCommand, validateResultData, validateServerMessage,
-  type FaceModelListResult, type FaceModelView, type FaceProviderView, type FaceWebSDK,
+  type FaceModelListResult, type FaceModelView, type FaceProviderModelsResult, type FaceProviderView, type FaceWebSDK,
 } from "../index.js";
 import { reduce } from "../stores/reducer.js";
 import { emptyTimeline, initialState, put } from "../stores/state.js";
@@ -14,6 +14,11 @@ const model: FaceModelView = {
   max_tokens: 4096, temperature: 0.6, supports_reasoning: true, reasoning_levels: ["low", "high"], is_default: true,
 };
 const initialCatalog: FaceModelListResult = { providers: [provider], models: [model], default_model_id: model.id, can_manage: true };
+const discovery: FaceProviderModelsResult = { provider: provider.name, models: [{
+  id: "latest-reasoner", name: "latest-reasoner", display_name: "Latest Reasoner", provider: provider.name,
+  context_window: 131072, max_tokens: 4096, context_window_options: [65536, 131072], long_context_threshold: 65536,
+  supports_reasoning: true, reasoning_levels: ["low", "high"], default_reasoning_effort: "high", already_configured: false,
+}] };
 const clients: FaceWebSDK[] = [];
 const eventually = (assertion: () => void) => vi.waitFor(assertion, { interval: 2, timeout: 1000 });
 
@@ -123,6 +128,27 @@ describe("Batch 2B protocol", () => {
     expect(validateResultData("model.delete", { id: "m" })).toBe(false);
   });
 
+  it("strictly validates the provider discovery command and its result", () => {
+    const command = { request_id: "req", name: provider.name };
+    expect(commandPath("face.provider.models")).toBe("provider/models");
+    expect(validateCommand("face.provider.models", command)).toBe(true);
+    expect(validateCommand("face.provider.models", { ...command, name: " desk" })).toBe(false);
+    expect(validateCommand("face.provider.models", { name: provider.name })).toBe(false);
+    expect(validateCommand("face.provider.models", { ...command, api_key: "secret" })).toBe(false);
+    expect(validateServerMessage("face.accepted", { request_id: "req", operation: "provider.models" })).toBe(true);
+    expect(validateResultData("provider.models", discovery)).toBe(true);
+    expect(validateResultData("provider.models", { ...discovery, models: [] })).toBe(true);
+    expect(validateResultData("provider.models", { ...discovery, models: null })).toBe(false);
+    expect(validateResultData("provider.models", { ...discovery, provider: "other" })).toBe(false);
+    const latest = discovery.models[0]!;
+    expect(validateResultData("provider.models", { ...discovery, models: [latest, latest] })).toBe(false);
+    expect(validateResultData("provider.models", { ...discovery, models: Array.from({ length: 201 }, (_, i) => ({ ...latest, id: `model-${i}` })) })).toBe(false);
+    for (const patch of [
+      { display_name: "\t" }, { reasoning_levels: ["extreme"] }, { reasoning_levels: ["high", "high"] },
+      { reasoning_levels: ["low"] }, { long_context_threshold: -1 }, { already_configured: "true" },
+    ]) expect(validateResultData("provider.models", { ...discovery, models: [{ ...latest, ...patch }] })).toBe(false);
+  });
+
   it("validates thinking delta, resume and history limits in UTF-8 bytes", () => {
     const delta = { conversation_id: "conv", request_id: "chat", response_index: 1, seq: 4096, offset: 131068, delta: "𠮷", kind: "thinking" };
     expect(validateServerMessage("face.chat.delta", delta)).toBe(true);
@@ -223,6 +249,24 @@ describe("Model catalog actions", () => {
     await expect(sdk.models.testProvider(provider.name)).rejects.toMatchObject({ code: "not_permitted" });
     await expect(sdk.models.setConversationSettings("conv", { model_id: "" })).rejects.toMatchObject({ code: "not_permitted" });
     expect(transport.sent.some(call => call.type === "face.provider.test" || call.type === "face.conversation.settings.set")).toBe(false);
+  });
+
+  it("discovers a provider's live models with permission and preserves the configured catalog", async () => {
+    const { transport, sdk } = setup();
+    await sdk.connect(credentials);
+    transport.overrides.set("face.provider.models", call => transport.result(call, discovery));
+    await expect(sdk.models.discoverProviderModels(provider.name)).resolves.toEqual(discovery);
+    expect(transport.last("face.provider.models").payload).toEqual({ request_id: expect.any(String), name: provider.name });
+    expect(sdk.getState().modelCatalog).toEqual(initialCatalog);
+    expect(transport.sent.filter(call => call.type === "face.model.list")).toHaveLength(1);
+  });
+
+  it("rejects live discovery without management scope before dispatching a command", async () => {
+    const { transport, sdk } = setup({ ...initialCatalog, can_manage: false });
+    transport.scopes = ["face:sessions:read"];
+    await sdk.connect(credentials);
+    await expect(sdk.models.discoverProviderModels(provider.name)).rejects.toMatchObject({ code: "not_permitted" });
+    expect(transport.sent.some(call => call.type === "face.provider.models")).toBe(false);
   });
 
   it("writes nondefault draft overrides after the first snapshot and before Chat", async () => {

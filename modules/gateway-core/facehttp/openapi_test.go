@@ -75,3 +75,55 @@ func TestOpenAPIWorkspaceCommands(t *testing.T) {
 		t.Errorf("settings.set request schema should require at least one setting: %+v", patch.AnyOf)
 	}
 }
+
+// TestOpenAPIProviderModels 验证实时发现的请求及嵌套结果都出现在模型功能契约中。
+func TestOpenAPIProviderModels(t *testing.T) {
+	type schema struct {
+		Type                 string            `json:"type"`
+		AdditionalProperties *bool             `json:"additionalProperties"`
+		Properties           map[string]schema `json:"properties"`
+		Required             []string          `json:"required"`
+		Items                *schema           `json:"items"`
+		MaxItems             int               `json:"maxItems"`
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				Feature protocol.FaceFeature `json:"x-face-feature"`
+				Result  schema               `json:"x-face-result-data"`
+				Request struct {
+					Content map[string]struct {
+						Schema schema `json:"schema"`
+					} `json:"content"`
+				} `json:"requestBody"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(OpenAPI(), &spec); err != nil {
+		t.Fatal(err)
+	}
+	path, ok := CommandPath(protocol.TypeFaceProviderModels)
+	post := spec.Paths[path].Post
+	if !ok || post.Feature != protocol.FaceFeatureModels {
+		t.Fatalf("missing models.v1 discovery command at %q", path)
+	}
+	request := post.Request.Content["application/json"].Schema
+	if request.Type != "object" || !slices.Equal(request.Required, []string{"request_id", "name"}) ||
+		len(request.Properties) != 2 || request.Properties["request_id"].Type != "string" || request.Properties["name"].Type != "string" {
+		t.Errorf("invalid provider discovery request schema: %+v", request)
+	}
+	result := post.Result
+	if result.Type != "object" || !slices.Equal(result.Required, []string{"provider", "models"}) || result.Properties["provider"].Type != "string" {
+		t.Errorf("invalid provider discovery result schema: %+v", result)
+	}
+	models := result.Properties["models"]
+	if models.Type != "array" || models.MaxItems != protocol.MaxFaceProviderDiscoveredModels || models.Items == nil {
+		t.Fatalf("invalid discovered models schema: %+v", models)
+	}
+	model := models.Items
+	if model.Type != "object" || model.AdditionalProperties == nil || *model.AdditionalProperties ||
+		!slices.Equal(model.Required, []string{"id", "name", "display_name", "provider", "context_window", "max_tokens", "supports_reasoning"}) ||
+		model.Properties["already_configured"].Type != "boolean" || model.Properties["context_window_options"].MaxItems != 16 {
+		t.Errorf("invalid discovered model schema: %+v", model)
+	}
+}

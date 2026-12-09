@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -78,6 +80,33 @@ func (g *Gateway) handleModelCommand(state *connection, identity protocol.FaceId
 			g.sendResult(state, meta, operation, result)
 		}
 		return
+	case protocol.TypeFaceProviderModels:
+		operation = protocol.FaceOperationProviderModels
+		cmd, _ := protocol.DecodePayload[protocol.FaceProviderModels](&env)
+		if !g.sendAccepted(state, meta, operation, 0) {
+			return
+		}
+		discovered, err := modelregistry.New(g.store).Discover(ctx, cmd.Name)
+		// 先验证结果投影，确保审计状态与可交付的结果一致。
+		var response *protocol.Envelope
+		if err == nil {
+			response, err = resultEnvelope(meta, operation, discovered)
+		}
+		audit.TargetType, audit.TargetID = "llm_provider", cmd.Name
+		if err != nil {
+			status, code, message := modelDiscoveryError(err)
+			audit.Status, audit.Code, audit.Message = "failed", string(code), message
+			_ = g.store.AddManagementAudit(audit)
+			g.sendFailedResult(state, meta, status, code, message)
+			return
+		}
+		audit.Message = fmt.Sprintf("discovered %d models", len(discovered.Models))
+		if err := g.store.AddManagementAudit(audit); err != nil {
+			g.sendFailedResult(state, meta, protocol.FaceResultFailed, protocol.FaceErrorInternal, "model discovery audit failed")
+			return
+		}
+		g.enqueue(state, *response)
+		return
 	case protocol.TypeFaceModelUpsert:
 		operation = protocol.FaceOperationModelUpsert
 		cmd, _ := protocol.DecodePayload[protocol.FaceModelUpsert](&env)
@@ -115,6 +144,29 @@ func (g *Gateway) handleModelCommand(state *connection, identity protocol.FaceId
 	}
 	if g.sendAccepted(state, meta, operation, 0) {
 		g.sendResult(state, meta, operation, result)
+	}
+}
+
+func modelDiscoveryError(err error) (protocol.FaceResultStatus, protocol.FaceErrorCode, string) {
+	var missingKey *modelregistry.MissingAPIKeyError
+	var providerErr *llm.ProviderError
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return protocol.FaceResultTimedOut, protocol.FaceErrorTimeout, "provider model discovery timed out"
+	case errors.Is(err, context.Canceled):
+		return protocol.FaceResultCancelled, protocol.FaceErrorCancelled, "provider model discovery cancelled"
+	case errors.As(err, &missingKey):
+		return protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, missingKey.Error()
+	case errors.Is(err, modelregistry.ErrDiscoverUnsupported):
+		return protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, "provider does not support live model discovery"
+	case errors.Is(err, sql.ErrNoRows):
+		return protocol.FaceResultFailed, protocol.FaceErrorInvalidRequest, "provider or model not found"
+	case errors.As(err, &providerErr):
+		return protocol.FaceResultFailed, protocol.FaceErrorInternal, providerErr.Error()
+	case errors.Is(err, llm.ErrResponseByteLimit):
+		return protocol.FaceResultFailed, protocol.FaceErrorInternal, "provider model list exceeded size limit"
+	default:
+		return protocol.FaceResultFailed, protocol.FaceErrorInternal, "provider model discovery failed"
 	}
 }
 

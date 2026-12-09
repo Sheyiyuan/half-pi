@@ -2,10 +2,15 @@ package facegateway
 
 import (
 	"context"
+	"database/sql"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
@@ -13,6 +18,132 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
+
+func TestFaceProviderDiscoveryAuthorizationAndAudit(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	const secret = "fixture-never-echo-discovery-key"
+	const upstreamError = "private provider failure body"
+	const providerName = "live-gemini"
+	var failUpstream atomic.Bool
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.Path != "/v1beta/models" || r.Header.Get("x-goog-api-key") != secret {
+			t.Error("unexpected discovery endpoint or credential header")
+		}
+		if failUpstream.Load() {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, upstreamError+" "+secret)
+			return
+		}
+		_, _ = io.WriteString(w, `{"models":[
+			{"name":"models/new-gemini","displayName":"New Gemini","inputTokenLimit":64000,"outputTokenLimit":1000,"thinking":true,"supportedGenerationMethods":["generateContent"]},
+			{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]},
+			{"name":"models/`+secret+`","supportedGenerationMethods":["generateContent"]}
+		]}`)
+	}))
+	defer server.Close()
+
+	fixture := newGatewayFixture(t, 16)
+	if err := fixture.store.SeedLLMModels(t.Context(), []store.LLMProvider{
+		{Name: providerName, Adapter: "gemini", BaseURL: server.URL + "/v1beta", APIKey: secret},
+	}, []protocol.FaceModelView{
+		{ID: "registered-flash", Name: "gemini-2.5-flash", Provider: providerName, IsDefault: true},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	manager := registerTestChatIdentity(t, fixture, "discovery-admin", protocol.FaceScopeModelsManage)
+	reader := registerTestChatIdentity(t, fixture, "discovery-observer")
+	admin, observer := newGatewayTestConnection(16, manager), newGatewayTestConnection(16, reader)
+	fixture.gateway.mu.Lock()
+	fixture.gateway.connections[admin.peer], fixture.gateway.connections[observer.peer] = admin, observer
+	fixture.gateway.mu.Unlock()
+	discover := func(state *connection, requestID string) {
+		fixture.gateway.HandleFaceMessage(state.peer, commandEnvelope(t, protocol.TypeFaceProviderModels, protocol.FaceProviderModels{
+			RequestID: requestID, Name: providerName,
+		}))
+	}
+	discover(admin, "unnegotiated")
+	if result := nextPayload[protocol.FaceError](t, admin, protocol.TypeFaceError); result.Code != protocol.FaceErrorInvalidRequest {
+		t.Fatalf("unnegotiated discovery = %#v", result)
+	}
+	negotiateModelFeatures(t, fixture, admin, manager, protocol.FaceFeatureModels)
+	negotiateModelFeatures(t, fixture, observer, reader, protocol.FaceFeatureModels)
+	discover(observer, "forbidden")
+	if result := nextPayload[protocol.FaceError](t, observer, protocol.TypeFaceError); result.Code != protocol.FaceErrorForbidden {
+		t.Fatalf("unprivileged discovery = %#v", result)
+	}
+	if requests.Load() != 0 {
+		t.Fatal("unauthorized requests reached the provider")
+	}
+
+	discover(admin, "discovery-success")
+	result := modelCommandResult[protocol.FaceProviderModelsResult](t, admin, protocol.FaceOperationProviderModels, secret)
+	if result.Provider != providerName || len(result.Models) != 2 {
+		t.Fatal("unexpected discovery result provider or model count")
+	}
+	known, live := result.Models[0], result.Models[1]
+	official := modelregistry.LoadOfficialCatalog().Models
+	index := slices.IndexFunc(official, func(p protocol.FaceOfficialModelPreset) bool {
+		return p.Provider == "gemini" && p.ID == "gemini-2.5-flash"
+	})
+	if index < 0 || known.ID != official[index].ID || known.DisplayName != official[index].DisplayName || !known.AlreadyConfigured ||
+		known.ContextWindow != official[index].ContextWindow || known.DefaultReasoningEffort != official[index].DefaultReasoningEffort {
+		t.Fatalf("official model = %#v", known)
+	}
+	if live.ID != "new-gemini" || live.DisplayName != "New Gemini" || live.ContextWindow != 64000 ||
+		live.MaxTokens != 1000 || !live.SupportsReasoning || live.AlreadyConfigured {
+		t.Fatalf("live model = %#v", live)
+	}
+
+	db, err := sql.Open("sqlite", fixture.databasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	assertAudit := func(requestID, wantStatus, wantCode, wantMessage string) {
+		t.Helper()
+		var source, actor, operation, targetType, targetID, targetLabel, status, code, message string
+		err := db.QueryRowContext(t.Context(), `SELECT source, actor, operation, target_type, target_id, target_label, status, code, message
+			FROM management_audits WHERE request_id = ?`, requestID).
+			Scan(&source, &actor, &operation, &targetType, &targetID, &targetLabel, &status, &code, &message)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if source != "face" || actor != manager.ID || operation != protocol.TypeFaceProviderModels ||
+			targetType != "llm_provider" || targetID != providerName || targetLabel != "" ||
+			status != wantStatus || code != wantCode || message != wantMessage {
+			t.Fatal("unexpected management audit projection")
+		}
+	}
+	assertAudit("discovery-success", "succeeded", "", "discovered 2 models")
+	assertFailedResult := func(wantError string) {
+		t.Helper()
+		if accepted := nextPayload[protocol.FaceAccepted](t, admin, protocol.TypeFaceAccepted); accepted.Operation != protocol.FaceOperationProviderModels {
+			t.Fatalf("discovery accepted = %#v", accepted)
+		}
+		failed := nextPayload[protocol.FaceResult](t, admin, protocol.TypeFaceResult)
+		if failed.Status != protocol.FaceResultFailed || failed.ErrorCode != protocol.FaceErrorInternal || failed.Error != wantError || len(failed.Data) != 0 {
+			t.Fatal("unexpected discovery failure projection")
+		}
+	}
+	failUpstream.Store(true)
+	discover(admin, "discovery-provider-failed")
+	assertFailedResult("provider HTTP status 401")
+	assertAudit("discovery-provider-failed", "failed", string(protocol.FaceErrorInternal), "provider HTTP status 401")
+
+	failUpstream.Store(false)
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER reject_discovery_audit BEFORE INSERT ON management_audits
+		WHEN NEW.operation = 'face.provider.models' BEGIN SELECT RAISE(FAIL, 'audit unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	discover(admin, "discovery-audit-failed")
+	assertFailedResult("model discovery audit failed")
+	if requests.Load() != 3 {
+		t.Fatal("audit failure scenario did not reach the provider")
+	}
+}
 
 func TestFaceModelManagementAuthorizationAndWriteOnlyKeys(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())

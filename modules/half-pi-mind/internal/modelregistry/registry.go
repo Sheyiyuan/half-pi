@@ -6,6 +6,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,6 +16,9 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
+
+// ErrDiscoverUnsupported 表示该提供商适配器不支持实时模型发现。
+var ErrDiscoverUnsupported = errors.New("provider adapter does not support live model discovery")
 
 // MissingAPIKeyError 表示该提供商还未设置可用密钥。
 type MissingAPIKeyError struct{ Provider string }
@@ -138,6 +143,86 @@ func (r *Registry) provider(p store.LLMProvider, model string) (llm.Provider, er
 	}
 	r.scripts[p.ScriptPath] = provider
 	return provider, nil
+}
+
+// Discover 拉取指定提供商的模型列表，并合并官方预设和已配置状态。
+func (r *Registry) Discover(ctx context.Context, providerName string) (protocol.FaceProviderModelsResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	p, err := r.db.GetLLMProvider(ctx, providerName)
+	if err != nil {
+		return protocol.FaceProviderModelsResult{}, err
+	}
+	if p.Adapter == "scripted" {
+		return protocol.FaceProviderModelsResult{}, ErrDiscoverUnsupported
+	}
+	apiKey := p.RuntimeAPIKey()
+	if apiKey == "" {
+		return protocol.FaceProviderModelsResult{}, &MissingAPIKeyError{Provider: p.Name}
+	}
+	rawModels, err := llm.ListModels(ctx, p.Adapter, p.BaseURL, apiKey)
+	if err != nil {
+		return protocol.FaceProviderModelsResult{}, err
+	}
+	catalog, err := r.db.FaceModelCatalog(ctx)
+	if err != nil {
+		return protocol.FaceProviderModelsResult{}, err
+	}
+	configured := make(map[string]bool)
+	for _, model := range catalog.Models {
+		if model.Provider == p.Name {
+			configured[model.ID], configured[model.Name] = true, true
+		}
+	}
+	official := make(map[string]protocol.FaceOfficialModelPreset)
+	for _, preset := range LoadOfficialCatalog().Models {
+		if preset.Provider == p.Adapter || preset.Provider == p.Name {
+			official[preset.ID], official[preset.Name] = preset, preset
+		}
+	}
+	slices.SortFunc(rawModels, func(a, b llm.DiscoveredModel) int {
+		_, aKnown := official[a.ID]
+		_, bKnown := official[b.ID]
+		if aKnown != bKnown {
+			if aKnown {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.ID, b.ID)
+	})
+	rawModels = rawModels[:min(len(rawModels), protocol.MaxFaceProviderDiscoveredModels)]
+	result := protocol.FaceProviderModelsResult{Provider: p.Name, Models: make([]protocol.FaceDiscoveredModel, 0, len(rawModels))}
+	for _, live := range rawModels {
+		model := protocol.FaceDiscoveredModel{
+			ID: live.ID, Name: live.ID, Provider: p.Name, DisplayName: live.DisplayName,
+			ContextWindow: live.ContextWindow, MaxTokens: live.MaxTokens, SupportsReasoning: live.SupportsReasoning,
+			AlreadyConfigured: configured[live.ID],
+		}
+		if model.DisplayName == "" {
+			model.DisplayName = live.ID
+		}
+		if preset, ok := official[live.ID]; ok {
+			if preset.DisplayName != "" {
+				model.DisplayName = preset.DisplayName
+			}
+			if preset.ContextWindow != 0 {
+				model.ContextWindow = preset.ContextWindow
+			}
+			if preset.MaxTokens != 0 {
+				model.MaxTokens = preset.MaxTokens
+			}
+			model.ContextWindowOptions = slices.Clone(preset.ContextWindowOptions)
+			model.LongContextThreshold = preset.LongContextThreshold
+			model.SupportsReasoning = preset.SupportsReasoning
+			model.ReasoningLevels = slices.Clone(preset.ReasoningLevels)
+			model.DefaultReasoningEffort = preset.DefaultReasoningEffort
+			model.DocURL = preset.DocURL
+		}
+		result.Models = append(result.Models, model)
+	}
+	return result, nil
 }
 
 // Test 检查提供商或指定模型的连通性。返回消息由本地生成。

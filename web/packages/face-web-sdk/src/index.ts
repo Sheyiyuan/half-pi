@@ -29,7 +29,7 @@ export type HandActions = DomainActions["hands"];
 export type ExecutionActions = DomainActions["executions"];
 export type WorkActions = DomainActions["work"];
 export type ModelsActions = Pick<EngineModelsActions, "refresh" | "upsertProvider" | "deleteProvider" |
-  "testProvider" | "upsertModel" | "deleteModel" | "setDefaultModel" | "setConversationSettings">;
+  "testProvider" | "discoverProviderModels" | "upsertModel" | "deleteModel" | "setDefaultModel" | "setConversationSettings">;
 export type ProjectActions = Pick<ProjectsActions, "refresh" | "upsert" | "delete">;
 export type WorkspaceSettingsActions = Pick<SettingsActions, "refresh" | "update">;
 export type ReportActions = DomainActions["reports"];
@@ -64,7 +64,8 @@ export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
     conversations: domains.conversations,
     models: {
       refresh: engine.models.refresh, upsertProvider: engine.models.upsertProvider, deleteProvider: engine.models.deleteProvider,
-      testProvider: engine.models.testProvider, upsertModel: engine.models.upsertModel, deleteModel: engine.models.deleteModel,
+      testProvider: engine.models.testProvider, discoverProviderModels: engine.models.discoverProviderModels,
+      upsertModel: engine.models.upsertModel, deleteModel: engine.models.deleteModel,
       setDefaultModel: engine.models.setDefaultModel, setConversationSettings: engine.models.setConversationSettings,
     },
     projects: { refresh: engine.projects.refresh, upsert: engine.projects.upsert, delete: engine.projects.delete },

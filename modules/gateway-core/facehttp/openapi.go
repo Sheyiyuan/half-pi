@@ -21,6 +21,7 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderUpsert{},
 	protocol.TypeFaceProviderDelete:          protocol.FaceProviderDelete{},
 	protocol.TypeFaceProviderTest:            protocol.FaceProviderTest{},
+	protocol.TypeFaceProviderModels:          protocol.FaceProviderModels{},
 	protocol.TypeFaceModelUpsert:             protocol.FaceModelUpsert{},
 	protocol.TypeFaceModelDelete:             protocol.FaceModelDelete{},
 	protocol.TypeFaceModelDefaultSet:         protocol.FaceModelDefaultSet{},
@@ -79,6 +80,7 @@ var commandResultPayloads = map[string]any{
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderView{},
 	protocol.TypeFaceProviderDelete:          struct{}{},
 	protocol.TypeFaceProviderTest:            protocol.FaceProviderTestResult{},
+	protocol.TypeFaceProviderModels:          protocol.FaceProviderModelsResult{},
 	protocol.TypeFaceModelUpsert:             protocol.FaceModelView{},
 	protocol.TypeFaceModelDelete:             struct{}{},
 	protocol.TypeFaceModelDefaultSet:         protocol.FaceModelView{},
@@ -276,7 +278,12 @@ func collectJSONFields(typ reflect.Type, properties object, required *[]string) 
 			name = field.Name
 		}
 		schema := jsonSchema(field.Type)
-		if typ == reflect.TypeFor[protocol.FaceModelUpsert]() || typ == reflect.TypeFor[protocol.FaceModelView]() {
+		switch typ {
+		case reflect.TypeFor[protocol.FaceProviderModelsResult]():
+			if name == "models" {
+				schema["maxItems"] = protocol.MaxFaceProviderDiscoveredModels
+			}
+		case reflect.TypeFor[protocol.FaceModelUpsert](), reflect.TypeFor[protocol.FaceModelView](), reflect.TypeFor[protocol.FaceDiscoveredModel]():
 			switch name {
 			case "default_reasoning_effort":
 				schema["enum"] = []string{"", "none", "low", "medium", "high", "xhigh", "max"}
