@@ -35,8 +35,11 @@ func TestProjectContextFollowsConversationAssociation(t *testing.T) {
 	}
 	message := model.request.Messages[len(model.request.Messages)-1].Content
 	for _, fragment := range []string{
-		"<runtime_context>", `<project name="A &amp; B">`, `<workspace hand_id="local-dev" workdir="/repo/&lt;first&gt;" label="one &amp; two"/>`,
-		`<workspace hand_id="remote" workdir="/other"/>`, "</project>",
+		"<runtime_context>",
+		`<active_project id="` + project.ID + `" name="A &amp; B">`,
+		`<workspace hand_id="local-dev" status="offline" paths="/repo/&lt;first&gt;" label="one &amp; two" />`,
+		`<workspace hand_id="remote" status="offline" paths="/other" />`,
+		"</active_project>",
 	} {
 		if !strings.Contains(message, fragment) {
 			t.Errorf("runtime context missing %q: %s", fragment, message)
@@ -50,7 +53,7 @@ func TestProjectContextFollowsConversationAssociation(t *testing.T) {
 		t.Fatal(err)
 	}
 	message = model.request.Messages[len(model.request.Messages)-1].Content
-	if !strings.Contains(message, "<runtime_context>") || strings.Contains(message, "<project") || strings.Contains(message, "<workspace ") {
+	if !strings.Contains(message, "<runtime_context>") || strings.Contains(message, "<active_project") || strings.Contains(message, "<workspace ") {
 		t.Fatalf("detached runtime context = %q", message)
 	}
 }
@@ -134,5 +137,96 @@ func TestActiveWorkspaceDirReflectedInRuntimeContext(t *testing.T) {
 	msg2 := model.request.Messages[len(model.request.Messages)-1].Content
 	if strings.Contains(msg2, "active_workspace_dir=") {
 		t.Fatalf("cleared active_workspace_dir still present: %s", msg2)
+	}
+}
+
+func TestMultiHandActiveProjectContextAndChangeDetection(t *testing.T) {
+	m, db := newTestManager(t)
+	model := &recordingProvider{content: "done"}
+	m.config.Provider = model
+	ctx := t.Context()
+
+	audit := store.ManagementAudit{
+		RequestID: "multi-hand-project", Source: "face", Actor: "fixture",
+		Operation: protocol.TypeFaceProjectUpsert, TargetType: "project", Status: "succeeded", CreatedAt: time.Now(),
+	}
+	project, err := db.UpsertProject(ctx, protocol.FaceProjectUpsert{
+		Name:          "multi-workspace",
+		DefaultHandID: "docker-hand",
+		Workspaces: []protocol.FaceProjectWorkspace{
+			{HandID: "docker-hand", WorkDir: "/workspace/api"},
+			{HandID: "docker-hand", WorkDir: "/workspace/web"},
+			{HandID: "rust-typst-hand", WorkDir: "/docs/paper"},
+		},
+	}, audit)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	actor, err := m.CreateWithOptions(CreateOptions{Name: "multi", ProjectID: project.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 第 1 轮：注入完整 <active_project> 与所有绑定 Hand 的路径和状态。
+	if _, err := actor.Chat(ctx, "turn 1"); err != nil {
+		t.Fatal(err)
+	}
+	system1 := model.request.System
+	msg1 := model.request.Messages[len(model.request.Messages)-1].Content
+	for _, want := range []string{
+		`<active_project id="` + project.ID + `" name="multi-workspace" default_hand="docker-hand">`,
+		`<workspace hand_id="docker-hand" status="offline" paths="/workspace/api, /workspace/web" />`,
+		`<workspace hand_id="rust-typst-hand" status="offline" paths="/docs/paper" />`,
+		"</active_project>",
+	} {
+		if !strings.Contains(msg1, want) {
+			t.Errorf("turn 1 runtime_context missing %q:\n%s", want, msg1)
+		}
+	}
+	if strings.Contains(system1, "<active_project") {
+		t.Fatalf("system prompt must remain immutable and exclude <active_project>: %s", system1)
+	}
+
+	// 第 2 轮：状态未变化，不应重复注入 <runtime_context> 或 <active_project>。
+	if _, err := actor.Chat(ctx, "turn 2"); err != nil {
+		t.Fatal(err)
+	}
+	if model.request.System != system1 {
+		t.Fatalf("system prompt mutated between turns")
+	}
+	msg2 := model.request.Messages[len(model.request.Messages)-1].Content
+	if strings.Contains(msg2, "<runtime_context>") || strings.Contains(msg2, "<active_project") {
+		t.Fatalf("unchanged turn 2 should not re-inject runtime_context: %s", msg2)
+	}
+
+	// 第 3 轮：更新项目工作区后应触发增量重注入。
+	audit.RequestID = "multi-hand-project-update"
+	if _, err := db.UpsertProject(ctx, protocol.FaceProjectUpsert{
+		ID:            project.ID,
+		Name:          "multi-workspace",
+		DefaultHandID: "rust-typst-hand",
+		Workspaces: []protocol.FaceProjectWorkspace{
+			{HandID: "docker-hand", WorkDir: "/workspace/api"},
+			{HandID: "rust-typst-hand", WorkDir: "/docs/paper"},
+		},
+	}, audit); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := actor.Chat(ctx, "turn 3"); err != nil {
+		t.Fatal(err)
+	}
+	if model.request.System != system1 {
+		t.Fatalf("system prompt mutated after project update")
+	}
+	msg3 := model.request.Messages[len(model.request.Messages)-1].Content
+	for _, want := range []string{
+		`<active_project id="` + project.ID + `" name="multi-workspace" default_hand="rust-typst-hand">`,
+		`<workspace hand_id="docker-hand" status="offline" paths="/workspace/api" />`,
+		`<workspace hand_id="rust-typst-hand" status="offline" paths="/docs/paper" />`,
+	} {
+		if !strings.Contains(msg3, want) {
+			t.Errorf("turn 3 updated runtime_context missing %q:\n%s", want, msg3)
+		}
 	}
 }

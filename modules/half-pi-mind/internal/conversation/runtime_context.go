@@ -30,10 +30,21 @@ func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.Rem
 		if err != nil || project == nil {
 			return snapshot
 		}
+		snapshot.ProjectID = project.ID
 		snapshot.ProjectName = project.Name
+		snapshot.ProjectDefaultHandID = project.DefaultHandID
 		snapshot.ProjectWorkspaces = make([]agentcore.RuntimeProjectWorkspace, 0, len(project.Workspaces))
 		for _, workspace := range project.Workspaces {
-			snapshot.ProjectWorkspaces = append(snapshot.ProjectWorkspaces, agentcore.RuntimeProjectWorkspace(workspace))
+			status := "offline"
+			if bridge != nil && bridge.Hub != nil && bridge.Hub.PeerByType(hub.PeerHand, workspace.HandID) != nil {
+				status = "online"
+			}
+			snapshot.ProjectWorkspaces = append(snapshot.ProjectWorkspaces, agentcore.RuntimeProjectWorkspace{
+				HandID:  workspace.HandID,
+				Status:  status,
+				WorkDir: workspace.WorkDir,
+				Label:   workspace.Label,
+			})
 		}
 		return snapshot
 	}

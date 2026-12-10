@@ -141,13 +141,16 @@ func readSoul(path string, limit int64) string {
 // RuntimeProjectWorkspace 是模型运行上下文中的项目工作目录。
 type RuntimeProjectWorkspace struct {
 	HandID  string
+	Status  string
 	WorkDir string
 	Label   string
 }
 
 // RuntimeContextSnapshot 描述用户轮次开始时的安全模式和默认工作环境。
 type RuntimeContextSnapshot struct {
+	ProjectID                   string
 	ProjectName                 string
+	ProjectDefaultHandID        string
 	ProjectWorkspaces           []RuntimeProjectWorkspace
 	SecurityMode                string
 	ActiveHandID                string
@@ -221,26 +224,71 @@ func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message)
 		block.WriteString("</custom_tools>\n")
 	}
 	block.WriteString("</active_hand>\n")
-	if snapshot.ProjectName != "" {
-		block.WriteString("<project")
-		writeXMLAttr(&block, "name", snapshot.ProjectName)
-		block.WriteString(">\n")
-		for _, workspace := range snapshot.ProjectWorkspaces {
-			block.WriteString("<workspace")
-			writeXMLAttr(&block, "hand_id", workspace.HandID)
-			writeXMLAttr(&block, "workdir", workspace.WorkDir)
-			if workspace.Label != "" {
-				writeXMLAttr(&block, "label", workspace.Label)
-			}
-			block.WriteString("/>\n")
+	if snapshot.ProjectID != "" || snapshot.ProjectName != "" {
+		block.WriteString("<active_project")
+		if snapshot.ProjectID != "" {
+			writeXMLAttr(&block, "id", snapshot.ProjectID)
 		}
-		block.WriteString("</project>\n")
+		if snapshot.ProjectName != "" {
+			writeXMLAttr(&block, "name", snapshot.ProjectName)
+		}
+		if snapshot.ProjectDefaultHandID != "" {
+			writeXMLAttr(&block, "default_hand", snapshot.ProjectDefaultHandID)
+		}
+		block.WriteString(">\n")
+		for _, grouped := range groupProjectWorkspaces(snapshot.ProjectWorkspaces) {
+			block.WriteString("<workspace")
+			writeXMLAttr(&block, "hand_id", grouped.handID)
+			writeXMLAttr(&block, "status", grouped.status)
+			writeXMLAttr(&block, "paths", strings.Join(grouped.paths, ", "))
+			if len(grouped.labels) > 0 {
+				writeXMLAttr(&block, "label", strings.Join(grouped.labels, ", "))
+			}
+			block.WriteString(" />\n")
+		}
+		block.WriteString("</active_project>\n")
 	}
 	block.WriteString("</runtime_context>")
 	if block.String() == lastContextBlock(history, runtimeContextPrefix, "</runtime_context>") {
 		return ""
 	}
 	return block.String()
+}
+
+type groupedProjectWorkspace struct {
+	handID string
+	status string
+	paths  []string
+	labels []string
+}
+
+func groupProjectWorkspaces(workspaces []RuntimeProjectWorkspace) []groupedProjectWorkspace {
+	if len(workspaces) == 0 {
+		return nil
+	}
+	groups := make([]groupedProjectWorkspace, 0, len(workspaces))
+	indexByHand := make(map[string]int, len(workspaces))
+	for _, ws := range workspaces {
+		status := ws.Status
+		if status != "online" {
+			status = "offline"
+		}
+		idx, exists := indexByHand[ws.HandID]
+		if !exists {
+			idx = len(groups)
+			indexByHand[ws.HandID] = idx
+			groups = append(groups, groupedProjectWorkspace{handID: ws.HandID, status: status})
+		} else if status == "online" {
+			groups[idx].status = "online"
+		}
+		if ws.WorkDir != "" && !slices.Contains(groups[idx].paths, ws.WorkDir) {
+			groups[idx].paths = append(groups[idx].paths, ws.WorkDir)
+		}
+		if ws.Label != "" && !slices.Contains(groups[idx].labels, ws.Label) {
+			groups[idx].labels = append(groups[idx].labels, ws.Label)
+		}
+	}
+	return groups
 }
 
 func workspaceInstructionsBlock(snapshot RuntimeContextSnapshot, history []llm.Message) string {
