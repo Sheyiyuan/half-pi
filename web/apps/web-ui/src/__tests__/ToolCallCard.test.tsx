@@ -145,3 +145,128 @@ test("移动工具详情返回时恢复时间线滚动位置与焦点，并可�
   expect(region.scrollTop).toBe(91);
   expect(button).toHaveFocus();
 });
+
+test("已拒绝与执行失败的实时及历史工具卡准确显示已拒绝或失败，绝不误标为已完成", async () => {
+  const user = userEvent.setup();
+  const remoteRejectedHistory = {
+    ...tool,
+    request_id: "req-turn",
+    ordinal: 1,
+    tool: "exec_command",
+    scan_warnings: [],
+    // device_call.go returns Success: true with [run=... status=rejected] when blocked at approval gate.
+    success: true,
+    complete: true,
+    result: {
+      stdout: "[run=run-denied hand=docker-hand status=rejected] 操作被拒绝: user denied",
+      stdout_bytes: 72,
+      stderr_bytes: 0,
+      output_bytes: 72,
+      digest: "sha256:rej",
+      truncated: false,
+      warnings: null,
+    },
+  } as const;
+  const failedHistory = {
+    ...tool,
+    request_id: "req-turn",
+    ordinal: 2,
+    tool: "write_file",
+    scan_warnings: [],
+    success: false,
+    error_category: "tool_error",
+    complete: true,
+    result: {
+      stdout: "",
+      stderr: "disk full",
+      stdout_bytes: 0,
+      stderr_bytes: 9,
+      output_bytes: 9,
+      digest: "sha256:err",
+      truncated: false,
+      warnings: null,
+    },
+  } as const;
+  const normalReadWithKeyword = {
+    ...tool,
+    request_id: "req-ok",
+    ordinal: 1,
+    tool: "read_file",
+    scan_warnings: [],
+    success: true,
+    complete: true,
+    result: {
+      stdout: "// 注释里提到 操作被拒绝 但工具本身读取成功",
+      stdout_bytes: 58,
+      stderr_bytes: 0,
+      output_bytes: 58,
+      digest: "sha256:ok",
+      truncated: false,
+      warnings: null,
+    },
+  } as const;
+
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: access(),
+    timelines: {
+      "conv-1": {
+        messages: [
+          { id: 1, seq: 1, role: "user", content: "执行部署", request_id: "req-turn", created_at: "2026-12-08T10:18:59.000Z" },
+          { id: 2, seq: 2, role: "assistant", content: "部分命令被拒绝或失败。", request_id: "req-turn", created_at: "2026-12-08T10:19:02.000Z" },
+        ],
+        toolHistory: [remoteRejectedHistory, failedHistory],
+        liveTools: [],
+        pendingChats: [],
+        snapshotVersion: 1,
+      },
+    },
+  });
+
+  const { unmount } = render(<SDKProvider sdk={sdk}>
+    <ToolCallCard conversationId="conv-1" tool={remoteRejectedHistory} />
+    <ToolCallCard conversationId="conv-1" tool={failedHistory} />
+    <ToolCallCard conversationId="conv-1" tool={normalReadWithKeyword} />
+    <ToolCallCard conversationId="conv-1" live={{
+      requestId: "req-live-rej",
+      tool: "delete_file",
+      completed: {
+        request_id: "req-live-rej",
+        tool: "delete_file",
+        success: false,
+        error_category: "user_denied",
+        result: { stdout: "", stderr: "操作被拒绝: denied by user", stdout_bytes: 0, stderr_bytes: 29, output_bytes: 29, digest: "sha256:d", truncated: false, warnings: null },
+      },
+      progress: [],
+      gap: false,
+    }} />
+    <ToolCallCard conversationId="conv-1" live={{
+      requestId: "req-live-fail",
+      tool: "compile",
+      completed: {
+        request_id: "req-live-fail",
+        tool: "compile",
+        success: false,
+        error_category: "tool_error",
+        result: { stdout: "", stderr: "exit status 1", stdout_bytes: 0, stderr_bytes: 13, output_bytes: 13, digest: "sha256:f", truncated: false, warnings: null },
+      },
+      progress: [],
+      gap: false,
+    }} />
+  </SDKProvider>);
+
+  expect(screen.getByRole("button", { name: /exec_command.*已拒绝/ })).not.toHaveTextContent("已完成");
+  expect(screen.getByRole("button", { name: /write_file.*失败/ })).not.toHaveTextContent("已完成");
+  expect(screen.getByRole("button", { name: /delete_file.*已拒绝/ })).not.toHaveTextContent("已完成");
+  expect(screen.getByRole("button", { name: /compile.*失败/ })).not.toHaveTextContent("已完成");
+  expect(screen.getByRole("button", { name: /read_file.*已完成/ })).toBeVisible();
+  unmount();
+
+  // Timeline TurnProcessBlock also counts rejected & failed tools accurately.
+  render(<SDKProvider sdk={sdk}><MessageTimeline state={sdk.getState()} onError={vi.fn()} /></SDKProvider>);
+  const processToggle = screen.getByRole("button", { name: /执行过程.*1 次已拒绝.*1 次失败/ });
+  expect(processToggle).toBeVisible();
+  await user.click(processToggle);
+  expect(screen.getByRole("button", { name: /exec_command.*已拒绝/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /write_file.*失败/ })).toBeVisible();
+});

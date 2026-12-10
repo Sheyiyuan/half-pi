@@ -11,6 +11,7 @@ import { can, displayText, ready, supports } from "../../sdk/presentation";
 import { argumentPreview, CopyText, ProjectionView, VerificationMetadata, Warnings } from "./ProjectionView";
 import { ResultBlocks, resultArtifacts } from "./ResultBlocks";
 import { SafeLogView } from "./SafeLogView";
+import { classifyToolOutcome, extractToolRunId } from "./toolOutcome";
 import { ToolOutputPager } from "./ToolOutputPager";
 
 type Timeline = NonNullable<FaceSDKState["timelines"][string]>;
@@ -71,12 +72,39 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
     void sdk.executions.listToolOutputs(conversationId, messageSeq + 1, 1).catch(() => {});
   }, [available, complete, conversationId, expanded, mayReadOutput, messageSeq, output, sdk]);
   const requestId = tool?.request_id ?? live?.requestId;
-  const runs = onRun && can(state, "face:runs:read") ? Object.values(state.runs).flatMap(run => {
+  const argsDigest = tool?.args_digest || live?.called?.args_digest;
+  const errorCategory = tool?.error_category ?? live?.completed?.error_category;
+  const parsedRunId = extractToolRunId(result);
+  const matchingRuns = can(state, "face:runs:read") ? Object.values(state.runs).flatMap(run => {
     const details = run?.change ?? run?.summary;
-    return requestId && run?.conversationId === conversationId &&
-      (run.summary?.request_id === requestId || run.progress.some(chunk => chunk.request_id === requestId)) && details ? [details] : [];
+    if (!details || run?.conversationId !== conversationId) return [];
+    const matchesByRunId = parsedRunId !== undefined && details.run_id === parsedRunId;
+    const matchesByRequest = Boolean(requestId && (
+      run.summary?.request_id === requestId || run.progress.some(chunk => chunk.request_id === requestId)
+    ));
+    return matchesByRunId || matchesByRequest ? [details] : [];
   }) : [];
-  return <ToolCallShell name={name} preview={preview} complete={complete} success={success} duration={duration}
+  const runs = onRun ? matchingRuns : [];
+  const approvalDenied = complete && Object.values(state.approvals).some(card => {
+    if (!card || card.conversationId !== conversationId) return false;
+    const decision = card.resolution?.decision;
+    if (decision !== "deny_once" && decision !== "deny_session") return false;
+    const req = card.request;
+    if (!req || req.tool !== name) return false;
+    if (parsedRunId && req.run_id) return req.run_id === parsedRunId;
+    if (requestId && req.request_id && req.request_id !== requestId) return false;
+    if (argsDigest && req.args_digest !== argsDigest) return false;
+    return Boolean(argsDigest || (requestId && req.request_id === requestId));
+  });
+  const outcome = classifyToolOutcome({
+    complete,
+    success,
+    errorCategory,
+    result,
+    runStatuses: matchingRuns.map(run => run.status),
+    approvalDenied,
+  });
+  return <ToolCallShell name={name} preview={preview} complete={complete} success={success} outcome={outcome} duration={duration}
     hasWarnings={warnings.length > 0} expanded={expanded} connectBottom={connectBottom} onToggle={() => setExpanded(!expanded)}
     attachments={artifacts.map(artifact => <ArtifactCard key={artifact.artifact_id} artifact={artifact} />)}
     overlay={overlayOpen ? detail => <DetailOverlay title={displayText(name)} onBack={() => setExpanded(false)}>{detail}</DetailOverlay> : undefined}>

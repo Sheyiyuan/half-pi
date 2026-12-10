@@ -45,9 +45,10 @@ test.each([
 });
 
 test.each([
-  ["txt", undefined], ["log", undefined], ["py", "python"], ["go", "go"], ["ts", "typescript"], ["tsx", "typescript"],
-  ["js", "javascript"], ["jsx", "javascript"], ["sh", "bash"], ["bash", "bash"], ["yaml", "yaml"], ["yml", "yaml"],
-  ["ini", "ini"], ["toml", "ini"], ["sql", "sql"], ["css", "css"], ["xml", "xml"], ["diff", "diff"], ["patch", "diff"],
+  ["txt", undefined], ["log", undefined], ["typ", undefined], ["py", "python"], ["go", "go"], ["rs", "rust"],
+  ["ts", "typescript"], ["tsx", "typescript"], ["js", "javascript"], ["jsx", "javascript"], ["sh", "bash"],
+  ["bash", "bash"], ["yaml", "yaml"], ["yml", "yaml"], ["ini", "ini"], ["toml", "ini"], ["sql", "sql"],
+  ["css", "css"], ["xml", "xml"], ["diff", "diff"], ["patch", "diff"],
 ] as const)(
   "previews .%s served as a generic attachment with source language %s", (extension, language) => {
     expect(getArtifactPreviewFormat(`source.${extension}`, generic, 1024)).toEqual({ kind: "text", language });

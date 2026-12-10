@@ -23,8 +23,9 @@ function processSummary(row: ProcessRow): string {
   const prefix = row.complete ? "执行过程" : "正在执行";
   const count = `${row.steps.length} 步`;
   if (row.toolCount === 0) return `${prefix} · ${count}`;
+  const rejected = (row.rejectedToolCount ?? 0) > 0 ? `，${row.rejectedToolCount} 次已拒绝` : "";
   const failure = row.failedToolCount > 0 ? `，${row.failedToolCount} 次失败` : "";
-  return `${prefix} · ${count}（${row.toolCount} 次工具调用${failure}）`;
+  return `${prefix} · ${count}（${row.toolCount} 次工具调用${rejected}${failure}）`;
 }
 
 export const TurnProcessBlock = memo(function TurnProcessBlock({ row, toolProps }: {
@@ -34,7 +35,7 @@ export const TurnProcessBlock = memo(function TurnProcessBlock({ row, toolProps 
   const bodyId = useId();
   const [openOverride, setOpenOverride] = useState<boolean>();
   const open = openOverride ?? !row.complete;
-  const hasFailure = row.failedToolCount > 0;
+  const hasFailure = row.failedToolCount + (row.rejectedToolCount ?? 0) > 0;
   const label = processSummary(row);
 
   return <section className="turn-process min-w-0" aria-label="执行过程">

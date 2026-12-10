@@ -345,3 +345,31 @@ test("不同文档类型展示差异化类别与类型徽章，用户已发送�
   await user.click(csvBtn);
   expect(openPreview.mock.calls).toEqual([[uploadedPhoto], [uploadedDoc]]);
 });
+
+test("Typst 与 Rust 等代码文本产物展示代码分类图标与专属类型徽章（TYP / RS）并支持点击预览", () => {
+  const { sdk } = artifactSDK();
+  const openPreview = vi.fn<(artifact: ArtifactRef) => void>();
+  const typArtifact: ArtifactRef = {
+    ...artifact, artifact_id: "art_typ", direction: "hand_to_face",
+    filename: "report.typ", media_type: "text/plain", previewable: false,
+  };
+  const rustArtifact: ArtifactRef = {
+    ...artifact, artifact_id: "art_rs", direction: "hand_to_face",
+    filename: "main.rs", media_type: "text/plain", previewable: false,
+  };
+
+  render(workbench(sdk, <>
+    <ArtifactCard artifact={typArtifact} />
+    <ArtifactCard artifact={rustArtifact} />
+  </>, openPreview));
+
+  const typCard = screen.getByText("report.typ").closest("article")!;
+  expect(typCard).toHaveAttribute("data-file-category", "code");
+  expect(within(typCard).getByText("TYP")).toBeVisible();
+  expect(within(typCard).getByRole("button", { name: "预览" })).toBeEnabled();
+
+  const rustCard = screen.getByText("main.rs").closest("article")!;
+  expect(rustCard).toHaveAttribute("data-file-category", "code");
+  expect(within(rustCard).getByText("RS")).toBeVisible();
+  expect(within(rustCard).getByRole("button", { name: "预览" })).toBeEnabled();
+});

@@ -1,7 +1,7 @@
 import { isArtifactPreviewMediaType } from "@half-pi/face-web-sdk";
 
 export type ArtifactSourceLanguage =
-  | "go" | "python" | "typescript" | "javascript" | "bash" | "json" | "yaml"
+  | "go" | "python" | "rust" | "typescript" | "javascript" | "bash" | "json" | "yaml"
   | "ini" | "sql" | "css" | "xml" | "markdown" | "diff";
 
 export type ArtifactPreviewFormat =
@@ -36,7 +36,7 @@ const mediaTypesByExtension = new Map([
 ]);
 
 const codeLanguagesByExtension = new Map<string, ArtifactSourceLanguage>([
-  ["go", "go"], ["py", "python"], ["ts", "typescript"], ["tsx", "typescript"],
+  ["go", "go"], ["py", "python"], ["rs", "rust"], ["ts", "typescript"], ["tsx", "typescript"],
   ["js", "javascript"], ["jsx", "javascript"], ["mjs", "javascript"], ["cjs", "javascript"],
   ["sh", "bash"], ["bash", "bash"], ["yaml", "yaml"], ["yml", "yaml"], ["ini", "ini"], ["toml", "ini"],
   ["sql", "sql"], ["css", "css"], ["xml", "xml"], ["diff", "diff"], ["patch", "diff"],
@@ -47,7 +47,7 @@ const codeLanguagesByMediaType = new Map<string, ArtifactSourceLanguage>([
   ["application/x-sh", "bash"], ["text/x-shellscript", "bash"], ["application/yaml", "yaml"], ["text/yaml", "yaml"],
   ["application/toml", "ini"], ["text/x-ini", "ini"], ["application/sql", "sql"], ["text/x-sql", "sql"],
   ["text/css", "css"], ["application/xml", "xml"], ["text/xml", "xml"], ["text/x-diff", "diff"],
-  ["text/x-go", "go"], ["text/x-python", "python"],
+  ["text/x-go", "go"], ["text/x-python", "python"], ["text/rust", "rust"], ["text/x-rust", "rust"],
 ]);
 
 export function normalizeArtifactMediaType(mediaType: string): string {
@@ -73,7 +73,7 @@ export function getArtifactPreviewFormat(filename: string, mediaType: string, si
   const source = language ? { kind: "text", language } as const : { kind: "text" } as const;
   // Mind sends non-bitmap downloads as generic attachments and may report Markdown as plain text.
   if (!mime || mime === "application/octet-stream") {
-    return inferred ?? (language || extension === "txt" || extension === "log" ? source : undefined);
+    return inferred ?? (language || extension === "txt" || extension === "log" || extension === "typ" ? source : undefined);
   }
   if (mime === "text/plain" && inferred && !("mediaType" in inferred)) return inferred;
   if (mime.startsWith("text/") || mediaLanguage) return source;

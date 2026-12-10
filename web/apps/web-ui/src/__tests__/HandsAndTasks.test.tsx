@@ -61,7 +61,7 @@ test("工作区切换器保留已确认工作区和草稿，busy 后可重试，
   await user.click(switcher);
   expect(pill).toHaveTextContent("hand-b");
   expect(pill).toHaveTextContent("/workspace/b");
-  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog", { name: "切换工作区" })).toBeNull();
   expect(pill).toHaveFocus();
 });
 
@@ -266,7 +266,7 @@ test("统一工作区面板将多设备项目聚合为单张项目卡片，点�
   // Project whose bound Hands are all offline cannot be selected when switching Hand is required.
   expect(within(projectList).queryByRole("button", { name: "切换到项目工作区 归档项目" })).toBeNull();
 
-  // Clicking the single multi-Hand project card activates first online bound Hand (docker-hand) + sets project_id & active_workspace_dir.
+  // Clicking the single multi-Hand project card activates first online bound Hand (docker-hand), sets project_id & active_workspace_dir, and AUTO-CLOSES the picker.
   await user.click(multiCard);
   expect(sdk.hands.select).toHaveBeenCalledWith("conv-1", "docker-hand");
   expect(setConversationSettings).toHaveBeenCalledWith("conv-1", {
@@ -275,9 +275,13 @@ test("统一工作区面板将多设备项目聚合为单张项目卡片，点�
   });
   expect(pill).toHaveTextContent("容器集群");
   expect(pill).toHaveTextContent("/srv/deploy · 2 设备");
+  expect(screen.queryByRole("dialog", { name: "切换工作区" })).toBeNull();
+  expect(pill).toHaveFocus();
 
-  // Selecting docker-hand's standalone default workspace detaches project_id and active_workspace_dir without redundant hand.select.
-  await user.click(within(handList).getByRole("button", { name: "切换到 docker-hand" }));
+  // Reopen picker -> selecting docker-hand's standalone default workspace detaches project_id & active_workspace_dir and auto-closes.
+  await user.click(pill);
+  const reopenedForHand = screen.getByRole("dialog", { name: "切换工作区" });
+  await user.click(within(reopenedForHand).getByRole("button", { name: "切换到 docker-hand" }));
   expect(sdk.hands.select).toHaveBeenCalledTimes(1);
   expect(setConversationSettings).toHaveBeenLastCalledWith("conv-1", {
     project_id: "",
@@ -285,11 +289,14 @@ test("统一工作区面板将多设备项目聚合为单张项目卡片，点�
   });
   expect(pill).toHaveTextContent("docker-hand");
   expect(pill).toHaveTextContent("/workspace");
+  expect(screen.queryByRole("dialog", { name: "切换工作区" })).toBeNull();
 
-  // Footer button jumps straight to Settings -> 项目管理, where removing offline-hand also hides it from the picker.
+  // Reopen picker -> footer button jumps straight to Settings -> 项目管理, where removing offline-hand also hides it from the picker.
   window.localStorage.clear();
   try {
-    await user.click(within(picker).getByRole("button", { name: "管理项目与工作区" }));
+    await user.click(pill);
+    const reopenedForManage = screen.getByRole("dialog", { name: "切换工作区" });
+    await user.click(within(reopenedForManage).getByRole("button", { name: "管理项目与工作区" }));
     expect(screen.getByRole("tab", { name: "项目管理", selected: true })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "移除默认工作区 offline-hand" }));
     await user.keyboard("{Escape}");
@@ -303,7 +310,7 @@ test("统一工作区面板将多设备项目聚合为单张项目卡片，点�
   }
 });
 
-test("新对话草稿支持从切换工作区面板绑定项目工作区并在发送时携带 projectId", async () => {
+test("新对话草稿支持从切换工作区面板绑定项目工作区，自动关闭弹层后可直接点击发送并携带 projectId", async () => {
   const user = userEvent.setup();
   const send = vi.fn<FaceWebSDK["chat"]["send"]>(async () => ({ request_id: "sent", status: "succeeded" }));
   const { sdk } = sdkFixture({
@@ -328,9 +335,9 @@ test("新对话草稿支持从切换工作区面板绑定项目工作区并在�
   await user.click(pill);
   const picker = screen.getByRole("dialog", { name: "切换工作区" });
   await user.click(within(picker).getByRole("button", { name: "切换到项目工作区 发布项目" }));
+  expect(screen.queryByRole("dialog", { name: "切换工作区" })).toBeNull();
   expect(pill).toHaveTextContent("发布项目");
   expect(pill).toHaveTextContent("/work/release");
-  await user.keyboard("{Escape}");
 
   await user.click(screen.getByRole("button", { name: "发送" }));
   expect(send).toHaveBeenCalledWith("初始化项目", { projectId: projectFixture.id, settings: undefined });

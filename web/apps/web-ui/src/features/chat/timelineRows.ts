@@ -1,5 +1,6 @@
 import type { ApprovalRequest, ArtifactRef, FaceSDKState } from "@half-pi/face-web-sdk";
 import { resultArtifacts } from "../tools/ResultBlocks";
+import { classifyToolOutcome } from "../tools/toolOutcome";
 
 export type Timeline = NonNullable<FaceSDKState["timelines"][string]>;
 type Message = Timeline["messages"][number];
@@ -32,6 +33,7 @@ export type ProcessRow = Row & {
   steps: readonly ProcessStep[];
   toolCount: number;
   failedToolCount: number;
+  rejectedToolCount?: number;
   complete: boolean;
   messageSeqs: readonly number[];
 };
@@ -283,6 +285,7 @@ export function timelineRows(
     const seenArtifacts = new Set<string>();
     const surfacedArtifacts: ArtifactRef[] = [];
     let failedToolCount = 0;
+    let rejectedToolCount = 0;
     let inferredRequestId = currentAnchor?.requestId;
 
     function recordArtifact(ref: ArtifactRef) {
@@ -293,23 +296,39 @@ export function timelineRows(
 
     for (const item of preFinalItems) {
       switch (item.kind) {
-        case "tool":
+        case "tool": {
           inferredRequestId ??= item.tool.request_id;
           if (item.messageSeq !== undefined) messageSeqs.push(item.messageSeq);
-          if (item.tool.complete && item.tool.success === false) failedToolCount += 1;
+          const outcome = classifyToolOutcome({
+            complete: item.tool.complete,
+            success: item.tool.success,
+            errorCategory: item.tool.error_category,
+            result: item.tool.result,
+          });
+          if (outcome === "rejected") rejectedToolCount += 1;
+          else if (outcome === "failed") failedToolCount += 1;
           if (showArtifacts && conversationId) {
             for (const ref of resultArtifacts(item.tool.result?.blocks, conversationId)) recordArtifact(ref);
           }
           steps.push({ key: item.key, kind: "tool", tool: item.tool, messageSeq: item.messageSeq });
           break;
-        case "liveTool":
+        }
+        case "liveTool": {
           inferredRequestId ??= item.tool.requestId;
-          if (item.tool.completed?.success === false) failedToolCount += 1;
+          const outcome = classifyToolOutcome({
+            complete: Boolean(item.tool.completed),
+            success: item.tool.completed?.success,
+            errorCategory: item.tool.completed?.error_category,
+            result: item.tool.completed?.result,
+          });
+          if (outcome === "rejected") rejectedToolCount += 1;
+          else if (outcome === "failed") failedToolCount += 1;
           if (showArtifacts && conversationId) {
             for (const ref of resultArtifacts(item.tool.completed?.result?.blocks, conversationId)) recordArtifact(ref);
           }
           steps.push({ key: item.key, kind: "liveTool", tool: item.tool });
           break;
+        }
         case "message":
           inferredRequestId ??= item.message.request_id;
           messageSeqs.push(item.message.seq);
@@ -354,7 +373,7 @@ export function timelineRows(
       }
       const complete = finalReplyRow !== undefined && !isActiveTurn;
       output.push({
-        kind: "process", key: processKey, steps, toolCount, failedToolCount, complete,
+        kind: "process", key: processKey, steps, toolCount, failedToolCount, rejectedToolCount, complete,
         messageSeqs: [...new Set(messageSeqs)],
       });
     } else if (standaloneArtifacts.length === 0 && finalReplyRow) {

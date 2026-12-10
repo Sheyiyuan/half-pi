@@ -56,7 +56,9 @@ export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
           const selectDevice = () => {
             if (!conversationId) return;
             void selection.run(() => sdk.hands.select(conversationId, id), code => code === "busy"
-              ? "对话正在运行，当前设备已保留。请在回复结束后切换。" : errorMessage(code));
+              ? "对话正在运行，当前设备已保留。请在回复结束后切换。" : errorMessage(code)).then(result => {
+              if (result && picker) onClose?.();
+            });
           };
           const identity = <>
             <strong>{displayText(id)}</strong>

@@ -9,6 +9,7 @@ import javascript from "highlight.js/lib/languages/javascript";
 import json from "highlight.js/lib/languages/json";
 import markdown from "highlight.js/lib/languages/markdown";
 import python from "highlight.js/lib/languages/python";
+import rust from "highlight.js/lib/languages/rust";
 import sql from "highlight.js/lib/languages/sql";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
@@ -17,7 +18,7 @@ import type { ArtifactSourceLanguage } from "./artifactPreviewFormats";
 import "./HighlightedArtifactSource.css";
 
 const languages: Record<ArtifactSourceLanguage, LanguageFn> = {
-  bash, css, diff, go, ini, javascript, json, markdown, python, sql, typescript, xml, yaml,
+  bash, css, diff, go, ini, javascript, json, markdown, python, rust, sql, typescript, xml, yaml,
 };
 for (const [name, grammar] of Object.entries(languages)) hljs.registerLanguage(name, grammar);
 

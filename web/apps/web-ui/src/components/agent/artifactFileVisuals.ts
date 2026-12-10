@@ -20,6 +20,7 @@ const maxLocalThumbnailBytes = 50 * 1024 * 1024;
 const languageBadges: Record<ArtifactSourceLanguage, string> = {
   go: "GO",
   python: "PY",
+  rust: "RS",
   typescript: "TS",
   javascript: "JS",
   bash: "SH",
@@ -32,6 +33,27 @@ const languageBadges: Record<ArtifactSourceLanguage, string> = {
   markdown: "MD",
   diff: "DIFF",
 };
+
+const codeExtensionBadges = new Map<string, string>([
+  ["typ", "TYP"],
+  ["rs", "RS"],
+  ["toml", "TOML"],
+  ["c", "C"],
+  ["h", "H"],
+  ["cpp", "CPP"],
+  ["hpp", "HPP"],
+  ["java", "JAVA"],
+  ["kt", "KT"],
+  ["swift", "SWIFT"],
+  ["rb", "RB"],
+  ["lua", "LUA"],
+  ["zig", "ZIG"],
+]);
+
+const codeBasenameBadges = new Map<string, string>([
+  ["makefile", "MAKE"],
+  ["dockerfile", "DOCKER"],
+]);
 
 const bitmapBadges: Record<string, string> = {
   "image/png": "PNG",
@@ -63,11 +85,17 @@ export function canPreviewArtifactRef(artifact: ArtifactRef): boolean {
 export function getArtifactFileVisual(filename: string, mediaType = "", sizeBytes = 0): ArtifactFileVisual {
   const mime = normalizeArtifactMediaType(mediaType);
   const ext = fileExtension(filename);
+  const base = filename.split(/[\\/]/).at(-1)?.toLowerCase() ?? "";
   const format = getArtifactPreviewFormat(filename, mime, Math.max(0, sizeBytes));
 
   if (isArtifactPreviewMediaType(mime) || ["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
     const badge = bitmapBadges[mime] ?? (ext === "jpg" ? "JPEG" : ext.toUpperCase() || "图片");
     return { category: "bitmap", Icon: Image, badge };
+  }
+
+  const customCodeBadge = codeExtensionBadges.get(ext) ?? codeBasenameBadges.get(base);
+  if (customCodeBadge && (!format || format.kind === "text")) {
+    return { category: "code", Icon: FileCode, badge: customCodeBadge };
   }
 
   switch (format?.kind) {

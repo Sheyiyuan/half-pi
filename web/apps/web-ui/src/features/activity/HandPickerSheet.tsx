@@ -46,6 +46,10 @@ export function WorkspacePickerSheet({
       anchor.focus({ preventScroll: true });
     }
   };
+  const handleSelected = () => {
+    if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+    onClose();
+  };
   const handleOpenProjects = onOpenProjects ? () => {
     if (anchor?.isConnected) anchor.focus({ preventScroll: true });
     onClose();
@@ -57,6 +61,7 @@ export function WorkspacePickerSheet({
     ? <HandsView onClose={onClose} onBack={() => setBrowse(false)} />
     : <WorkspacePickerView
         onClose={onClose}
+        onSelected={handleSelected}
         onBrowse={() => setBrowse(true)}
         onOpenProjects={handleOpenProjects}
         draftProjectId={draftProjectId}
@@ -93,12 +98,14 @@ export const HandPickerSheet = WorkspacePickerSheet;
 
 function WorkspacePickerView({
   onClose,
+  onSelected,
   onBrowse,
   onOpenProjects,
   draftProjectId,
   onSelectDraftProject,
 }: {
   onClose: () => void;
+  onSelected: () => void;
   onBrowse: () => void;
   onOpenProjects?: () => void;
   draftProjectId?: string;
@@ -131,6 +138,7 @@ function WorkspacePickerView({
   function selectProjectWorkspace(entry: ProjectWorkspaceEntry) {
     if (isDraftNew) {
       onSelectDraftProject?.(entry.projectId);
+      onSelected();
       return;
     }
     if (!conversationId) return;
@@ -146,15 +154,19 @@ function WorkspacePickerView({
           active_workspace_dir: targetDir,
         });
       }
+      return true;
     }, code => code === "busy"
       ? "对话正在运行，当前工作区已保留。请在回复结束后切换。"
-      : errorMessage(code));
+      : errorMessage(code)).then(ok => {
+      if (ok) onSelected();
+    });
   }
 
   function selectHandWorkspace(entry: HandWorkspaceEntry) {
     if (isDraftNew) {
       if (draftProjectId && onSelectDraftProject) {
         onSelectDraftProject(undefined);
+        onSelected();
       }
       return;
     }
@@ -169,9 +181,12 @@ function WorkspacePickerView({
           ...(currentWorkspaceDir ? { active_workspace_dir: "" } : {}),
         });
       }
+      return true;
     }, code => code === "busy"
       ? "对话正在运行，当前工作区已保留。请在回复结束后切换。"
-      : errorMessage(code));
+      : errorMessage(code)).then(ok => {
+      if (ok) onSelected();
+    });
   }
 
   const currentSummary = active.kind === "project"
