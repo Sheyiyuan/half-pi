@@ -125,6 +125,39 @@ describe("Face protocol validation", () => {
     })).toBe(false);
   });
 
+  it("validates optional HandSummary.sandbox on hand.list and hand.get results", () => {
+    const baseHand = {
+      hand_id: "hand-1", hostname: "linux-box", os: "linux", arch: "amd64", work_dir: "/work", connected: true,
+    };
+    const workspaceWrite = { mode: "workspace-write", backend: "bwrap", allow_network: true, available: true };
+    const readOnlyOffline = { mode: "read-only", backend: "seatbelt", allow_network: false, available: true };
+    const unavailable = { mode: "danger-full-access", backend: "none", allow_network: true, available: false };
+
+    expect(validateResultData("hand.list", { hands: [baseHand] })).toBe(true);
+    expect(validateResultData("hand.list", {
+      hands: [
+        { ...baseHand, sandbox: workspaceWrite },
+        { ...baseHand, hand_id: "hand-2", sandbox: readOnlyOffline },
+        { ...baseHand, hand_id: "hand-3", sandbox: unavailable },
+      ],
+    })).toBe(true);
+    expect(validateResultData("hand.get", { hand: { ...baseHand, sandbox: workspaceWrite } })).toBe(true);
+
+    // Rejects invalid mode, invalid backend, wrong field types, and unknown properties.
+    expect(validateResultData("hand.get", {
+      hand: { ...baseHand, sandbox: { ...workspaceWrite, mode: "bogus" } },
+    })).toBe(false);
+    expect(validateResultData("hand.get", {
+      hand: { ...baseHand, sandbox: { ...workspaceWrite, backend: "docker" } },
+    })).toBe(false);
+    expect(validateResultData("hand.list", {
+      hands: [{ ...baseHand, sandbox: { mode: "workspace-write", backend: "bwrap", allow_network: "yes", available: true } }],
+    })).toBe(false);
+    expect(validateResultData("hand.list", {
+      hands: [{ ...baseHand, sandbox: { ...workspaceWrite, extra: 1 } }],
+    })).toBe(false);
+  });
+
   it("isolates malformed nested results and never stores raw diagnostics", async () => {
     const { sdk, transport } = await auth();
     transport.overrides.set("face.hand.list", call => {

@@ -1,5 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { ShieldAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { Slot } from "../../extensions/slots";
@@ -45,6 +46,17 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
   const runId = request?.run_id;
   const canReadRun = can(state, "face:runs:read");
   const projectedHand = !summary ? request?.args?.fields.hand_id : undefined;
+  const projectedEscalate = !summary ? request?.args?.fields.sandbox_escalate : undefined;
+  const projectedJustification = !summary ? request?.args?.fields.justification : undefined;
+  const escalationJustification = projectedJustification?.state === "show" && typeof projectedJustification.value === "string"
+    ? projectedJustification.value.trim() || undefined
+    : projectedJustification?.state === "preview" && typeof projectedJustification.preview === "string"
+      ? projectedJustification.preview.trim() || undefined
+      : undefined;
+  const sandboxEscalate = Boolean(
+    (projectedEscalate?.state === "show" && (projectedEscalate.value === true || projectedEscalate.value === "true")) ||
+    escalationJustification,
+  );
   const targetNode = request?.target_node || undefined;
   const hand = request?.delegation?.hand_id ?? targetNode ?? (run?.conversationId === conversationId ? (run.change ?? run.summary)?.hand_id : undefined) ??
     (projectedHand?.state === "show" && typeof projectedHand.value === "string" ? projectedHand.value : undefined);
@@ -83,9 +95,15 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
 
   return <article className="relative z-10 grid min-w-0 gap-3 rounded-xl border border-border border-s-[3px] border-s-hp-warning bg-card p-3.5 shadow-xs" aria-labelledby={headingId}>
     <header className="grid justify-items-start gap-1">
-      <h3 ref={heading} id={headingId} className="text-base font-semibold" tabIndex={-1} data-initial-focus>
-        {request?.delegation || resolution?.delegation ? "委派证据单次审批" : request && !status ? "待单次审批" : "单次审批"}
-      </h3>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <h3 ref={heading} id={headingId} className="text-base font-semibold" tabIndex={-1} data-initial-focus>
+          {request?.delegation || resolution?.delegation ? "委派证据单次审批" : request && !status ? "待单次审批" : "单次审批"}
+        </h3>
+        {sandboxEscalate && <Badge variant="warning" className="gap-1 border-hp-warning/40 px-1.5 py-0.5 text-xs">
+          <ShieldAlert size={13} className="shrink-0" aria-hidden="true" />
+          <span>申请沙箱提权</span>
+        </Badge>}
+      </div>
       {seconds !== undefined && !ruling && !race && <p className="evidence-caption">
         <span className="numeric">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}</span> · 以 Mind 裁决为准
       </p>}
@@ -101,6 +119,16 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
           : hand && <><dt>目标 Hand</dt><dd>{displayText(hand)}</dd></>}
         <dt>触发原因</dt><dd>{displayText(request.reason)}</dd>
       </dl>
+      {sandboxEscalate && <div role="note" aria-label="沙箱提权说明"
+        className="grid min-w-0 gap-1 rounded-lg border border-hp-warning/40 bg-hp-warning-soft/60 px-3 py-2 text-sm">
+        <div className="flex items-center gap-1.5 font-semibold text-hp-warning">
+          <ShieldAlert size={14} className="shrink-0" aria-hidden="true" />
+          <span>此命令申请绕过 OS 沙箱执行</span>
+        </div>
+        {escalationJustification && <p className="m-0 min-w-0 whitespace-pre-wrap wrap-anywhere text-foreground">
+          <span className="font-medium text-hp-text-secondary">提权理由：</span>{displayText(escalationJustification)}
+        </p>}
+      </div>}
       {summary ? <p className="evidence-banner">摘要模式：服务端已省略原始参数</p> :
         <ProjectionView args={request.args} truncated={request.args_truncated} />}
       <Warnings warnings={[...(request.scan_warnings ?? []), ...(!summary ? request.args?.warnings ?? [] : [])]} />

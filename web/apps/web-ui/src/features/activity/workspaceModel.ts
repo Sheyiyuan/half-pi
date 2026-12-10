@@ -1,4 +1,4 @@
-import { FaceFeature, type FaceSDKState } from "@half-pi/face-web-sdk";
+import { FaceFeature, type FaceSDKState, type SandboxInfo } from "@half-pi/face-web-sdk";
 import { useEffect, useMemo } from "react";
 import { can, displayText, supports } from "../../sdk/presentation";
 import { useUIPrefs } from "../../sdk/uiPrefs";
@@ -31,6 +31,7 @@ export interface HandWorkspaceEntry {
   readonly hostname?: string;
   readonly osArch?: string;
   readonly online: boolean;
+  readonly sandbox?: SandboxInfo;
 }
 
 export interface ActiveWorkspaceSummary {
@@ -209,6 +210,7 @@ export function listHandWorkspaces(
         hostname: hand?.hostname ? displayText(hand.hostname) : undefined,
         osArch: hand ? displayText(`${hand.os} / ${hand.arch}`) : undefined,
         online: hand?.connected === true,
+        sandbox: hand?.sandbox,
       };
     });
 }

@@ -10,6 +10,7 @@ import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { can, displayText, errorMessage, ready, supports } from "../../sdk/presentation";
 import { useOperation } from "../../sdk/useOperation";
 import { HandsView } from "./HandsView";
+import { SandboxBadge } from "./SandboxBadge";
 import {
   listHandWorkspaces,
   listProjectWorkspaces,
@@ -318,6 +319,7 @@ function WorkspacePickerView({
                       <span aria-hidden="true">·</span>
                       <span className="shrink-0">{entry.osArch}</span>
                     </>}
+                    {entry.sandbox && <SandboxBadge sandbox={entry.sandbox} />}
                     {isCurrent && <span className="shrink-0 font-medium text-hp-accent-text">· 当前工作区</span>}
                     {isProjectUnderlyingHand && !canSyncProject && <span className="shrink-0 text-hp-text-muted">· 当前设备</span>}
                   </span>

@@ -6,6 +6,7 @@ import { FaceFeature } from "@half-pi/face-web-sdk";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { can, displayText, errorMessage, ready, supports } from "../../sdk/presentation";
 import { useOperation } from "../../sdk/useOperation";
+import { describeSandbox, SandboxBadge } from "./SandboxBadge";
 
 export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
   onClose?: () => void; picker?: boolean; onBrowse?: () => void; onBack?: () => void;
@@ -63,6 +64,7 @@ export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
           const identity = <>
             <strong>{displayText(id)}</strong>
             <Badge variant={online ? "success" : "warning"}>{online ? "在线" : "离线"}</Badge>
+            <SandboxBadge sandbox={hand?.sandbox} />
             <span className="item-detail">{id === selected && "当前对话设备"}
               {id === selected && hand && " · "}{hand && displayText(`${hand.os} / ${hand.arch}`)}
             </span>
@@ -86,6 +88,7 @@ export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
                 <dt>主机名</dt><dd>{displayText(hand.hostname)}</dd>
                 <dt>平台</dt><dd>{displayText(`${hand.os} / ${hand.arch}`)}</dd>
                 <dt>工作目录</dt><dd>{hand.work_dir ? <code>{displayText(hand.work_dir)}</code> : "当前投影未提供"}</dd>
+                {hand.sandbox && <><dt>OS 沙箱</dt><dd>{describeSandbox(hand.sandbox).detail}</dd></>}
               </dl>
               <h3>已公布工具</h3>
               {hand.tools?.length ? <ul className="evidence-list">{hand.tools.map(tool => <li key={tool.name}>

@@ -144,4 +144,37 @@ test("展示审批目标设备且不重复显示目标 Hand", () => {
   expect(targetTerm).toBeInTheDocument();
   expect(targetTerm.nextElementSibling).toHaveTextContent("macbook-pro");
   expect(screen.queryByText("目标 Hand")).not.toBeInTheDocument();
+  expect(screen.queryByText("申请沙箱提权")).not.toBeInTheDocument();
+});
+
+test("沙箱提权审批突出显示申请沙箱提权徽章与提权理由", () => {
+  const escalatedRequest = {
+    ...request,
+    args: {
+      projection_version: "tool-display.v1",
+      bytes: 180,
+      truncated: false,
+      warnings: null,
+      fields: {
+        cmd: { state: "show" as const, value: "apt-get update" },
+        sandbox_escalate: { state: "show" as const, value: true },
+        justification: { state: "show" as const, value: "需要访问系统包管理器安装构建依赖" },
+      },
+    },
+  };
+  const { sdk, patch } = sdkFixture({
+    ...phaseOnline,
+    capabilities: scopes,
+    approvals: { "approval-1": { request: escalatedRequest, conversationId: "conv-1", submitting: false } },
+  });
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+  expect(screen.getByText("申请沙箱提权")).toBeVisible();
+  const note = screen.getByRole("note", { name: "沙箱提权说明" });
+  expect(note).toHaveTextContent("此命令申请绕过 OS 沙箱执行");
+  expect(note).toHaveTextContent("提权理由：需要访问系统包管理器安装构建依赖");
+
+  // Summary mode hides raw args and does not leak escalation fields.
+  act(() => patch({ detailMode: "summary" }));
+  expect(screen.queryByText("申请沙箱提权")).not.toBeInTheDocument();
+  expect(screen.queryByRole("note", { name: "沙箱提权说明" })).not.toBeInTheDocument();
 });

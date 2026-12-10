@@ -342,3 +342,46 @@ test("新对话草稿支持从切换工作区面板绑定项目工作区，自�
   await user.click(screen.getByRole("button", { name: "发送" }));
   expect(send).toHaveBeenCalledWith("初始化项目", { projectId: projectFixture.id, settings: undefined });
 });
+
+test("工作区切换器与设备列表展示 OS 沙箱徽章及断网提示，查看能力显示沙箱详情", async () => {
+  const user = userEvent.setup();
+  const hands = {
+    "hand-a": {
+      hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64", work_dir: "/workspace/a",
+      sandbox: { mode: "workspace-write" as const, backend: "bwrap" as const, allow_network: true, available: true },
+    },
+    "hand-ro": {
+      hand_id: "hand-ro", connected: true, hostname: "RO", os: "darwin", arch: "arm64", work_dir: "/workspace/ro",
+      sandbox: { mode: "read-only" as const, backend: "seatbelt" as const, allow_network: false, available: true },
+    },
+    "hand-raw": {
+      hand_id: "hand-raw", connected: true, hostname: "RAW", os: "windows", arch: "amd64", work_dir: "C:\\work",
+      sandbox: { mode: "danger-full-access" as const, backend: "none" as const, allow_network: true, available: false },
+    },
+  };
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: access(["face:hands:read", "face:sessions:read"]),
+    hands,
+  });
+  sdk.hands.get = vi.fn(async id => hands[id as keyof typeof hands]);
+
+  render(<App sdk={sdk} />);
+  await user.click(screen.getByRole("button", { name: "切换工作区" }));
+  const picker = screen.getByRole("dialog", { name: "切换工作区" });
+  const handList = within(picker).getByRole("list", { name: "设备默认工作区" });
+  expect(within(handList).getByText("沙箱: workspace-write")).toBeVisible();
+  expect(within(handList).getByText("沙箱: 只读 · 断网")).toBeVisible();
+  expect(within(handList).getByText("无沙箱")).toBeVisible();
+
+  await user.click(within(picker).getByRole("button", { name: "查看全部设备" }));
+  const handsDialog = screen.getByRole("dialog", { name: "设备" });
+  expect(within(handsDialog).getByText("沙箱: workspace-write")).toBeVisible();
+  expect(within(handsDialog).getByText("沙箱: 只读 · 断网")).toBeVisible();
+  expect(within(handsDialog).getByText("无沙箱")).toBeVisible();
+
+  const inspectButtons = within(handsDialog).getAllByRole("button", { name: "查看能力" });
+  await user.click(inspectButtons[2]!);
+  expect(within(handsDialog).getByText("OS 沙箱")).toBeVisible();
+  expect(within(handsDialog).getByText("OS 沙箱 · read-only (seatbelt, 断网)")).toBeVisible();
+});

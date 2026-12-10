@@ -1,6 +1,6 @@
 # Half-Pi Agent 工具套组、系统提示词与沙箱重构设计方案
 
-> 状态：**Phase 1–4 与 Phase 5a 已落地验收（Phase 5b Hand OS 级沙箱留作后续独立 PR）** · 2026-12-09  
+> 状态：**Phase 1–5b 已全部落地验收（Linux `bwrap` / macOS Seatbelt / Windows 限权边界 + `sandbox_escalate` 提权闭环）** · 2026-12-10  
 > 关联文档：[`agent-toolkit-benchmark.md`](agent-toolkit-benchmark.md) · [`face-protocol.md`](face-protocol.md) · [`device-worker.md`](device-worker.md) · [`agent-runtime-reference.md`](agent-runtime-reference.md) · [`role-architecture.md`](role-architecture.md)
 
 ---
@@ -193,4 +193,4 @@ type ToolAnnotations struct {
 | **Phase 3 · `hand_id` 统一路由 + `<runtime_context>` / `AGENTS.md`** | ✅ 已完成 | 工作环境工具统一接入可选 `hand_id` 与审批前目标冻结（canonical `args_digest` + 显式 `target_hand_id` 绑定）；纯服务模式禁静默回退宿主机；尾部增量 `<runtime_context>`（切 Hand / 断线感知）与预算受控的工作区 `AGENTS.md` 加载；收敛 `hand` 控制面工具、`use_hand` 降级兜底 | 真实进程 E2E：零 `use_hand` 套壳完成跨 Hand 读写与命令执行，审批卡准确绑定冻结 Hand，切换默认 Hand 仅在下一轮尾部增量注入一次 |
 | **Phase 4 · Codex 风格 Unified Exec 交互终端** | ✅ 已完成 | Hand/Core 侧 `SessionManager`（有界 32 会话 LRU + 纯 Go Linux PTY 与跨平台 build tag）；`exec_command(tty, yield_time_ms, durable)` + `write_stdin` 闭环；与 `durable: true` 持久后台任务共用取消与审计链路；无沙箱过渡期 `tty` 强制审批 + `write_stdin` 黑名单拦截 | 集成与真实进程 E2E 覆盖：短命令直出、长命令超 `yield_time_ms` 返回 `session_id`、交互式 PTY `write_stdin` 与 `Ctrl-C`、空闲超时与 LRU 自动回收进程树无残留；Windows/macOS 交叉编译通过 |
 | **Phase 5a · Shell Token 前缀策略升级** | ✅ 已完成 | `modules/half-pi-core/security/` 升级为纯 Go Shell Token 词法解析与 `Deny > Ask > Allow` 前缀匹配；命令替换（`$(...)`/反引号）、进程替换（`<(...)`）、花括号展开、复合链（`&&`/`||`/`;`/`|`）、重定向与未闭合引号自动禁用前缀放行并降级人工确认 | 越权绕过用例全部拦截，单引号字面量不误报，全 5 模块 `-race` 通过 |
-| **Phase 5b · Hand OS 级沙箱与提权闭环** | ⏭️ 后续独立 PR | Hand 侧落地 Linux `bwrap + seccomp` / macOS Seatbelt / Windows 限权工作区三档沙箱；接入 `sandbox_escalate` + `justification` 单次提权审批 | 需在原生 Linux/macOS/Windows 宿主环境分别做内核沙箱隔离专项验收 |
+| **Phase 5b · Hand OS 级沙箱与提权闭环** | ✅ 已完成 | Hand 侧落地 Linux `bwrap` / macOS Seatbelt / Windows 限权边界三档沙箱（默认 `mode=auto`、`allow_network=true`，显式模式 fail closed）；接入 `sandbox_escalate` + `justification` 强制人工单次提权审批与 WebUI 沙箱徽章/提权理由高亮 | 5 模块 `-race` 全绿、Linux 原生 `bwrap` 隔离单测通过、`darwin/arm64` & `windows/amd64` 交叉编译通过 |

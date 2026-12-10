@@ -135,7 +135,7 @@ make test         # 运行全部 5 个模块的测试
 ### 当前状态摘要（Phase 1 完成度 ~98%）
 
 - **Mind / Hand / Face 核心闭环**：10 个核心对内原语（统一 `hand_id` 路由、Codex 风格 `exec_command`/`write_stdin` Unified Exec、双层先读后写 + SHA-256 校验、`hand` 控制面、`read_tool_output`、`view_skill`）与 `PromptAssembler` 不可变静态前缀/尾部增量上下文已落地；Hand TLS gRPC + Face HTTPS/SSE、Approval Broker、Lifecycle/Outbox、SQLite 持久化、全屏 TUI 与本地管理 CLI 均已可用。
-- **安全策略**：四模式（strict/normal/review/yolo）、纯 Go Shell Token 前缀匹配与语法降级、`DefaultConfirm` 工作区编辑审阅与动态 `review_model_id` 已落地。
+- **安全策略**：四模式（strict/normal/review/yolo）、纯 Go Shell Token 前缀匹配与语法降级、`DefaultConfirm` 工作区编辑审阅、动态 `review_model_id` 与 **Hand OS 级沙箱 Phase 5b**（Linux `bwrap` / macOS Seatbelt / `mode=auto` / `allow_network=true` 默认 + `sandbox_escalate`/`justification` 强制人工提权闭环）已落地。
 - **Super-agent A–E**：恢复基础、可靠汇报、设备执行与上下文预算、单设备只读委派与跨 Hand Work、规则报告与 `report-follow` 已全部完成。
 - **WebUI Face & 近期协议**：`@half-pi/face-web-sdk` 与 `web-ui`（Tailwind v4 + shadcn/ui + `--hp-*` Design System Phases 1–5、Virtuoso 虚拟滚动、用户消息定位条、执行过程折叠块、统一工作区选择器）已落地；`models.v1` + 实时模型发现、`chat_thinking.v1`、`chat_usage.v1`、`projects.v1`、`settings.v1`、`chat_steer.v1`、`artifacts.v1`（Hand ↔ Mind ↔ Face 双向文件传输、跨 Hand 中转、多模态看图与 UTF-8 文本审查）及 Face Bearer 单 Token 多连接均已上线。
 - **详细记录**：已完成模块明细见 [`docs/progress.md`](docs/progress.md)；历史架构决策记录（ADR）见 [`docs/architecture-decisions.md`](docs/architecture-decisions.md)。
@@ -145,7 +145,7 @@ make test         # 运行全部 5 个模块的测试
 - [`docs/progress.md`](docs/progress.md) — 各模块已完成功能明细
 - [`docs/architecture-decisions.md`](docs/architecture-decisions.md) — 历史架构决策记录（ADR）
 - [`docs/face-protocol.md`](docs/face-protocol.md) / [`docs/ai-face-protocol.md`](docs/ai-face-protocol.md) — 统一 Face 协议与 Headless Agent 接入指南
-- [`docs/tool-suite-redesign.md`](docs/tool-suite-redesign.md) — 10 原语工具套组与 Hand OS 沙箱规划（Phase 1–5a 已落地，Phase 5b 待实施）
+- [`docs/tool-suite-redesign.md`](docs/tool-suite-redesign.md) — 10 原语工具套组与 Hand OS 沙箱规划（Phase 1–5b 已全部落地验收）
 - [`docs/web-face-product.md`](docs/web-face-product.md) / [`docs/web-face-architecture.md`](docs/web-face-architecture.md) / [`docs/web-ui-design-system-todo.md`](docs/web-ui-design-system-todo.md) — WebUI Face 规格、纯静态 SPA / Web SDK 架构与设计系统演进
 - [`docs/role-product.md`](docs/role-product.md) / [`docs/role-architecture.md`](docs/role-architecture.md) — Role 职能/助理、长期记忆与多助理群聊设计（待实现）
 - [`docs/artifact-transfer-design.md`](docs/artifact-transfer-design.md) — Hand ↔ Mind ↔ Face Artifact 文件传输架构设计（Phase 1–2 已落地验收，Phase 3 体验增强待实施）
@@ -154,7 +154,6 @@ make test         # 运行全部 5 个模块的测试
 - [`docs/archive/README.md`](docs/archive/README.md) — 已完成（含 Super-agent A–E）、被替代或仅供决策追溯的设计文档索引
 
 #### ⏳ 待完成
-- [ ] `tool-suite-redesign` Phase 5b：Hand 侧 OS 级沙箱（Linux `bwrap + seccomp` / macOS Seatbelt / Windows 限权工作区）与 `sandbox_escalate` / `justification` 提权闭环
 - [ ] Mind 密钥保险箱与 Hand 盲注入（`docs/secret-vault-design.md`，Phase 1 句柄注入+双向脱敏，Phase 2 代理注入+沙箱联动）
 - [ ] Role 体系、长期记忆与多助理群聊（`docs/role-product.md`、`docs/role-architecture.md`）及 WebUI Role 绑定视图（`roles.v1`）
 - [ ] Artifact 文件传输 Phase 3（TUI `/artifact list|save`、侧栏集中文件面板、传输进度条）
@@ -167,12 +166,11 @@ make test         # 运行全部 5 个模块的测试
 
 ## 下一步
 
-1. 推进 `tool-suite-redesign` Phase 5b：Hand 侧 OS 级沙箱与 `sandbox_escalate` 提权闭环
-2. 推进 Mind 密钥保险箱 Phase 1（`docs/secret-vault-design.md`：AES-256-GCM 存储、句柄盲注入与双向输出脱敏）
-3. 推进运行时 P0 鲁棒性补齐（`docs/agent-runtime-reference.md`：Abort Partial Retention、Doom-Loop Guard、流式 Idle Watchdog）
-4. 推进 Role 体系（`docs/role-product.md`、`docs/role-architecture.md`）与 WebUI Role 绑定视图
-5. 讨论并实现首版插件 runtime（`docs/plugin-architecture.md`）及按需评估 MCP Server（`docs/mcp-server.md`）
-6. 在发布环境验收 Windows 凭据/config/database ACL，并完成 Windows ConPTY 与 macOS PTY 的全屏 TUI 及交互终端原生发布验收
+1. 推进 Mind 密钥保险箱 Phase 1（`docs/secret-vault-design.md`：AES-256-GCM 存储、句柄盲注入与双向输出脱敏）
+2. 推进运行时 P0 鲁棒性补齐（`docs/agent-runtime-reference.md`：Abort Partial Retention、Doom-Loop Guard、流式 Idle Watchdog）
+3. 推进 Role 体系（`docs/role-product.md`、`docs/role-architecture.md`）与 WebUI Role 绑定视图
+4. 讨论并实现首版插件 runtime（`docs/plugin-architecture.md`）及按需评估 MCP Server（`docs/mcp-server.md`）
+5. 在发布环境验收 Windows 凭据/config/database ACL，并完成 Windows ConPTY 与 macOS PTY 的全屏 TUI、沙箱及交互终端原生发布验收
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知

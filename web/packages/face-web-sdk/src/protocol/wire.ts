@@ -1248,6 +1248,20 @@ export const ToolInfo = object({
 });
 export type ToolInfo = Infer<typeof ToolInfo>;
 
+export const SandboxMode = enumOf('auto', 'read-only', 'workspace-write', 'danger-full-access');
+export type SandboxMode = Infer<typeof SandboxMode>;
+
+export const SandboxBackend = enumOf('bwrap', 'seatbelt', 'none');
+export type SandboxBackend = Infer<typeof SandboxBackend>;
+
+export const SandboxInfo = object({
+  mode: SandboxMode,
+  backend: SandboxBackend,
+  allow_network: bool,
+  available: bool,
+});
+export type SandboxInfo = Infer<typeof SandboxInfo>;
+
 export const HandSummary = object({
   hand_id: nonempty,
   hostname: nonempty,
@@ -1256,6 +1270,7 @@ export const HandSummary = object({
   work_dir: optional(str),
   connected: bool,
   tools: optional(array(ToolInfo)),
+  sandbox: optional(SandboxInfo),
 });
 export type HandSummary = Infer<typeof HandSummary>;
 
