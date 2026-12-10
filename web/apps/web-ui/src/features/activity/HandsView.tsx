@@ -1,14 +1,14 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Monitor, X } from "lucide-react";
+import { ArrowLeft, Monitor, X } from "lucide-react";
 import { useState } from "react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { can, displayText, errorMessage, ready, supports } from "../../sdk/presentation";
 import { useOperation } from "../../sdk/useOperation";
 
-export function HandsView({ onClose, picker = false, onBrowse }: {
-  onClose?: () => void; picker?: boolean; onBrowse?: () => void;
+export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
+  onClose?: () => void; picker?: boolean; onBrowse?: () => void; onBack?: () => void;
 }) {
   const sdk = useSDK();
   const state = useFaceState();
@@ -22,7 +22,7 @@ export function HandsView({ onClose, picker = false, onBrowse }: {
   const selectAllowed = Boolean(conversationId && allowed && can(state, "face:sessions:write") && supports(state, FaceFeature.HandSelection));
   const ids = new Set<string>();
   if (allowed) {
-    for (const [id, hand] of Object.entries(state.hands)) if (hand?.connected) ids.add(id);
+    for (const [id, hand] of Object.entries(state.hands)) if (hand) ids.add(id);
     if (selected) ids.add(selected);
     if (can(state, "face:tasks:read")) {
       for (const task of Object.values(state.tasks)) if (task) ids.add(task.hand_id);
@@ -34,7 +34,13 @@ export function HandsView({ onClose, picker = false, onBrowse }: {
     await details.run(() => sdk.hands.get(id));
   }
   return <section className="activity-panel" aria-label={picker ? "快速切换设备" : "设备"}>
-    <header className="panel-header"><h2 tabIndex={-1} data-initial-focus><Monitor size={19} />{picker ? "切换设备" : "设备"}</h2>
+    <header className="panel-header">
+      <div className="flex min-w-0 items-center gap-1.5">
+        {onBack && <Button variant="quiet" size="sm" className="gap-1 px-2 text-xs" onClick={onBack}>
+          <ArrowLeft size={14} aria-hidden="true" />返回工作区
+        </Button>}
+        <h2 tabIndex={-1} data-initial-focus><Monitor size={19} />{picker ? "切换设备" : "设备"}</h2>
+      </div>
       {onClose && <Button variant="quiet" size="icon" onClick={onClose} aria-label="关闭设备"><X size={18} /></Button>}
     </header>
     <div className="panel-body">

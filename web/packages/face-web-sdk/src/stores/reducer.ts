@@ -472,11 +472,15 @@ export function reduce(state: State, action: Action): State {
     case "snapshot": return applySnapshot(state, action.snapshot);
     case "conversation_settings": {
       if (!hasScope(state, "face:sessions:read")) return state;
-      const { id, settings: { project_id, ...settings }, projectUpdated } = action;
+      const { id, settings: { project_id, active_workspace_dir, ...settings }, projectUpdated } = action;
       const projects = state.capabilities?.features.includes(FaceFeature.Projects);
       return {
         ...state,
-        conversationSettings: put(state.conversationSettings, id, projects && project_id ? { ...settings, project_id } : settings),
+        conversationSettings: put(state.conversationSettings, id, {
+          ...settings,
+          ...(projects && project_id && { project_id }),
+          ...(active_workspace_dir && { active_workspace_dir }),
+        }),
         conversations: state.conversations.map(c => c.conversation_id === id ? {
           ...c,
           ...(settings.mode && { mode: settings.mode }),

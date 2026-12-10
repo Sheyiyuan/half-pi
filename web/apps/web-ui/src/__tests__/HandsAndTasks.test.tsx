@@ -1,12 +1,12 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { FaceFeature, FaceCommandError, type FaceReport, type TaskLogResult, type TaskSummary } from "@half-pi/face-web-sdk";
+import { FaceFeature, FaceCommandError, type FaceProject, type FaceReport, type FaceWebSDK, type TaskLogResult, type TaskSummary } from "@half-pi/face-web-sdk";
 import { expect, test, vi } from "vitest";
 import { ActivityPanel } from "../features/activity/ActivityPanel";
 import { RunDetail, TaskDetail } from "../features/activity/ExecutionDetails";
 import { App } from "../App";
 import { SDKProvider } from "../sdk/SDKProvider";
-import { access, deferred, phaseConversation, phaseNow, phaseOnline, sdkFixture } from "./fixture";
+import { access, deferred, modelCatalog, phaseConversation, phaseNow, phaseOnline, projectFixture, sdkFixture } from "./fixture";
 
 const task: TaskSummary = {
   task_id: "task-1", conversation_id: "conv-1", hand_id: "offline", status: "succeeded", tool: "compile",
@@ -20,13 +20,13 @@ const report: FaceReport = {
   created_at: phaseNow, finished_at: phaseNow,
 };
 
-test("Hand picker 保留已确认设备和草稿，busy 后可重试，Esc 归还焦点", async () => {
+test("工作区切换器保留已确认工作区和草稿，busy 后可重试，Esc 归还焦点", async () => {
   const user = userEvent.setup();
   const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: access(
     ["face:hands:read", "face:tasks:read", "face:sessions:read", "face:sessions:write", "face:chat"], [FaceFeature.HandSelection]),
     hands: {
-      "hand-a": { hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64" },
-      "hand-b": { hand_id: "hand-b", connected: true, hostname: "B", os: "linux", arch: "amd64" },
+      "hand-a": { hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64", work_dir: "/workspace/a" },
+      "hand-b": { hand_id: "hand-b", connected: true, hostname: "B", os: "linux", arch: "amd64", work_dir: "/workspace/b" },
     },
     tasks: { "task-1": task }, drafts: { "conv-1": { text: "构建草稿" } },
   });
@@ -38,23 +38,29 @@ test("Hand picker 保留已确认设备和草稿，busy 后可重试，Esc 归�
       return { conversation_id: "conv-1", active_hand: "hand-b" };
     });
   render(<App sdk={sdk} />);
-  const pill = screen.getByRole("button", { name: /设备 hand-a/ });
+  const pill = screen.getByRole("button", { name: "切换工作区" });
+  expect(pill).toHaveTextContent("hand-a");
+  expect(pill).toHaveTextContent("/workspace/a");
   await user.click(pill);
-  const picker = screen.getByRole("dialog", { name: "切换设备" });
+  const picker = screen.getByRole("dialog", { name: "切换工作区" });
   expect(within(picker).getByText("离线")).toBeInTheDocument();
+  expect(within(picker).getByRole("list", { name: "设备默认工作区" })).toBeInTheDocument();
   const switcher = within(picker).getByRole("button", { name: "切换到 hand-b" });
   expect(switcher).toHaveAttribute("type", "button");
   expect(within(switcher).getByText("hand-b")).toBeInTheDocument();
+  expect(within(switcher).getByText("/workspace/b")).toBeInTheDocument();
   switcher.focus();
   await user.keyboard("{Enter}");
-  expect(pill).toHaveAccessibleName(/设备 hand-a/);
+  expect(pill).toHaveAccessibleName("切换工作区");
+  expect(pill).toHaveTextContent("hand-a");
   expect(switcher).toBeDisabled();
   await act(async () => response.reject(new FaceCommandError("busy")));
   expect(await within(picker).findByText(/请在回复结束后切换/)).toBeInTheDocument();
-  expect(pill).toHaveAccessibleName(/设备 hand-a/);
+  expect(pill).toHaveTextContent("hand-a");
   expect(screen.getByRole("textbox", { name: "消息" })).toHaveValue("构建草稿");
   await user.click(switcher);
-  expect(pill).toHaveAccessibleName(/设备 hand-b/);
+  expect(pill).toHaveTextContent("hand-b");
+  expect(pill).toHaveTextContent("/workspace/b");
   await user.keyboard("{Escape}");
   expect(pill).toHaveFocus();
 });
@@ -169,7 +175,7 @@ test("任务取消等待 Hand 对账，收到确认终态才停止等待", async
   expect(screen.queryByText("等待 Hand 对账确认")).not.toBeInTheDocument();
 });
 
-test("桌面设备入口可打开完整设备能力和工作目录投影", async () => {
+test("工作区入口可打开完整设备能力和工作目录投影，并支持返回工作区面板", async () => {
   const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: access(["face:hands:read", "face:sessions:read"]),
     hands: { "hand-a": { hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64" } },
   });
@@ -180,10 +186,127 @@ test("桌面设备入口可打开完整设备能力和工作目录投影", async
     return device;
   });
   render(<App sdk={sdk} />);
-  await userEvent.click(screen.getByRole("button", { name: /设备 hand-a/ }));
+  await userEvent.click(screen.getByRole("button", { name: "切换工作区" }));
   await userEvent.click(screen.getByRole("button", { name: "查看全部设备" }));
-  await userEvent.click(screen.getByRole("button", { name: "查看能力" }));
+  const handsDialog = screen.getByRole("dialog", { name: "设备" });
+  await userEvent.click(within(handsDialog).getByRole("button", { name: "查看能力" }));
   expect(sdk.hands.get).toHaveBeenCalledWith("hand-a");
-  expect(screen.getByText("/build/workspace")).toBeInTheDocument();
-  expect(screen.getByText(/构建设备工具/)).toBeInTheDocument();
+  expect(within(handsDialog).getByText("/build/workspace")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "切换工作区" })).toHaveTextContent("/build/workspace");
+  expect(within(handsDialog).getByText(/构建设备工具/)).toBeInTheDocument();
+  await userEvent.click(within(handsDialog).getByRole("button", { name: "返回工作区" }));
+  expect(screen.getByRole("dialog", { name: "切换工作区" })).toBeVisible();
+});
+
+test("统一工作区面板分组展示项目工作区与设备默认工作区，支持联动切换项目/Hand 并跳转项目管理", async () => {
+  const user = userEvent.setup();
+  const deployProject: FaceProject = {
+    id: "ops-project",
+    name: "容器集群",
+    workspaces: [
+      { hand_id: "docker-hand", work_dir: "/srv/deploy", label: "生产" },
+      { hand_id: "offline-hand", work_dir: "/srv/staging", label: "预发" },
+    ],
+    default_hand_id: "docker-hand",
+    created_at: phaseNow,
+    updated_at: phaseNow,
+  };
+  const { sdk, patch, setConversationSettings } = sdkFixture({
+    ...phaseOnline,
+    capabilities: access(
+      ["face:hands:read", "face:sessions:read", "face:sessions:write", "face:chat"],
+      [FaceFeature.HandSelection, FaceFeature.Projects, FaceFeature.Models],
+    ),
+    modelCatalog,
+    projects: [projectFixture, deployProject],
+    hands: {
+      "hand-a": { hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64", work_dir: "/home/dev/default-a" },
+      "docker-hand": { hand_id: "docker-hand", connected: true, hostname: "D", os: "linux", arch: "arm64", work_dir: "/workspace" },
+      "offline-hand": { hand_id: "offline-hand", connected: false, hostname: "S", os: "linux", arch: "amd64", work_dir: "/srv" },
+    },
+  });
+  sdk.hands.select = vi.fn(async (_conversationId, handId) => {
+    patch({ conversations: [{ ...sdk.getState().conversations[0]!, active_hand: handId }] });
+    return { conversation_id: "conv-1", active_hand: handId };
+  });
+
+  render(<App sdk={sdk} />);
+  const pill = screen.getByRole("button", { name: "切换工作区" });
+  expect(pill).toHaveTextContent("hand-a");
+  expect(pill).toHaveTextContent("/home/dev/default-a");
+
+  await user.click(pill);
+  const picker = screen.getByRole("dialog", { name: "切换工作区" });
+  const projectList = within(picker).getByRole("list", { name: "项目工作区" });
+  const handList = within(picker).getByRole("list", { name: "设备默认工作区" });
+
+  // Both groups render with bound directory paths and online/offline statuses.
+  expect(within(projectList).getByText("/work/release")).toBeVisible();
+  expect(within(projectList).getByText("/srv/deploy")).toBeVisible();
+  expect(within(projectList).getByText("/srv/staging")).toBeVisible();
+  expect(within(projectList).getByText("离线")).toBeVisible();
+  expect(within(handList).getByText("/workspace")).toBeVisible();
+  expect(within(handList).getByText("linux / arm64")).toBeVisible();
+
+  // Offline project workspace cannot be selected when switching Hand is required.
+  expect(within(projectList).queryByRole("button", { name: /切换到项目工作区 容器集群.*offline-hand/ })).toBeNull();
+
+  // Selecting an online project workspace switches Hand AND updates conversation project_id + active_workspace_dir.
+  await user.click(within(projectList).getByRole("button", { name: "切换到项目工作区 容器集群 (生产) · docker-hand" }));
+  expect(sdk.hands.select).toHaveBeenCalledWith("conv-1", "docker-hand");
+  expect(setConversationSettings).toHaveBeenCalledWith("conv-1", {
+    project_id: "ops-project",
+    active_workspace_dir: "/srv/deploy",
+  });
+  expect(pill).toHaveTextContent("容器集群");
+  expect(pill).toHaveTextContent("/srv/deploy");
+
+  // Selecting docker-hand's standalone default workspace detaches project_id and active_workspace_dir without redundant hand.select.
+  await user.click(within(handList).getByRole("button", { name: "切换到 docker-hand" }));
+  expect(sdk.hands.select).toHaveBeenCalledTimes(1);
+  expect(setConversationSettings).toHaveBeenLastCalledWith("conv-1", {
+    project_id: "",
+    active_workspace_dir: "",
+  });
+  expect(pill).toHaveTextContent("docker-hand");
+  expect(pill).toHaveTextContent("/workspace");
+
+  // Footer button jumps straight to Settings -> 项目管理 and restores focus to header workspace pill on Escape.
+  await user.click(within(picker).getByRole("button", { name: "管理项目与工作区" }));
+  expect(screen.getByRole("tab", { name: "项目管理", selected: true })).toBeVisible();
+  await user.keyboard("{Escape}");
+  expect(pill).toHaveFocus();
+});
+
+test("新对话草稿支持从切换工作区面板绑定项目工作区并在发送时携带 projectId", async () => {
+  const user = userEvent.setup();
+  const send = vi.fn<FaceWebSDK["chat"]["send"]>(async () => ({ request_id: "sent", status: "succeeded" }));
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    selection: { id: "draft-new", isDraftNew: true },
+    conversations: [],
+    drafts: { "draft-new": { text: "初始化项目" } },
+    capabilities: access(
+      ["face:hands:read", "face:sessions:read", "face:sessions:write", "face:chat"],
+      [FaceFeature.Projects, FaceFeature.HandSelection],
+    ),
+    projects: [projectFixture],
+    hands: {
+      "hand-a": { hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64", work_dir: "/workspace" },
+    },
+  });
+
+  render(<App sdk={{ ...sdk, chat: { ...sdk.chat, send } }} />);
+  const pill = screen.getByRole("button", { name: "切换工作区" });
+  expect(pill).toHaveTextContent("未选工作区");
+
+  await user.click(pill);
+  const picker = screen.getByRole("dialog", { name: "切换工作区" });
+  await user.click(within(picker).getByRole("button", { name: "切换到项目工作区 发布项目 (主目录) · hand-a" }));
+  expect(pill).toHaveTextContent("发布项目");
+  expect(pill).toHaveTextContent("/work/release");
+  await user.keyboard("{Escape}");
+
+  await user.click(screen.getByRole("button", { name: "发送" }));
+  expect(send).toHaveBeenCalledWith("初始化项目", { projectId: projectFixture.id, settings: undefined });
 });

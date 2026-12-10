@@ -245,6 +245,7 @@ export const FaceConversationSettingsSet = object({
   context_window: optional(uint),
   mode: optional(FaceSecurityMode),
   project_id: optional(str),
+  active_workspace_dir: optional(str),
 });
 export type FaceConversationSettingsSet = Infer<typeof FaceConversationSettingsSet>;
 
@@ -332,6 +333,7 @@ export const FaceConversationSettingsResult = object({
   context_window: uint,
   mode: optional(maybeEmpty(FaceSecurityMode)),
   project_id: optional(str),
+  active_workspace_dir: optional(str),
 });
 export type FaceConversationSettingsResult = Infer<typeof FaceConversationSettingsResult>;
 

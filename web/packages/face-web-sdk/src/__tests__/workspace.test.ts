@@ -205,6 +205,11 @@ describe("Project and settings protocol", () => {
     expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, mode: "review" })).toBe(true);
     expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, mode: "" })).toBe(false);
     expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, project_id: "" })).toBe(true);
+    expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, active_workspace_dir: "/workspace/sub" })).toBe(true);
+    expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, active_workspace_dir: "" })).toBe(true);
+    expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, active_workspace_dir: "   " })).toBe(false);
+    expect(validateCommand("face.conversation.settings.set", { ...settingsCommand, active_workspace_dir: "/a\nb" })).toBe(false);
+    expect(validateResultData("conversation.settings.set", { ...baseSettings, mode: "", project_id: "", active_workspace_dir: "/workspace/sub" })).toBe(true);
     expect(validateResultData("conversation.settings.set", { ...baseSettings, mode: "", project_id: "" })).toBe(true);
     for (const project_id of [" project", "bad\u001f", "界".repeat(86)]) {
       expect(validateCommand("face.conversation.create", { ...meta, project_id })).toBe(false);

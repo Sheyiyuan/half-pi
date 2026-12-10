@@ -265,6 +265,8 @@ const nonWhitespace = /[^\p{White_Space}]/u;
 const validModelLabel = (value: string) =>
   !!value && utf8Bytes(value) <= 256 && !edgeWhitespace.test(value) && !controlRune.test(value);
 const validOptionalLabel = (value?: string) => !value || validModelLabel(value);
+const validOptionalWorkspaceDir = (value?: string) =>
+  !value || (nonWhitespace.test(value) && utf8Bytes(value) <= 1024 && !controlRune.test(value));
 
 function validProviderBaseURL(value: string): boolean {
   if (utf8Bytes(value) > 2048 || /[\u0000-\u001f\u007f?#]/.test(value) || /%(?![0-9a-f]{2})/i.test(value)) return false;
@@ -357,7 +359,8 @@ const commandChecks: CommandChecks = {
   "face.conversation.create": v => validOptionalLabel(v.project_id),
   "face.conversation.settings.set": v =>
     (v.model_id !== undefined || v.reasoning_effort !== undefined || v.context_window !== undefined ||
-      v.mode !== undefined || v.project_id !== undefined) && validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id),
+      v.mode !== undefined || v.project_id !== undefined || v.active_workspace_dir !== undefined) &&
+    validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id) && validOptionalWorkspaceDir(v.active_workspace_dir),
 };
 
 function validArtifactQuery(v: p.FaceArtifactGet): boolean {
@@ -428,7 +431,8 @@ const checks: Checks = {
   "conversation.list": v => v.conversations.every(c => validOptionalLabel(c.project_id)),
   "conversation.create": v => validOptionalLabel(v.conversation.project_id),
   "conversation.rename": v => validOptionalLabel(v.conversation.project_id),
-  "conversation.settings.set": v => validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id),
+  "conversation.settings.set": v =>
+    validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id) && validOptionalWorkspaceDir(v.active_workspace_dir),
   "conversation.messages": v => v.messages.length <= 500 && msgOrder(v.messages) &&
     (v.has_more ? !!v.next_before_seq && v.next_before_seq === v.messages[0]?.seq : !v.next_before_seq),
   "conversation.tool_history": v => v.tool_history.length <= 128 && (!v.next_cursor || !!v.tool_history.length) &&
