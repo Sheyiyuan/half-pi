@@ -1451,6 +1451,25 @@ func validateHandSummary(v HandSummary) error {
 	if !v.Connected {
 		return fmt.Errorf("hand must be connected")
 	}
+	if v.Sandbox != nil {
+		if err := validateSandboxInfo(*v.Sandbox); err != nil {
+			return fmt.Errorf("hand.sandbox: %w", err)
+		}
+	}
+	return nil
+}
+
+func validateSandboxInfo(v SandboxInfo) error {
+	switch v.Mode {
+	case "auto", "read-only", "workspace-write", "danger-full-access":
+	default:
+		return fmt.Errorf("unknown sandbox mode %q", v.Mode)
+	}
+	switch v.Backend {
+	case "bwrap", "seatbelt", "none":
+	default:
+		return fmt.Errorf("unknown sandbox backend %q", v.Backend)
+	}
 	return nil
 }
 

@@ -113,9 +113,17 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 		cfg.Hand.WorkDir = workDir
 	}
 
+	sb, err := hand.InitSandbox(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("initialize Hand sandbox: %w", err)
+	}
+	sbInfo := sb.Info()
+	fmt.Fprintf(logs, "Hand sandbox: mode=%s backend=%s available=%t net=%t\n",
+		sbInfo.Mode, sbInfo.Backend, sbInfo.Available, sbInfo.AllowNetwork)
+
 	credentials := handgrpc.Credentials{
 		Label: cfg.Hand.ID, Token: cfg.Server.Token,
-		ApplicationKey: cfg.Server.ApplicationKey, Info: *hand.CollectHandInfo(),
+		ApplicationKey: cfg.Server.ApplicationKey, Info: *hand.CollectHandInfoWithSandbox(&sbInfo),
 	}
 
 	manager, err := taskmanager.New(taskmanager.Config{
@@ -165,6 +173,7 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 		backoff = 1 * time.Second
 
 		h := hand.NewWithTaskManager(conn, cfg, manager)
+		h.SetSandbox(sb)
 		err = h.Serve(ctx)
 		_ = conn.Close()
 		if errors.Is(err, context.Canceled) || ctx.Err() != nil {

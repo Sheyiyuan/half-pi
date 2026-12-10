@@ -12,6 +12,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
@@ -37,6 +38,11 @@ type Hand struct {
 
 	tasksMu sync.Mutex
 	tasks   map[string]*task
+
+	sandboxMu   sync.Mutex
+	sandboxInit bool
+	sandbox     sandbox.Runner
+	sandboxErr  error
 }
 
 // New 创建 Hand 实例。
@@ -51,6 +57,50 @@ func NewWithTaskManager(conn Connection, cfg *config.Config, manager *taskmanage
 		catalog: executor.DefaultCatalog(), tasks: make(map[string]*task),
 		sessions: tools.NewSessionManager(tools.SessionManagerConfig{}),
 	}
+}
+
+// SetSandbox 绑定 Hand 启动时探测完成的 OS 沙箱运行器。
+func (h *Hand) SetSandbox(runner sandbox.Runner) {
+	h.sandboxMu.Lock()
+	h.sandbox = runner
+	h.sandboxErr = nil
+	h.sandboxInit = true
+	h.sandboxMu.Unlock()
+}
+
+func (h *Hand) resolveSandbox(ctx context.Context) (sandbox.Runner, error) {
+	h.sandboxMu.Lock()
+	if h.sandboxInit {
+		runner, err := h.sandbox, h.sandboxErr
+		h.sandboxMu.Unlock()
+		return runner, err
+	}
+	h.sandboxMu.Unlock()
+
+	if h.cfg == nil {
+		return nil, nil
+	}
+	var runner sandbox.Runner
+	sb, err := InitSandbox(ctx, h.cfg)
+	if err == nil {
+		runner = sb
+	}
+	h.sandboxMu.Lock()
+	if !h.sandboxInit {
+		h.sandbox = runner
+		h.sandboxErr = err
+		h.sandboxInit = true
+	}
+	runner, err = h.sandbox, h.sandboxErr
+	h.sandboxMu.Unlock()
+	return runner, err
+}
+
+func (h *Hand) escalationAllowed() bool {
+	if h.cfg == nil {
+		return true
+	}
+	return h.cfg.Hand.Sandbox.EscalateAllowed()
 }
 
 // toolCatalog 返回本节点解析工具所用的目录。

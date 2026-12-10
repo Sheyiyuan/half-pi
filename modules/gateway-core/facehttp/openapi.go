@@ -335,6 +335,12 @@ func commandOperation(typ string, dto reflect.Type) object {
 	if typ == protocol.TypeFaceCapabilitiesGet {
 		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.FaceCapabilitiesResult]())
 	}
+	if typ == protocol.TypeFaceHandList {
+		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.HandListResult]())
+	}
+	if typ == protocol.TypeFaceHandGet {
+		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.HandGetResult]())
+	}
 	return operation
 }
 
@@ -367,6 +373,9 @@ func jsonSchema(typ reflect.Type) object {
 	case reflect.Slice, reflect.Array:
 		return object{"type": "array", "items": jsonSchema(typ.Elem())}
 	case reflect.Map:
+		if typ.Elem().Kind() == reflect.Interface {
+			return object{"type": "object", "additionalProperties": true}
+		}
 		return object{"type": "object", "additionalProperties": jsonSchema(typ.Elem())}
 	case reflect.Struct:
 		properties := make(object)
@@ -434,6 +443,13 @@ func collectJSONFields(typ reflect.Type, properties object, required *[]string) 
 		case reflect.TypeFor[protocol.FaceProviderModelsResult]():
 			if name == "models" {
 				schema["maxItems"] = protocol.MaxFaceProviderDiscoveredModels
+			}
+		case reflect.TypeFor[protocol.SandboxInfo]():
+			switch name {
+			case "mode":
+				schema["enum"] = []string{"auto", "read-only", "workspace-write", "danger-full-access"}
+			case "backend":
+				schema["enum"] = []string{"bwrap", "seatbelt", "none"}
 			}
 		case reflect.TypeFor[protocol.FaceModelUpsert](), reflect.TypeFor[protocol.FaceModelView](), reflect.TypeFor[protocol.FaceDiscoveredModel]():
 			switch name {

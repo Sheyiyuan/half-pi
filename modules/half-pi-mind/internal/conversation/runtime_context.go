@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	"fmt"
 	"runtime"
 	"strings"
 	"time"
@@ -72,6 +73,7 @@ func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLo
 	snapshot.HandStatus = "online"
 	if peer.Info != nil {
 		snapshot.OS, snapshot.Arch, snapshot.WorkDir = peer.Info.OS, peer.Info.Arch, peer.Info.WorkDir
+		snapshot.Sandbox = formatHandSandbox(peer.Info.Sandbox)
 	}
 	query, cancel := context.WithTimeout(requestctx.WithAuxiliary(ctx), 2*time.Second)
 	defer cancel()
@@ -109,4 +111,22 @@ func advertisesWorkspaceInstructions(tools []protocol.ToolInfo) bool {
 		}
 	}
 	return false
+}
+
+func formatHandSandbox(info *protocol.SandboxInfo) string {
+	if info == nil || strings.TrimSpace(info.Mode) == "" {
+		return ""
+	}
+	backend := strings.TrimSpace(info.Backend)
+	if backend == "" {
+		backend = "none"
+	}
+	if !info.Available || backend == "none" {
+		return fmt.Sprintf("%s (%s)", info.Mode, backend)
+	}
+	net := "off"
+	if info.AllowNetwork {
+		net = "on"
+	}
+	return fmt.Sprintf("%s (%s, net=%s)", info.Mode, backend, net)
 }

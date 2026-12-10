@@ -3,6 +3,7 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sync"
 	"time"
@@ -171,16 +172,39 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		return denyAuthorization("Mind cannot verify a remote-only tool without explicit approval", "unknown_remote_tool")
 	}
 
-	// Transformer 可以更改参数，因此对冻结后的 tty 再执行一次强制审批。
+	// Transformer 可以更改参数，因此对冻结后的 sandbox_escalate 与 tty 再执行一次强制审批判定。
+	sandboxEscalate, escalateJustification := tools.IsSandboxEscalateCommand(frozen.Tool, frozen.Args)
+	if sandboxEscalate {
+		decision = coreexec.DecisionConfirm
+		if escalateJustification != "" {
+			reason = "sandbox escalation requested: " + escalateJustification
+		} else {
+			reason = "sandbox escalation requested"
+		}
+	}
 	tty := tools.IsTTYCommand(frozen.Tool, frozen.Args)
+	targetSandboxed := requestctx.TargetHandSandboxed(ctx)
+	ttyForceUser := false
 	if tty {
 		if frozen.Background != nil {
 			return denyAuthorization(tools.DurableTTYError, "durable_tty")
 		}
-		decision, reason = coreexec.DecisionConfirm, tools.InteractiveExecWarning
+		if !targetSandboxed {
+			ttyForceUser = true
+			if !sandboxEscalate {
+				decision, reason = coreexec.DecisionConfirm, tools.InteractiveExecWarning
+			}
+		} else if !sandboxEscalate {
+			// 目标 Hand 已启用有效 OS 沙箱时，tty 不再触发过渡期强制人工审批，回退到常规命令策略评估。
+			cmdDecision, cmdReason := evaluateSandboxedTTYCommand(frozen.Args, policy)
+			if cmdDecision == coreexec.DecisionDeny {
+				return denyAuthorization(cmdReason, "deterministic_deny")
+			}
+			decision, reason = cmdDecision, cmdReason
+		}
 	}
 	sensitivePublication := mode == "review" && frozen.Tool == "publish_file" && decision == coreexec.DecisionConfirm
-	hardForceUser := frozen.ForceUserApproval || tty || sensitivePublication
+	hardForceUser := frozen.ForceUserApproval || sandboxEscalate || ttyForceUser || sensitivePublication
 	needsUser := hardForceUser
 	reasonCode := "policy_allow"
 	if reason == "" && hardForceUser {
@@ -199,7 +223,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 		reasonCode = "normal_policy"
 	case "review":
-		if !needsUser && reviewCandidate(found, tool, frozen.Args, policy) {
+		if !needsUser && reviewCandidate(found, tool, frozen.Args, policy, tty && targetSandboxed && !sandboxEscalate) {
 			metadata := reviewerMetadata(reviewer, policyVersion)
 			_ = notifyReview(reviewObserver, ctx, corelifecycle.PhaseSecurityReviewRequested, frozen, metadata, nil)
 			verdict, err := reviewSafely(ctx, reviewer, frozen, metadata, catalog)
@@ -325,12 +349,37 @@ func notifyReview(observer ReviewObserver, ctx context.Context, phase corelifecy
 	return nil
 }
 
-func reviewCandidate(found bool, tool coreexec.Tool, args []byte, policy *security.Policy) bool {
+func evaluateSandboxedTTYCommand(args []byte, policy *security.Policy) (coreexec.Decision, string) {
+	var p struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(args, &p); err != nil {
+		return coreexec.DecisionDeny, fmt.Sprintf("failed to parse args: %v", err)
+	}
+	if p.Command == "" {
+		return coreexec.DecisionDeny, "command cannot be empty"
+	}
+	decision, reason := policy.Check(p.Command)
+	switch decision {
+	case security.Deny:
+		return coreexec.DecisionDeny, "blocked by security policy: " + reason
+	case security.NeedApproval:
+		return coreexec.DecisionConfirm, "requires approval: " + reason
+	default:
+		return coreexec.DecisionAllow, ""
+	}
+}
+
+func reviewCandidate(found bool, tool coreexec.Tool, args []byte, policy *security.Policy, sandboxedTTY bool) bool {
 	if !found {
 		return false
 	}
 	if tool.DefaultConfirm {
 		return true
+	}
+	if sandboxedTTY {
+		decision, _ := evaluateSandboxedTTYCommand(args, policy.WithMode(security.ModeNormal))
+		return decision == coreexec.DecisionConfirm
 	}
 	if tool.PolicyCheck == nil {
 		return false

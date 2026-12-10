@@ -165,3 +165,47 @@ func testTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
 	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}},
 		&tls.Config{RootCAs: roots, ServerName: "mind.test"}
 }
+
+func TestTLSHandStreamPreservesSandboxInfo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	credentials := Credentials{
+		Label:          "sandbox-node",
+		Token:          "token",
+		ApplicationKey: "app",
+		Info: protocol.HandInfo{
+			OS:       "linux",
+			Arch:     "amd64",
+			Hostname: "host",
+			WorkDir:  "/work",
+			Sandbox: &protocol.SandboxInfo{
+				Mode:         "workspace-write",
+				Backend:      "bwrap",
+				AllowNetwork: true,
+				Available:    true,
+			},
+		},
+	}
+
+	gotInfo := make(chan protocol.HandInfo, 1)
+	address, tlsClient := startTestServer(t, func(ctx context.Context, cred Credentials, stream Stream) error {
+		gotInfo <- cred.Info
+		if err := stream.Ready("session-sb"); err != nil {
+			return err
+		}
+		_, err := stream.Read()
+		return err
+	})
+
+	client, err := Dial(ctx, address, tlsClient, credentials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	received := <-gotInfo
+	if !reflect.DeepEqual(received, credentials.Info) {
+		t.Fatalf("received HandInfo = %#v, want %#v", received, credentials.Info)
+	}
+}

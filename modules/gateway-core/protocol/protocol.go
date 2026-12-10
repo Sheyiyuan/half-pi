@@ -98,12 +98,21 @@ type Register struct {
 	ClientShare     string   `json:"client_share"`
 }
 
+// SandboxInfo 描述 Hand 节点当前的 OS 级沙箱配置与可用状态。
+type SandboxInfo struct {
+	Mode         string `json:"mode"`
+	Backend      string `json:"backend"`
+	AllowNetwork bool   `json:"allow_network"`
+	Available    bool   `json:"available"`
+}
+
 // HandInfo 是 Hand 在加密注册证明中上报的静态设备信息。
 type HandInfo struct {
-	OS       string `json:"os"`       // 操作系统：linux / darwin / windows
-	Arch     string `json:"arch"`     // CPU 架构：amd64 / arm64
-	Hostname string `json:"hostname"` // 主机名
-	WorkDir  string `json:"work_dir"` // 工作目录
+	OS       string       `json:"os"`                // 操作系统：linux / darwin / windows
+	Arch     string       `json:"arch"`              // CPU 架构：amd64 / arm64
+	Hostname string       `json:"hostname"`          // 主机名
+	WorkDir  string       `json:"work_dir"`          // 工作目录
+	Sandbox  *SandboxInfo `json:"sandbox,omitempty"` // OS 沙箱状态（可选）
 }
 
 // Registered 是服务端接受注册后加密返回给客户端的会话信息。

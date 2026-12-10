@@ -35,13 +35,32 @@ func IsTTYCommand(name string, args json.RawMessage) bool {
 	}
 }
 
+// IsSandboxEscalateCommand 判断命令工具的参数是否请求沙箱提权并返回理由。
+func IsSandboxEscalateCommand(name string, args json.RawMessage) (bool, string) {
+	switch name {
+	case "exec_command", "exec_cmd", "exec_ps":
+		var p struct {
+			SandboxEscalate bool   `json:"sandbox_escalate"`
+			Justification   string `json:"justification"`
+		}
+		if json.Unmarshal(args, &p) == nil && p.SandboxEscalate {
+			return true, strings.TrimSpace(p.Justification)
+		}
+		return false, ""
+	default:
+		return false, ""
+	}
+}
+
 type commandArgs struct {
-	Command     string  `json:"command"`
-	Timeout     float64 `json:"timeout"`
-	CWD         string  `json:"cwd"`
-	Shell       string  `json:"shell"`
-	TTY         bool    `json:"tty"`
-	YieldTimeMs int64   `json:"yield_time_ms"`
+	Command         string  `json:"command"`
+	Timeout         float64 `json:"timeout"`
+	CWD             string  `json:"cwd"`
+	Shell           string  `json:"shell"`
+	TTY             bool    `json:"tty"`
+	YieldTimeMs     int64   `json:"yield_time_ms"`
+	SandboxEscalate bool    `json:"sandbox_escalate"`
+	Justification   string  `json:"justification"`
 }
 
 func commandTool(name, fixedShell string) executor.Tool {
@@ -58,6 +77,8 @@ func commandTool(name, fixedShell string) executor.Tool {
 	properties = append(properties,
 		executor.PropertySchema{Name: "tty", Type: "boolean", Description: "为该单个进程分配独立伪终端（PTY），用于交互式 REPL 或确认提示", Review: executor.ReviewInclude},
 		executor.PropertySchema{Name: "yield_time_ms", Type: "integer", Description: "同步等待毫秒数（默认 10000，范围 250–30000）；仍在运行时返回 session_id 供 write_stdin 使用", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "sandbox_escalate", Type: "boolean", Description: "请求单次跳过 OS 沙箱执行命令（必须提供 justification 并经过显式批准）", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "justification", Type: "string", Description: "请求 sandbox_escalate 时的提权理由说明", Review: executor.ReviewInclude},
 	)
 	check := func(args json.RawMessage, checkPolicy func(string) (security.Decision, string)) (executor.Decision, string) {
 		// shell 和 cwd 由实际执行节点校验，Mind 的平台与目录可能不同。
@@ -68,10 +89,15 @@ func commandTool(name, fixedShell string) executor.Tool {
 		if p.Command == "" {
 			return executor.DecisionDeny, "command cannot be empty"
 		}
+		if p.SandboxEscalate && strings.TrimSpace(p.Justification) == "" {
+			return executor.DecisionDeny, "sandbox_escalate requires a non-empty justification"
+		}
 		decision, reason := checkPolicy(p.Command)
 		switch {
 		case decision == security.Deny:
 			return executor.DecisionDeny, "blocked by security policy: " + reason
+		case p.SandboxEscalate:
+			return executor.DecisionConfirm, "sandbox escalation requested: " + strings.TrimSpace(p.Justification)
 		case p.TTY:
 			return executor.DecisionConfirm, InteractiveExecWarning
 		case decision == security.NeedApproval:
@@ -109,6 +135,9 @@ func parseCommandArgs(args json.RawMessage, fixedShell string) (commandArgs, err
 func validateCommandArgs(p *commandArgs, fixedShell string) error {
 	if p.Command == "" {
 		return fmt.Errorf("command cannot be empty")
+	}
+	if p.SandboxEscalate && strings.TrimSpace(p.Justification) == "" {
+		return fmt.Errorf("sandbox_escalate requires a non-empty justification")
 	}
 	if fixedShell != "" {
 		p.Shell = fixedShell
@@ -163,6 +192,10 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 
 	cmd := platformCommand(p.Shell, shellFlag(p.Shell), p.Command)
 	cmd.Dir = p.CWD
+	cmd, err = wrapExecCommand(ctx, cmd, p.SandboxEscalate)
+	if err != nil {
+		return &executor.ToolResult{Error: fmt.Sprintf("准备沙箱命令失败: %v", err)}
+	}
 	stdout := commandOutput{ctx: ctx, kind: "stdout"}
 	stderr := commandOutput{ctx: ctx, kind: "stderr"}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr

@@ -52,11 +52,19 @@ message Hello {
   DeviceInfo info = 4;
 }
 
+message SandboxInfo {
+  string mode = 1;
+  string backend = 2;
+  bool allow_network = 3;
+  bool available = 4;
+}
+
 message DeviceInfo {
   string os = 1;
   string arch = 2;
   string hostname = 3;
   string work_dir = 4;
+  SandboxInfo sandbox = 5;
 }
 
 message Ready {

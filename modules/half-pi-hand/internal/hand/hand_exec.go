@@ -109,6 +109,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		execCtx = executor.WithProgress(execCtx, pump.report)
 	}
 	execCtx = tools.WithSessionManager(execCtx, h.sessions)
+	execCtx = h.bindSandboxContext(execCtx, rpc, args)
 	if transfer != nil {
 		switch rpc.Tool {
 		case "publish_file":
@@ -180,10 +181,16 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
 		return
 	}
+	args, err := json.Marshal(rpc.Args)
+	if err != nil {
+		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, fmt.Sprintf("marshal args: %v", err))
+		return
+	}
 	task, created, err := h.taskManager.Start(rpc, digest, func(ctx context.Context, progress executor.ProgressFunc) *executor.ToolResult {
 		if supportsProgress(rpc.Tool) {
 			ctx = executor.WithProgress(ctx, progress)
 		}
+		ctx = h.bindSandboxContext(ctx, rpc, args)
 		result := prepared.Execute(ctx)
 		toolResult := &executor.ToolResult{Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...)}
 		if result.ExecutionOutcome == executor.ExecutionSucceeded && result.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
@@ -234,6 +241,21 @@ func protocolResultBlocks(blocks []executor.ResultBlock) []protocol.ToolResultBl
 		})
 	}
 	return result
+}
+
+func (h *Hand) bindSandboxContext(ctx context.Context, rpc protocol.RPC, args json.RawMessage) context.Context {
+	if !isCommandTool(rpc.Tool) {
+		return ctx
+	}
+	if runner, err := h.resolveSandbox(ctx); err == nil && runner != nil {
+		ctx = tools.WithExecSandbox(ctx, runner)
+	}
+	if escalate, _ := tools.IsSandboxEscalateCommand(rpc.Tool, args); escalate {
+		if h.escalationAllowed() && rpc.Approval != nil && rpc.Approval.Approved && rpc.Approval.OneShot {
+			ctx = tools.WithSandboxEscalationApproved(ctx)
+		}
+	}
+	return ctx
 }
 
 func supportsProgress(tool string) bool {

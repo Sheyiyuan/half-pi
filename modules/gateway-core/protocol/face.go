@@ -746,13 +746,14 @@ type RemoteRunSummary struct {
 
 // HandSummary 是 Hand 列表和详情使用的设备摘要。
 type HandSummary struct {
-	HandID    string     `json:"hand_id"`
-	Hostname  string     `json:"hostname"`
-	OS        string     `json:"os"`
-	Arch      string     `json:"arch"`
-	WorkDir   string     `json:"work_dir,omitempty"`
-	Connected bool       `json:"connected"`
-	Tools     []ToolInfo `json:"tools,omitempty"`
+	HandID    string       `json:"hand_id"`
+	Hostname  string       `json:"hostname"`
+	OS        string       `json:"os"`
+	Arch      string       `json:"arch"`
+	WorkDir   string       `json:"work_dir,omitempty"`
+	Connected bool         `json:"connected"`
+	Tools     []ToolInfo   `json:"tools,omitempty"`
+	Sandbox   *SandboxInfo `json:"sandbox,omitempty"`
 }
 
 // TaskSummary 是 Face 可见的后台任务完整摘要。

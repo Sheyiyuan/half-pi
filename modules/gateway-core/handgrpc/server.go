@@ -69,7 +69,10 @@ func (h *handServer) Connect(rpc wire.HandGateway_ConnectServer) error {
 		return status.Error(codes.InvalidArgument, "first Hand stream message must register")
 	}
 	cred := Credentials{Label: hello.GetLabel(), Token: hello.GetToken(), ApplicationKey: hello.GetApplicationKey(),
-		Info: protocol.HandInfo{OS: info.GetOs(), Arch: info.GetArch(), Hostname: info.GetHostname(), WorkDir: info.GetWorkDir()},
+		Info: protocol.HandInfo{
+			OS: info.GetOs(), Arch: info.GetArch(), Hostname: info.GetHostname(), WorkDir: info.GetWorkDir(),
+			Sandbox: decodeSandboxInfo(info.GetSandbox()),
+		},
 	}
 	if err := validateCredentials(cred); err != nil {
 		return err

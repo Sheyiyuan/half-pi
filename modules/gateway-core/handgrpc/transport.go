@@ -10,6 +10,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc/internal/wire"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
@@ -36,7 +37,34 @@ func validateCredentials(cred Credentials) error {
 		len(cred.Info.Hostname) > 1024 || len(cred.Info.WorkDir) > 16<<10 {
 		return status.Error(codes.InvalidArgument, "invalid Hand device information")
 	}
+	if cred.Info.Sandbox != nil && (len(cred.Info.Sandbox.Mode) > 64 || len(cred.Info.Sandbox.Backend) > 64) {
+		return status.Error(codes.InvalidArgument, "invalid Hand sandbox information")
+	}
 	return nil
+}
+
+func encodeSandboxInfo(info *protocol.SandboxInfo) *wire.SandboxInfo {
+	if info == nil {
+		return nil
+	}
+	return &wire.SandboxInfo{
+		Mode:         info.Mode,
+		Backend:      info.Backend,
+		AllowNetwork: info.AllowNetwork,
+		Available:    info.Available,
+	}
+}
+
+func decodeSandboxInfo(info *wire.SandboxInfo) *protocol.SandboxInfo {
+	if info == nil {
+		return nil
+	}
+	return &protocol.SandboxInfo{
+		Mode:         info.GetMode(),
+		Backend:      info.GetBackend(),
+		AllowNetwork: info.GetAllowNetwork(),
+		Available:    info.GetAvailable(),
+	}
 }
 
 func validID(id string) bool {

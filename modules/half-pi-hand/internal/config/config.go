@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/BurntSushi/toml"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
 )
 
 const (
@@ -49,7 +51,35 @@ type HandConfig struct {
 	Monitors   []MonitorConfig  `toml:"monitors"`
 	Retry      RetryConfig      `toml:"retry"`
 	Tasks      TasksConfig      `toml:"tasks"`
+	Sandbox    SandboxConfig    `toml:"sandbox"`
 }
+
+// SandboxConfig Hand 侧 OS 级沙箱配置。
+type SandboxConfig struct {
+	Mode          string   `toml:"mode"`           // auto | read-only | workspace-write | danger-full-access（默认 auto）
+	AllowNetwork  *bool    `toml:"allow_network"`  // 是否允许沙箱内访问网络（默认 true）
+	AllowEscalate *bool    `toml:"allow_escalate"` // 是否允许经 Mind 审批后单次提权绕过沙箱（默认 true）
+	BwrapPath     string   `toml:"bwrap_path"`     // 自定义 Linux bwrap 可执行文件路径
+	ExtraROPaths  []string `toml:"extra_ro_paths"` // 额外只读挂载路径
+}
+
+// NetworkAllowed 返回是否允许沙箱内访问网络（未配置时默认 true）。
+func (c SandboxConfig) NetworkAllowed() bool {
+	if c.AllowNetwork == nil {
+		return true
+	}
+	return *c.AllowNetwork
+}
+
+// EscalateAllowed 返回是否允许单次沙箱提权（未配置时默认 true）。
+func (c SandboxConfig) EscalateAllowed() bool {
+	if c.AllowEscalate == nil {
+		return true
+	}
+	return *c.AllowEscalate
+}
+
+func boolPtr(v bool) *bool { return &v }
 
 // TasksConfig 后台任务持久化和配额配置。
 type TasksConfig struct {
@@ -171,6 +201,18 @@ func Load(path string) (*Config, error) {
 		cfg.Hand.Tasks.MaxRetained = 1000
 	}
 
+	sandboxMode, err := sandbox.ParseMode(cfg.Hand.Sandbox.Mode)
+	if err != nil {
+		return nil, fmt.Errorf("hand.sandbox.mode: %w", err)
+	}
+	cfg.Hand.Sandbox.Mode = string(sandboxMode)
+	if cfg.Hand.Sandbox.AllowNetwork == nil {
+		cfg.Hand.Sandbox.AllowNetwork = boolPtr(true)
+	}
+	if cfg.Hand.Sandbox.AllowEscalate == nil {
+		cfg.Hand.Sandbox.AllowEscalate = boolPtr(true)
+	}
+
 	return &cfg, nil
 }
 
@@ -233,6 +275,13 @@ max_runtime = "24h"
 max_log_bytes = 1048576
 retention = "168h"
 max_retained = 1000
+
+[hand.sandbox]
+mode = "auto"
+allow_network = true
+allow_escalate = true
+bwrap_path = ""
+extra_ro_paths = []
 
 # [[hand.monitors]]
 # name = "disk_high"

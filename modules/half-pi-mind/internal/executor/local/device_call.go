@@ -185,7 +185,10 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 			recordObservation(fileNode, path, observations[0])
 		}
 	}()
-	forceApproval := tty || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	sandboxEscalate, _ := tools.IsSandboxEscalateCommand(params.Tool, cleanArgs)
+	handSandboxed := handHasActiveSandbox(peer.Info)
+	ttyForceApproval := tty && !handSandboxed
+	forceApproval := sandboxEscalate || ttyForceApproval || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
 	if requestctx.Auxiliary(ctx) && forceApproval {
 		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
 	}
@@ -206,7 +209,8 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	if params.Background {
 		background = &executor.BackgroundContract{TaskTimeout: time.Duration(params.TaskTimeoutMs) * time.Millisecond}
 	}
-	remotePrepared, terminal := bridge.PrepareRemote(ctx, executor.Invocation{
+	prepareCtx := requestctx.WithTargetHandSandboxed(ctx, handSandboxed)
+	remotePrepared, terminal := bridge.PrepareRemote(prepareCtx, executor.Invocation{
 		Meta: meta, Tool: params.Tool, Args: cleanArgs, TargetNode: handID, RunID: runID,
 		Timeout: timeout, Background: background, ForceUserApproval: forceApproval,
 		Purpose: purpose, PurposeIncomplete: purposeIncomplete,
@@ -533,6 +537,13 @@ func cancelBackgroundStart(bridge *RemoteBridge, taskID, sessionID string) *exec
 
 func remoteNeedsConfirmation(requested, background, knownLocally bool) bool {
 	return requested || background || !knownLocally
+}
+
+func handHasActiveSandbox(info *protocol.HandInfo) bool {
+	if info == nil || info.Sandbox == nil || !info.Sandbox.Available {
+		return false
+	}
+	return info.Sandbox.Mode == "workspace-write" || info.Sandbox.Mode == "read-only"
 }
 
 func completeRemoteLifecycle(ctx context.Context, prepared *executor.PreparedExternal, toolResult *executor.ToolResult) *executor.ToolResult {

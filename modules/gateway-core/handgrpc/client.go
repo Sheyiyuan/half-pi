@@ -71,7 +71,10 @@ func registerClient(ctx context.Context, conn *grpc.ClientConn, cred Credentials
 	}
 	hello := &wire.HandMessage{Body: &wire.HandMessage_Hello{Hello: &wire.Hello{
 		Label: cred.Label, Token: cred.Token, ApplicationKey: cred.ApplicationKey,
-		Info: &wire.DeviceInfo{Os: cred.Info.OS, Arch: cred.Info.Arch, Hostname: cred.Info.Hostname, WorkDir: cred.Info.WorkDir},
+		Info: &wire.DeviceInfo{
+			Os: cred.Info.OS, Arch: cred.Info.Arch, Hostname: cred.Info.Hostname, WorkDir: cred.Info.WorkDir,
+			Sandbox: encodeSandboxInfo(cred.Info.Sandbox),
+		},
 	}}}
 	if err := stream.Send(hello); err != nil && err != io.EOF {
 		return nil, registrationError(helloCtx, err)

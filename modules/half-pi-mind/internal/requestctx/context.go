@@ -9,6 +9,7 @@ type sourceKey struct{}
 type toolDetailModeKey struct{}
 type auxiliaryKey struct{}
 type faceChatCheckpointKey struct{}
+type targetHandSandboxedKey struct{}
 
 // WithRequestID 返回绑定稳定 request ID 的子 context。
 func WithRequestID(ctx context.Context, requestID string) context.Context {
@@ -87,4 +88,18 @@ func WithAuxiliary(ctx context.Context) context.Context {
 func Auxiliary(ctx context.Context) bool {
 	auxiliary, _ := ctx.Value(auxiliaryKey{}).(bool)
 	return auxiliary
+}
+
+// WithTargetHandSandboxed 标记当前目标 Hand 是否启用了有效的 OS 级沙箱（workspace-write 或 read-only）。
+func WithTargetHandSandboxed(ctx context.Context, sandboxed bool) context.Context {
+	return context.WithValue(ctx, targetHandSandboxedKey{}, sandboxed)
+}
+
+// TargetHandSandboxed 返回当前目标 Hand 是否具备有效的 OS 级沙箱。
+func TargetHandSandboxed(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	sandboxed, _ := ctx.Value(targetHandSandboxedKey{}).(bool)
+	return sandboxed
 }

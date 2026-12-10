@@ -17,7 +17,7 @@ type handAuthorizer struct {
 	rejection protocol.RejectCode
 }
 
-func (a *handAuthorizer) Authorize(_ context.Context, frozen executor.FrozenInvocation) executor.Authorization {
+func (a *handAuthorizer) Authorize(ctx context.Context, frozen executor.FrozenInvocation) executor.Authorization {
 	if code := a.hand.toolPermissionRejection(frozen.Tool); code != "" {
 		a.rejection = code
 		return handDeny("tool is not allowed by Hand policy", string(code))
@@ -30,6 +30,22 @@ func (a *handAuthorizer) Authorize(_ context.Context, frozen executor.FrozenInvo
 	if decision == executor.DecisionDeny {
 		a.rejection = protocol.RejectCheckFailed
 		return handDeny(reason, string(a.rejection))
+	}
+	if isCommandTool(frozen.Tool) {
+		if _, err := a.hand.resolveSandbox(ctx); err != nil {
+			a.rejection = protocol.RejectCheckFailed
+			return handDeny("sandbox unavailable: "+err.Error(), string(a.rejection))
+		}
+		if escalate, _ := tools.IsSandboxEscalateCommand(frozen.Tool, frozen.Args); escalate {
+			if !a.hand.escalationAllowed() {
+				a.rejection = protocol.RejectCheckFailed
+				return handDeny("sandbox escalation is disabled by Hand configuration", string(a.rejection))
+			}
+			if err := protocol.ValidateRPCApproval(a.rpc.Approval, a.rpc, a.hand.nodeID(), a.now); err != nil {
+				a.rejection = approvalRejectCode(err)
+				return handDeny(err.Error(), string(a.rejection))
+			}
+		}
 	}
 	if a.rpc.Background != nil {
 		if tools.IsTTYCommand(frozen.Tool, frozen.Args) {
@@ -47,6 +63,15 @@ func (a *handAuthorizer) Authorize(_ context.Context, frozen executor.FrozenInvo
 		}
 	}
 	return executor.Authorization{Allowed: true, Decision: "allow", ReasonCode: "hand_policy_allow"}
+}
+
+func isCommandTool(name string) bool {
+	switch name {
+	case "exec_command", "exec_cmd", "exec_ps":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Hand) nodeID() string {

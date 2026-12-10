@@ -29,11 +29,13 @@ type SessionManagerConfig struct {
 
 // ExecSessionRequest 描述待启动的单个命令进程。
 type ExecSessionRequest struct {
-	Command   string
-	CWD       string
-	Shell     string
-	TTY       bool
-	YieldTime time.Duration
+	Command         string
+	CWD             string
+	Shell           string
+	TTY             bool
+	YieldTime       time.Duration
+	SandboxEscalate bool
+	Justification   string
 }
 
 // ExecSessionResult 包含当前状态和本次读取的增量输出。
@@ -140,7 +142,13 @@ func clampExecYieldTime(value, fallback time.Duration) time.Duration {
 
 // Start 启动进程并等待退出或让出会话；让出后的进程由管理器持有。
 func (m *SessionManager) Start(ctx context.Context, req ExecSessionRequest) (ExecSessionResult, error) {
-	p := commandArgs{Command: req.Command, CWD: req.CWD, Shell: req.Shell}
+	p := commandArgs{
+		Command:         req.Command,
+		CWD:             req.CWD,
+		Shell:           req.Shell,
+		SandboxEscalate: req.SandboxEscalate,
+		Justification:   req.Justification,
+	}
 	if err := validateCommandArgs(&p, ""); err != nil {
 		return ExecSessionResult{}, err
 	}
@@ -224,6 +232,10 @@ func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*
 
 	cmd := platformCommand(p.Shell, shellFlag(p.Shell), p.Command)
 	cmd.Dir = p.CWD
+	cmd, err := wrapExecCommand(ctx, cmd, p.SandboxEscalate)
+	if err != nil {
+		return nil, fmt.Errorf("准备沙箱命令: %w", err)
+	}
 	now := time.Now()
 	s := &execSession{
 		id: id, cmd: cmd, tty: tty, started: now, lastUsed: now, users: 1,

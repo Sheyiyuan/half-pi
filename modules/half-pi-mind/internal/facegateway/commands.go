@@ -873,6 +873,10 @@ func projectStaticHand(peer *hub.Peer) protocol.HandSummary {
 	hand := protocol.HandSummary{HandID: peer.ID, Connected: true, Tools: []protocol.ToolInfo{}}
 	if peer.Info != nil {
 		hand.Hostname, hand.OS, hand.Arch = peer.Info.Hostname, peer.Info.OS, peer.Info.Arch
+		if peer.Info.Sandbox != nil {
+			sb := *peer.Info.Sandbox
+			hand.Sandbox = &sb
+		}
 	}
 	return hand
 }

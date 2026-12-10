@@ -307,3 +307,54 @@ func TestOpenAPIArtifacts(t *testing.T) {
 		t.Fatalf("incorrect artifact.ready event schema: %+v", ready)
 	}
 }
+
+func TestOpenAPIHandSandboxSchema(t *testing.T) {
+	type schema struct {
+		Type       string            `json:"type"`
+		Enum       []string          `json:"enum"`
+		Properties map[string]schema `json:"properties"`
+		Required   []string          `json:"required"`
+		Items      *schema           `json:"items"`
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Post struct {
+				Result schema `json:"x-face-result-data"`
+			} `json:"post"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(OpenAPI(), &spec); err != nil {
+		t.Fatal(err)
+	}
+
+	listPath, ok := CommandPath(protocol.TypeFaceHandList)
+	if !ok {
+		t.Fatal("missing hand.list path")
+	}
+	handItem := spec.Paths[listPath].Post.Result.Properties["hands"].Items
+	if handItem == nil {
+		t.Fatalf("missing hands items schema in hand.list")
+	}
+	sb := handItem.Properties["sandbox"]
+	if slices.Contains(handItem.Required, "sandbox") {
+		t.Fatalf("sandbox must be optional on HandSummary")
+	}
+	if sb.Type != "object" || sb.Properties["mode"].Type != "string" || sb.Properties["backend"].Type != "string" ||
+		sb.Properties["allow_network"].Type != "boolean" || sb.Properties["available"].Type != "boolean" {
+		t.Fatalf("unexpected sandbox schema: %+v", sb)
+	}
+	if !slices.Equal(sb.Properties["mode"].Enum, []string{"auto", "read-only", "workspace-write", "danger-full-access"}) {
+		t.Fatalf("unexpected sandbox mode enum: %v", sb.Properties["mode"].Enum)
+	}
+	if !slices.Equal(sb.Properties["backend"].Enum, []string{"bwrap", "seatbelt", "none"}) {
+		t.Fatalf("unexpected sandbox backend enum: %v", sb.Properties["backend"].Enum)
+	}
+
+	getPath, ok := CommandPath(protocol.TypeFaceHandGet)
+	if !ok {
+		t.Fatal("missing hand.get path")
+	}
+	if spec.Paths[getPath].Post.Result.Properties["hand"].Properties["sandbox"].Type != "object" {
+		t.Fatalf("missing sandbox schema on hand.get")
+	}
+}
