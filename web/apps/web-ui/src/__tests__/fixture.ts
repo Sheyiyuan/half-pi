@@ -23,15 +23,13 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
     for (const listener of listeners) listener();
   }
   const session = () => ({
-    authenticated: state.authenticated, label: state.label,
-    upstreamGeneration: state.upstreamGeneration, leaseEpoch: state.leaseEpoch,
+    authenticated: state.authenticated, label: state.label, serverUrl: state.serverUrl,
+    upstreamGeneration: state.upstreamGeneration, leaseEpoch: 0,
   });
   const connect = vi.fn<FaceWebSDK["connect"]>(async credentials => {
-    patch({ authenticated: true, label: credentials.label, serverUrl: credentials.serverUrl, mindStatus: "ready", tabStatus: "active", capabilities: access() });
+    const capabilities = access();
+    patch({ authenticated: true, label: capabilities.identity.label, serverUrl: credentials.serverUrl, mindStatus: "ready", capabilities });
     return session();
-  });
-  const claimActiveTab = vi.fn<FaceWebSDK["claimActiveTab"]>(async () => {
-    patch({ tabStatus: "active", mindStatus: "ready" });
   });
   const select = vi.fn<FaceWebSDK["conversations"]["select"]>(async id => {
     const snapshot = {
@@ -81,7 +79,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
     return result;
   });
   const sdk: FaceWebSDK = {
-    ...idle, connect, claimActiveTab,
+    ...idle, connect,
     getState: () => state,
     subscribe: listener => {
       listeners.add(listener);
@@ -97,7 +95,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
       patch({ drafts: { ...state.drafts, [id]: { ...state.drafts[id], text } } });
     }, saveScrollAnchor: vi.fn() },
   };
-  return { sdk, patch, connect, select, claimActiveTab, projects, settings, startNewDraft, setConversationSettings };
+  return { sdk, patch, connect, select, projects, settings, startNewDraft, setConversationSettings };
 }
 
 export const phaseConversation = {
@@ -105,7 +103,7 @@ export const phaseConversation = {
   updated_at: "2026-12-08T10:19:00Z", active_hand: "hand-a",
 };
 export const phaseOnline = {
-  authenticated: true, label: "desk", browserStatus: "connected", mindStatus: "ready", tabStatus: "active",
+  authenticated: true, label: "desk", browserStatus: "connected", mindStatus: "ready",
   detailMode: "transparent", selection: { id: phaseConversation.conversation_id, isDraftNew: false },
   conversations: [phaseConversation],
 } as const;

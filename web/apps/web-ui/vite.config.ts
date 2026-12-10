@@ -20,6 +20,7 @@ export default defineConfig(({ command, mode }) => {
           manualChunks: {
             react: ["react", "react-dom/client"],
             markdown: ["marked", "dompurify"],
+            "face-sdk": ["@half-pi/face-web-sdk"],
           },
         },
       },

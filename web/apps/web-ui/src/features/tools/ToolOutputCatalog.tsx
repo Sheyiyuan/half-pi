@@ -58,11 +58,13 @@ export function ToolOutputCatalog({ conversationId, mobile, onOpenChange, scroll
     </div>)}
   </ToolCallCardFrame>;
   return <div className="grid min-w-0 gap-1.5">
-    <Button variant="quiet" size="sm" className="justify-self-center" aria-expanded={expanded} disabled={!available && !expanded} onClick={() => {
-      if (expanded) { close(); return; }
-      setExpanded(true);
-      if (!loaded) void page();
-    }}>保留工具输出</Button>
+    <Button variant="quiet" size="sm"
+      className="min-h-6 justify-self-center rounded-full px-2.5 py-0.5 text-xs text-hp-text-muted hover:not-disabled:text-hp-text-secondary aria-expanded:bg-hp-surface-active aria-expanded:text-foreground"
+      aria-expanded={expanded} disabled={!available && !expanded} onClick={() => {
+        if (expanded) { close(); return; }
+        setExpanded(true);
+        if (!loaded) void page();
+      }}>保留工具输出</Button>
     {expanded && (mobile ? <DetailOverlay title="保留工具输出" onBack={close}>{contents}</DetailOverlay> : contents)}
   </div>;
 }

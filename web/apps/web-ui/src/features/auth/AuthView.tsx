@@ -8,7 +8,7 @@ import { BrandLogo } from "../../components/BrandLogo";
 import { ThemeButton } from "../../components/Theme";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import {
-  clearLastServerAndLabel, clearSavedCredentials, isCredentialInvalidCode, loadLastServerAndLabel,
+  clearLastServer, clearSavedCredentials, isCredentialInvalidCode, loadLastServer,
   loadSavedCredentials, saveCredentials,
 } from "../../sdk/credentialStorage";
 import { errorCode, errorMessage } from "../../sdk/presentation";
@@ -18,10 +18,10 @@ export function AuthView() {
   const { notice } = useFaceState();
   const [savedCredentials, setSavedCredentials] = useState<ConnectCredentials | null>(() =>
     isCredentialInvalidCode(notice?.code) ? null : loadSavedCredentials());
-  const [hint] = useState(loadLastServerAndLabel);
+  const [hint] = useState(loadLastServer);
   const [serverUrl, setServerUrl] = useState(() =>
-    savedCredentials?.serverUrl ?? hint?.serverUrl ?? (/^https?:$/.test(window.location.protocol) ? window.location.origin : ""));
-  const [label, setLabel] = useState(savedCredentials?.label ?? hint?.label ?? "");
+    savedCredentials?.serverUrl ?? hint?.serverUrl ??
+    (/^https?:$/.test(window.location.protocol) ? window.location.origin : ""));
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(notice?.code);
@@ -35,7 +35,6 @@ export function AuthView() {
     const attemptId = ++attemptIdRef.current;
     const isCurrent = () => mountedRef.current && attemptIdRef.current === attemptId;
     setServerUrl(credentials.serverUrl);
-    setLabel(credentials.label);
     setFailure(undefined);
     setAutoConnecting(true);
     try {
@@ -80,12 +79,8 @@ export function AuthView() {
     if (connecting) return;
     const form = event.currentTarget;
     const tokenInput = form.elements.namedItem("token") as HTMLInputElement;
-    const keyInput = form.elements.namedItem("application-key") as HTMLInputElement;
-    const credentials = {
-      serverUrl: serverUrl.trim(), label: label.trim(), token: tokenInput.value, applicationKey: keyInput.value,
-    };
+    const credentials = { serverUrl: serverUrl.trim(), token: tokenInput.value };
     tokenInput.value = "";
-    keyInput.value = "";
     setFailure(undefined);
     setBusy(true);
     try {
@@ -96,7 +91,7 @@ export function AuthView() {
           saveCredentials(credentials);
         } else {
           clearSavedCredentials();
-          clearLastServerAndLabel();
+          clearLastServer();
         }
       }
     } catch (error) {
@@ -129,13 +124,7 @@ export function AuthView() {
             aria-describedby="server-url-hint" />
           <p id="server-url-hint" className="text-[0.88em] text-hp-text-secondary">由 Mind 托管时可使用当前地址。独立部署时，请填写 Mind 的 HTTPS 地址，并在 Mind 中允许此页面的来源（CORS）。</p>
         </div>
-        <div className="grid min-w-0 gap-1">
-          <label htmlFor="face-label" className="font-medium">标签 <span lang="en" className="ms-1 text-xs text-muted-foreground">Label</span></label>
-          <Input id="face-label" name="label" className="min-h-11" autoComplete="off" autoCapitalize="none" spellCheck={false}
-            value={label} onChange={event => setLabel(event.target.value)} disabled={connecting} required />
-        </div>
-        <SecretField id="token" label="Token" disabled={connecting} autoConnecting={autoConnecting} />
-        <SecretField id="application-key" label="应用密钥" disabled={connecting} autoConnecting={autoConnecting} />
+        <TokenField disabled={connecting} autoConnecting={autoConnecting} />
         <div>
           <label htmlFor="remember-credentials" className={cn("flex min-h-11 items-center gap-2.5 font-medium",
             connecting ? "cursor-default text-hp-text-secondary" : "cursor-pointer")}>
@@ -164,16 +153,16 @@ export function AuthView() {
   </main>;
 }
 
-function SecretField({ id, label, disabled, autoConnecting }: { id: string; label: string; disabled: boolean; autoConnecting: boolean }) {
+function TokenField({ disabled, autoConnecting }: { disabled: boolean; autoConnecting: boolean }) {
   const [visible, setVisible] = useState(false);
-  const action = visible ? "隐藏" : "显示";
+  const action = visible ? "隐藏访问令牌" : "显示访问令牌";
   return <div className="grid min-w-0 gap-1">
-    <label htmlFor={id} className="font-medium">{label}</label>
+    <label htmlFor="token" className="font-medium">访问令牌 <span lang="en" className="ms-1 text-xs text-muted-foreground">Token</span></label>
     <div className="relative flex min-w-0 items-center">
-      <Input id={id} name={id} type={visible ? "text" : "password"} autoComplete="off"
+      <Input id="token" name="token" type={visible ? "text" : "password"} autoComplete="off"
         className="min-h-11 pe-12" autoCapitalize="none" spellCheck={false} disabled={disabled}
         placeholder={autoConnecting ? "已使用保存的凭据" : undefined} required />
-      <Button variant="ghost" size="icon" className="absolute end-0.5" aria-label={action + label} title={action + label}
+      <Button variant="ghost" size="icon" className="absolute end-0.5" aria-label={action} title={action}
         disabled={disabled} onClick={() => setVisible(value => !value)}>
         {visible ? <EyeOff size={17} aria-hidden /> : <Eye size={17} aria-hidden />}
       </Button>

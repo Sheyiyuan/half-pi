@@ -3,9 +3,13 @@ import type { CommandPayload, CommandType } from "../protocol/validators.js";
 
 export interface ConnectCredentials {
   readonly serverUrl: string;
-  readonly label: string;
   readonly token: string;
-  readonly applicationKey: string;
+}
+
+export interface FaceSession {
+  readonly session_id: string;
+  readonly client_id: string;
+  readonly server_id: string;
 }
 
 export interface EventStreamListener {
@@ -13,20 +17,28 @@ export interface EventStreamListener {
   onEvent(type: string, data: string): void;
 }
 
+export interface ArtifactBlob {
+  readonly blob: Blob;
+  readonly filename: string;
+  readonly mediaType: string;
+  readonly sha256: string;
+}
+
 export interface MindTransport {
   setCredentials(credentials: ConnectCredentials): void;
   clearCredentials(): void;
   // Resolves after the current stream has received and validated registered.
-  openEvents(listener: EventStreamListener): Promise<void>;
+  openEvents(listener: EventStreamListener): Promise<FaceSession>;
   close(): void;
   // Resolves only after the command POST returns HTTP 202.
   send<K extends CommandType>(type: K, payload: CommandPayload<K>, signal: AbortSignal): Promise<void>;
+  fetchArtifact?(artifactId: string, maxBytes: number, signal?: AbortSignal): Promise<ArtifactBlob>;
 }
 
 export type TransportErrorCode =
   "invalid_server_url" | "invalid_credentials" | "invalid_response" | "http_error" |
   "unauthorized" | "client_occupied" | "upstream_unavailable" | "upstream_busy" |
-  "disconnected" | "tab_not_active";
+  "disconnected" | "tab_not_active" | "artifact_not_found" | "artifact_gone" | "artifact_too_large";
 
 export class TransportError extends Error {
   readonly name = "TransportError";

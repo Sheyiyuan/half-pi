@@ -1,0 +1,32 @@
+.hljs :is(.hljs-keyword, .hljs-selector-tag, .hljs-literal, .hljs-type, .hljs-section) {
+  color: var(--hp-syntax-keyword);
+}
+
+.hljs :is(.hljs-string, .hljs-regexp, .hljs-bullet, .hljs-quote) {
+  color: var(--hp-success);
+}
+
+.hljs :is(.hljs-number, .hljs-attr, .hljs-attribute, .hljs-operator, .hljs-symbol, .hljs-variable) {
+  color: var(--hp-syntax-literal);
+}
+
+.hljs :is(.hljs-tag, .hljs-name, .hljs-built_in, .hljs-title, .hljs-link, .hljs-selector-class, .hljs-selector-id) {
+  color: var(--hp-accent-on-canvas);
+}
+
+.hljs :is(.hljs-comment, .hljs-meta) {
+  color: var(--hp-text-muted);
+}
+
+.hljs .hljs-addition {
+  color: var(--hp-diff-add-text);
+  background: var(--hp-diff-add-bg);
+}
+
+.hljs .hljs-deletion {
+  color: var(--hp-diff-del-text);
+  background: var(--hp-diff-del-bg);
+}
+
+.hljs .hljs-emphasis { font-style: italic; }
+.hljs .hljs-strong { font-weight: 700; }

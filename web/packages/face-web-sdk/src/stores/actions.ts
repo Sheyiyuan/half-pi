@@ -6,7 +6,7 @@ import {
   type FaceTaskList, type FaceWork, type WorkControlState,
 } from "../protocol/wire.js";
 import { SDKError, errorCode } from "../transport/transport.js";
-import { hasScope, mergeMessages, mergeToolHistory, summaryMessage, summaryTool } from "./reducer.js";
+import { hasScope, mergeMessages, mergeToolHistory, projectToolHistory, summaryMessage, visibleToolBlocks } from "./reducer.js";
 import { dict, indexBy, put, updateDict, type State, type WorkView } from "./state.js";
 
 interface Watch {
@@ -106,8 +106,7 @@ export class DomainActions {
       if (!cursor) return undefined;
       const page = await this.engine.data("conversation.tool_history", { conversation_id: id, cursor, limit });
       this.engine.dispatch({ type: "timeline", id, update: t => ({
-        ...t, toolHistory: mergeToolHistory(t.toolHistory, this.engine.state().detailMode === "summary"
-          ? page.tool_history.map(summaryTool) : page.tool_history),
+        ...t, toolHistory: mergeToolHistory(t.toolHistory, page.tool_history.map(tool => projectToolHistory(this.engine.state(), tool, id))),
         toolCursor: t.toolCursor === cursor ? page.next_cursor : t.toolCursor,
       }) });
       return page;
@@ -245,8 +244,10 @@ export class DomainActions {
       if (this.engine.state().detailMode !== "transparent") throw new SDKError("not_permitted");
       const result = await this.engine.data("task.result", { conversation_id: conversationId, task_id: taskId });
       if (result.task_id !== taskId) throw new SDKError("invalid_response");
-      this.engine.patch({ taskResults: put(this.engine.state().taskResults, taskId, result.blocks) });
-      return result;
+      const state = this.engine.state();
+      const blocks = visibleToolBlocks(state, result.blocks, conversationId);
+      this.engine.patch({ taskResults: put(state.taskResults, taskId, blocks) });
+      return { ...result, blocks };
     },
     listToolOutputs: async (conversationId: string, beforeSeq?: number, limit?: number) => {
       this.engine.ready("face:runs:output", F.ToolOutput);

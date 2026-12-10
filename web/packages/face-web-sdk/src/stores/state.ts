@@ -1,5 +1,5 @@
 import type {
-  ApprovalRequest, ApprovalResolvedEventData, ChatStreamResponse, ConversationSummary, ConversationSnapshot,
+  ApprovalRequest, ApprovalResolvedEventData, ArtifactRef, ArtifactStatus, ChatStreamResponse, ConversationSummary, ConversationSnapshot,
   FaceCapabilitiesResult, FaceConversationSettingsResult, FaceModelListResult, FaceChat, FaceChatToolProgress, FaceMessage, FaceReport, FaceErrorCode, FaceResultStatus,
   FaceProject, FaceRunProgress, FaceSessionUsage, FaceSettingsResult, FaceWork, HandSummary,
   RemoteRunChangedEventData, RemoteRunSummary, TaskLogResult,
@@ -90,6 +90,13 @@ export interface WorkView {
   submitting?: boolean;
 }
 
+export interface ArtifactView {
+  artifact?: ArtifactRef;
+  announced?: true;
+  conversationId: string;
+  status: ArtifactStatus;
+}
+
 type Dict<T> = Record<string, T | undefined>;
 export interface State {
   authenticated: boolean;
@@ -97,10 +104,12 @@ export interface State {
   serverUrl?: string;
   browserStatus: "disconnected" | "connecting" | "connected" | "reconnecting";
   mindStatus: "disconnected" | "negotiating" | "reconciling" | "ready" | "reconnecting";
-  tabStatus: "inactive" | "active" | "standby" | "superseded";
+  /** @deprecated Use browserStatus and mindStatus to track the connection. */
+  tabStatus: "inactive" | "active";
   tabId: string;
   connectionGeneration: number;
   upstreamGeneration: number;
+  /** @deprecated Tab leases are no longer used. Always zero. */
   leaseEpoch: number;
   lastSyncedAt?: number;
   capabilities?: FaceCapabilitiesResult;
@@ -123,6 +132,7 @@ export interface State {
   taskResults: Dict<ToolResultBlock[]>;
   toolOutputs: Dict<ToolOutputReference[]>;
   toolOutputPages: Dict<Dict<ToolOutputPage>>;
+  artifacts: Dict<ArtifactView>;
   work: Dict<WorkView>;
   reports: Dict<ReportFeed>;
   notice?: Notice;
@@ -165,7 +175,7 @@ export function initialState(tabId: string, draftId: string, connectionGeneratio
     selection: { id: draftId, isDraftNew: true }, conversations: [], projects: [], workspaceSettings: undefined,
     timelines: dict(), drafts: dict(), conversationSettings: dict(), approvals: dict(), approvalConversationIds: [],
     hands: dict(), handSelections: dict(), runs: dict(), tasks: dict(), taskLogs: dict(), taskResults: dict(),
-    toolOutputs: dict(), toolOutputPages: dict(), work: dict(), reports: dict(), diagnostics: [],
+    toolOutputs: dict(), toolOutputPages: dict(), artifacts: dict(), work: dict(), reports: dict(), diagnostics: [],
   };
 }
 

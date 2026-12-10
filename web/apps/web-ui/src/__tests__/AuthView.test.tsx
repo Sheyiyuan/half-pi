@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SDKError, TransportError, type ConnectCredentials, type SessionInfo } from "@half-pi/face-web-sdk";
 import { StrictMode } from "react";
@@ -8,14 +8,12 @@ import { CREDENTIALS_STORAGE_KEY, LAST_HINT_STORAGE_KEY, saveCredentials } from 
 import { deferred, phaseOnline, sdkFixture } from "./fixture";
 
 const remote = "https://mind.example:15707";
-const saved: ConnectCredentials = { serverUrl: remote, label: "desk", token: "secret-token", applicationKey: "secret-key" };
-const hint = { serverUrl: saved.serverUrl, label: saved.label };
+const saved: ConnectCredentials = { serverUrl: remote, token: "secret-token" };
+const hint = { serverUrl: saved.serverUrl };
 const navigation = { name: "对话导航" };
 
-const serverInput = () => screen.getByRole("textbox", { name: /Mind 服务地址/ });
-const labelInput = () => screen.getByRole("textbox", { name: /标签/ });
-const tokenInput = () => screen.getByLabelText("Token", { selector: "input" });
-const keyInput = () => screen.getByLabelText("应用密钥", { selector: "input" });
+const serverInput = () => screen.getByRole("textbox", { name: "Mind 服务地址 Server URL" });
+const tokenInput = () => screen.getByLabelText("访问令牌 Token", { selector: "input" });
 const rememberCheckbox = () => screen.getByRole("checkbox", { name: "在此浏览器记住凭据" });
 
 async function logIn(user: ReturnType<typeof userEvent.setup>, serverUrl?: string) {
@@ -23,18 +21,13 @@ async function logIn(user: ReturnType<typeof userEvent.setup>, serverUrl?: strin
     await user.clear(serverInput());
     await user.type(serverInput(), serverUrl);
   }
-  await user.clear(labelInput());
-  await user.type(labelInput(), saved.label);
   await user.type(tokenInput(), saved.token);
-  await user.type(keyInput(), saved.applicationKey);
   await user.click(screen.getByRole("button", { name: "登录" }));
 }
 
 function expectPrefilledLogin() {
   expect(serverInput()).toHaveValue(hint.serverUrl);
-  expect(labelInput()).toHaveValue(hint.label);
   expect(tokenInput()).toHaveValue("");
-  expect(keyInput()).toHaveValue("");
 }
 
 function expectOnlyLoginHint() {
@@ -42,6 +35,21 @@ function expectOnlyLoginHint() {
   expect(JSON.parse(window.localStorage.getItem(LAST_HINT_STORAGE_KEY)!)).toEqual(hint);
   expect(window.localStorage).toHaveLength(1);
 }
+
+test("登录表单仅提供 Mind 服务地址、访问令牌和记住凭据选项", async () => {
+  const user = userEvent.setup();
+  const { sdk, connect } = sdkFixture();
+  render(<App sdk={sdk} />);
+
+  const form = serverInput().closest("form");
+  expect(Array.from(form!.querySelectorAll("input"))).toEqual([serverInput(), tokenInput(), rememberCheckbox()]);
+  expect(tokenInput()).toHaveAttribute("type", "password");
+  await user.click(screen.getByRole("button", { name: "显示访问令牌" }));
+  expect(tokenInput()).toHaveAttribute("type", "text");
+  await user.click(screen.getByRole("button", { name: "隐藏访问令牌" }));
+  expect(tokenInput()).toHaveAttribute("type", "password");
+  expect(connect).not.toHaveBeenCalled();
+});
 
 test("默认记住凭据，重新打开时自动连接一次并进入工作台", async () => {
   const user = userEvent.setup();
@@ -71,6 +79,27 @@ test("默认记住凭据，重新打开时自动连接一次并进入工作台",
   expect(window.location.href).toBe(initialUrl);
 });
 
+test("使用相同已保存令牌的工作台可同时打开，一个退出后另一个可继续使用", async () => {
+  const user = userEvent.setup();
+  saveCredentials(saved);
+  const first = sdkFixture();
+  const second = sdkFixture();
+  const firstView = within(render(<App sdk={first.sdk} />).container);
+  const secondView = within(render(<App sdk={second.sdk} />).container);
+
+  expect(await firstView.findByRole("complementary", navigation)).toBeInTheDocument();
+  expect(await secondView.findByRole("complementary", navigation)).toBeInTheDocument();
+  expect(first.connect).toHaveBeenCalledExactlyOnceWith(saved);
+  expect(second.connect).toHaveBeenCalledExactlyOnceWith(saved);
+  expect(screen.queryByRole("button", { name: "在此标签页接管" })).not.toBeInTheDocument();
+
+  await user.click(secondView.getByRole("button", { name: "退出登录" }));
+  expect(secondView.getByRole("heading", { name: "登录工作台" })).toBeInTheDocument();
+  expect(firstView.getByRole("complementary", navigation)).toBeInTheDocument();
+  expect(first.sdk.disconnect).not.toHaveBeenCalled();
+  expectOnlyLoginHint();
+});
+
 test("取消记住后登录会清除已有凭据和提示，重新打开时不自动连接", async () => {
   const user = userEvent.setup();
   const { sdk, connect } = sdkFixture();
@@ -92,11 +121,11 @@ test("取消记住后登录会清除已有凭据和提示，重新打开时不�
   render(<App sdk={reopened.sdk} />);
   expect(screen.getByRole("heading", { name: "登录工作台" })).toBeInTheDocument();
   expect(serverInput()).toHaveValue(window.location.origin);
-  expect(labelInput()).toHaveValue("");
+  expect(tokenInput()).toHaveValue("");
   expect(reopened.connect).not.toHaveBeenCalled();
 });
 
-test("退出登录在断开连接前删除已保存凭据，并保留地址和标签", async () => {
+test("退出登录在断开连接前删除已保存凭据，并保留服务地址", async () => {
   const user = userEvent.setup();
   const { sdk, connect, patch } = sdkFixture(phaseOnline);
   saveCredentials(saved);
@@ -133,7 +162,7 @@ test("手动提交立即清空秘密输入，退出登录后迟到的成功结�
   expect(screen.getByRole("heading", { name: "登录工作台" })).toBeInTheDocument();
 
   await act(async () => pending.resolve({
-    authenticated: true, serverUrl: remote, label: saved.label, upstreamGeneration: 1, leaseEpoch: 0,
+    authenticated: true, serverUrl: remote, label: "desk", upstreamGeneration: 1, leaseEpoch: 0,
   }));
   expect(window.localStorage).toHaveLength(0);
   expect(window.sessionStorage).toHaveLength(0);
@@ -170,11 +199,9 @@ test("自动连接期间禁用表单，取消后忽略迟到的结果并允许�
   expect(screen.getByRole("status")).toHaveTextContent("正在使用已保存凭据连接…");
   expectPrefilledLogin();
   expect(tokenInput()).toHaveAttribute("placeholder", "已使用保存的凭据");
-  expect(keyInput()).toHaveAttribute("placeholder", "已使用保存的凭据");
-  const fields = [serverInput, labelInput, tokenInput, keyInput, rememberCheckbox];
-  const visibilityButtons = ["显示Token", "显示应用密钥"];
+  const fields = [serverInput, tokenInput, rememberCheckbox];
   for (const field of fields) expect(field()).toBeDisabled();
-  for (const name of visibilityButtons) expect(screen.getByRole("button", { name })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "显示访问令牌" })).toBeDisabled();
   expect(screen.getByRole("button", { name: /登录/ })).toBeDisabled();
 
   await user.click(screen.getByRole("button", { name: "取消并清除已保存凭据" }));
@@ -198,7 +225,8 @@ test.each([
   ["principal_changed", "登录身份已变更"],
 ] as const)("自动连接收到 %s 时删除已保存凭据并返回登录表单", async (code, message) => {
   const { sdk, connect, patch } = sdkFixture();
-  saveCredentials(saved);
+  window.localStorage.setItem(CREDENTIALS_STORAGE_KEY, JSON.stringify({ ...saved, label: "legacy", applicationKey: "legacy-key" }));
+  window.localStorage.setItem(LAST_HINT_STORAGE_KEY, JSON.stringify({ ...hint, label: "legacy" }));
   connect.mockImplementationOnce(async () => {
     if (code === "unauthorized") throw new TransportError(code, 401);
     patch({ notice: { code } });
@@ -214,20 +242,14 @@ test.each([
   expect(screen.queryByRole("button", { name: "清除已保存凭据" })).not.toBeInTheDocument();
 });
 
-test.each([
-  ["upstream_unavailable", "无法连接 Mind", "重试连接"],
-  ["client_occupied", "该凭据正在另一客户端使用", "清除已保存凭据"],
-] as const)("自动连接遇到 %s 时保留凭据并可选择%s", async (code, message, action) => {
+test.each(["重试连接", "清除已保存凭据"])("自动连接失败时保留凭据并允许%s", async action => {
   const user = userEvent.setup();
-  const { sdk, connect, patch } = sdkFixture();
+  const { sdk, connect } = sdkFixture();
   saveCredentials(saved);
-  connect.mockImplementationOnce(async () => {
-    patch({ notice: { code } });
-    throw new TransportError(code);
-  });
+  connect.mockRejectedValueOnce(new TransportError("upstream_unavailable"));
   render(<App sdk={sdk} />);
 
-  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  expect(await screen.findByRole("alert")).toHaveTextContent("无法连接 Mind");
   expect(connect).toHaveBeenCalledExactlyOnceWith(saved);
   expect(JSON.parse(window.localStorage.getItem(CREDENTIALS_STORAGE_KEY)!)).toEqual(saved);
   expectPrefilledLogin();
@@ -248,7 +270,7 @@ test.each([
 });
 
 test.each([
-  ["client_occupied", "该凭据正在另一客户端使用"],
+  ["invalid_credentials", "凭据无效，请检查访问令牌"],
   ["unauthorized", "登录已失效或未获授权"],
   ["upstream_unavailable", "无法连接 Mind"],
 ] as const)("手动登录收到 %s 时显示中文错误、清空秘密输入且不保存凭据", async (code, message) => {

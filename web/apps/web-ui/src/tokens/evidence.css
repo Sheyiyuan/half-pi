@@ -11,9 +11,9 @@
   .pending-body > * { @apply shrink-0; }
   .field-label, .pending-switch { @apply min-w-0 font-semibold; }
   .field-label { @apply grid gap-1; }
-  .pending-switch { @apply flex w-[min(52%,230px)]; }
+  .pending-switch { @apply flex items-center w-[min(52%,230px)]; }
   .field-label select, .pending-switch select {
-    @apply min-h-9 w-full min-w-0 max-w-full rounded-md border border-hp-border-strong bg-card px-2 py-1 text-foreground max-md:min-h-11 max-md:text-base;
+    @apply h-9 min-h-9 w-full min-w-0 max-w-full rounded-md border border-hp-border-strong bg-card px-2 py-1 text-foreground max-md:h-11 max-md:min-h-11 max-md:text-base;
   }
   .evidence-banner { @apply rounded-sm bg-hp-warning-soft px-2 py-1.5 text-sm text-hp-warning; }
   .evidence-caption { @apply text-sm text-hp-text-secondary; }

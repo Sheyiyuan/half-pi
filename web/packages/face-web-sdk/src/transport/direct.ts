@@ -1,6 +1,8 @@
 import { nonempty, object } from "../protocol/schema.js";
+import { validArtifactID } from "../protocol/artifacts.js";
 import { commandPath, type CommandPayload, type CommandType } from "../protocol/validators.js";
-import { TransportError, type ConnectCredentials, type EventStreamListener, type MindTransport } from "./transport.js";
+import { readArtifact } from "./artifact.js";
+import { SDKError, TransportError, type ArtifactBlob, type ConnectCredentials, type EventStreamListener, type FaceSession, type MindTransport } from "./transport.js";
 
 const registeredSchema = object({ session_id: nonempty, client_id: nonempty, server_id: nonempty });
 const sessionHeader = "Half-Pi-Session-ID";
@@ -24,11 +26,8 @@ export function normalizeCredentials(value: ConnectCredentials): ConnectCredenti
   } catch {
     throw new TransportError("invalid_server_url");
   }
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.label) ||
-      !/^[0-9a-f]{32}$/.test(value.token) || !/^[0-9a-f]{32}$/.test(value.applicationKey)) {
-    throw new TransportError("invalid_credentials");
-  }
-  return { serverUrl, label: value.label, token: value.token, applicationKey: value.applicationKey };
+  if (!/^[0-9a-f]{32}$/.test(value.token)) throw new TransportError("invalid_credentials");
+  return { serverUrl, token: value.token };
 }
 
 export interface DirectMindTransportOptions {
@@ -36,7 +35,7 @@ export interface DirectMindTransportOptions {
 }
 
 export class DirectMindTransport implements MindTransport {
-  #credentials?: { serverUrl: string; label: string; authorization: string };
+  #credentials?: ConnectCredentials;
   #connection?: Connection;
   private readonly request: typeof fetch;
 
@@ -45,9 +44,9 @@ export class DirectMindTransport implements MindTransport {
   }
 
   setCredentials(credentials: ConnectCredentials): void {
-    const { serverUrl, label, token, applicationKey } = normalizeCredentials(credentials);
+    const normalized = normalizeCredentials(credentials);
     this.close();
-    this.#credentials = { serverUrl, label, authorization: "Basic " + btoa(label + ":" + token + "." + applicationKey) };
+    this.#credentials = normalized;
   }
 
   clearCredentials(): void {
@@ -65,7 +64,7 @@ export class DirectMindTransport implements MindTransport {
     previous?.controller.abort(error);
   }
 
-  openEvents(listener: EventStreamListener): Promise<void> {
+  openEvents(listener: EventStreamListener): Promise<FaceSession> {
     this.close();
     if (!this.#credentials) return Promise.reject(new TransportError("unauthorized"));
     const link: Connection = { controller: new AbortController(), listener, tail: Promise.resolve() };
@@ -95,7 +94,29 @@ export class DirectMindTransport implements MindTransport {
     return abortable(posted, signal);
   }
 
-  private async read(link: Connection, registered: () => void): Promise<void> {
+  fetchArtifact(artifactId: string, maxBytes: number, callerSignal?: AbortSignal): Promise<ArtifactBlob> {
+    if (!validArtifactID(artifactId)) return Promise.reject(new SDKError("invalid_command"));
+    const link = this.#connection;
+    if (!link?.sessionId) return Promise.reject(new TransportError("disconnected"));
+    const signal = callerSignal ? AbortSignal.any([callerSignal, link.controller.signal]) : link.controller.signal;
+    return abortable(this.getArtifact(link, artifactId, maxBytes, signal), signal);
+  }
+
+  private async getArtifact(link: Connection, artifactId: string, maxBytes: number, signal: AbortSignal): Promise<ArtifactBlob> {
+    if (signal.aborted) throw new TransportError("disconnected");
+    const response = await this.fetch("/api/v1/artifacts/" + encodeURIComponent(artifactId), { method: "GET", signal });
+    if (this.#connection !== link) {
+      void response.body?.cancel().catch(() => {});
+      throw new TransportError("disconnected");
+    }
+    if (response.status === 401) throw this.endLink(link, "unauthorized", 401);
+    if (response.status === 404) throw new TransportError("artifact_not_found", 404);
+    if (response.status === 410) throw new TransportError("artifact_gone", 410);
+    if (response.status !== 200) throw new TransportError("http_error", response.status);
+    return readArtifact(response, maxBytes, signal);
+  }
+
+  private async read(link: Connection, registered: (session: FaceSession) => void): Promise<void> {
     const signal = link.controller.signal;
     const response = await this.fetch("/api/v1/events", {
       method: "GET", headers: { Accept: "text/event-stream" }, signal,
@@ -103,7 +124,7 @@ export class DirectMindTransport implements MindTransport {
     if (signal.aborted) throw new TransportError("disconnected");
     if (response.status !== 200) {
       const code = response.status === 401 ? "unauthorized" :
-        response.status === 409 ? "client_occupied" : response.status === 503 ? "upstream_unavailable" : "http_error";
+        response.status === 503 ? "upstream_unavailable" : "http_error";
       throw new TransportError(code, response.status);
     }
     if (!response.body || response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase() !== "text/event-stream") {
@@ -122,11 +143,11 @@ export class DirectMindTransport implements MindTransport {
       }
       let value: unknown;
       try { value = JSON.parse(data); } catch { throw new TransportError("invalid_response"); }
-      if (type !== "registered" || !registeredSchema(value) || value.client_id !== this.#credentials?.label ||
-          !/^[\x21-\x7e]+$/.test(value.session_id) || !value.server_id.trim() ||
+      if (type !== "registered" || !registeredSchema(value) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.client_id) ||
+          !/^[\x21-\x7e]+$/.test(value.session_id) ||
           (header !== null && header !== value.session_id)) throw new TransportError("invalid_response");
       link.sessionId = value.session_id;
-      registered();
+      registered(value);
     });
     try {
       while (!signal.aborted) {
@@ -154,11 +175,7 @@ export class DirectMindTransport implements MindTransport {
       });
       if (this.#connection !== link) throw new TransportError("disconnected");
       if (response.status === 401 || response.status === 409) {
-        const error = new TransportError(response.status === 401 ? "unauthorized" : "disconnected", response.status);
-        if (response.status === 401) this.#credentials = undefined;
-        this.closeWith(error);
-        link.listener.onError(error);
-        throw error;
+        throw this.endLink(link, response.status === 401 ? "unauthorized" : "disconnected", response.status);
       }
       if (signal.aborted) throw new TransportError("disconnected");
       if (response.status === 202) return;
@@ -169,12 +186,20 @@ export class DirectMindTransport implements MindTransport {
     }
   }
 
+  private endLink(link: Connection, code: "unauthorized" | "disconnected", status: number): TransportError {
+    const error = new TransportError(code, status);
+    if (code === "unauthorized") this.#credentials = undefined;
+    this.closeWith(error);
+    link.listener.onError(error);
+    return error;
+  }
+
   private async fetch(path: string, init: RequestInit): Promise<Response> {
     if (!this.#credentials) throw new TransportError("unauthorized");
     try {
       const response = await this.request(this.#credentials.serverUrl + path, {
         ...init, cache: "no-store", credentials: "omit", redirect: "error",
-        headers: { ...init.headers, Authorization: this.#credentials.authorization },
+        headers: { ...init.headers, Authorization: `Bearer ${this.#credentials.token}` },
       });
       if (response.status !== 200 || init.method !== "GET") void response.body?.cancel().catch(() => {});
       return response;

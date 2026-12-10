@@ -5,9 +5,9 @@ import { normalizeCredentials } from "../transport/direct.js";
 import { eventFeed, MockMindTransport } from "./mock.js";
 
 const credentials = {
-  serverUrl: " https://mind.example:15707/// ", label: "operator", token: "a".repeat(32), applicationKey: "b".repeat(32),
+  serverUrl: " https://mind.example:15707/// ", token: "a".repeat(32),
 };
-const auth = "Basic " + btoa(`operator:${credentials.token}.${credentials.applicationKey}`);
+const auth = `Bearer ${credentials.token}`;
 const listener = () => ({ onError: vi.fn(), onEvent: vi.fn() });
 const signal = () => new AbortController().signal;
 const transports: DirectMindTransport[] = [];
@@ -26,23 +26,23 @@ afterEach(() => {
 });
 
 describe("direct Mind transport", () => {
-  it("normalizes the service origin and validates labels and lowercase credentials", () => {
+  it("normalizes the service origin and validates the lowercase token", () => {
     vi.stubGlobal("location", { origin: "http://localhost:15707" });
-    expect(normalizeCredentials(credentials).serverUrl).toBe("https://mind.example:15707");
+    expect(normalizeCredentials(credentials)).toEqual({ serverUrl: "https://mind.example:15707", token: credentials.token });
     expect(normalizeCredentials({ ...credentials, serverUrl: " " }).serverUrl).toBe("http://localhost:15707");
     for (const serverUrl of ["ftp://mind", "https://@mind", "https://person:secret@mind", "https://mind/a/..",
       "https://mind/?", "https://mind/#", "https://mind/hi", "https://mind\\evil", "https://", "//mind"]) {
       expect(() => normalizeCredentials({ ...credentials, serverUrl })).toThrow("invalid_server_url");
     }
-    for (const invalid of [{ label: "_operator" }, { label: "a".repeat(65) }, { token: "A".repeat(32) }, { applicationKey: "b" }]) {
-      expect(() => normalizeCredentials({ ...credentials, ...invalid })).toThrow("invalid_credentials");
+    for (const token of ["", "A".repeat(32), "a".repeat(31), "a".repeat(33), "z".repeat(32)]) {
+      expect(() => normalizeCredentials({ ...credentials, token })).toThrow("invalid_credentials");
     }
   });
 
   it("registers after split UTF-8, CRLF, comments and multi-line data", async () => {
     const input = [
       ": keepalive\r\n\r\n", "event: registered\r\ndata: {\"session_id\":\"sse-1\",\r\n",
-      "data: \"client_id\":\"operator\",\"server_id\":\"半派\"}\r\n\r\n", ": keepalive\n\n",
+      "data: \"client_id\":\"mind-issued-label\",\"server_id\":\"半派\"}\r\n\r\n", ": keepalive\n\n",
       "event: face.chat.delta\ndata: {\"delta\":\"你好\"}\n\n",
     ].join("");
     const bytes = new TextEncoder().encode(input);
@@ -54,7 +54,7 @@ describe("direct Mind transport", () => {
     })).mockResolvedValueOnce(new Response(null, { status: 202 }));
     const transport = direct(request);
     const events = listener();
-    await transport.openEvents(events);
+    await expect(transport.openEvents(events)).resolves.toEqual({ session_id: "sse-1", client_id: "mind-issued-label", server_id: "半派" });
     await vi.waitFor(() => expect(events.onEvent).toHaveBeenCalledExactlyOnceWith("face.chat.delta", '{"delta":"你好"}'));
     expect(events.onError).not.toHaveBeenCalled();
     expect(request).toHaveBeenNthCalledWith(1, "https://mind.example:15707/api/v1/events", {
@@ -70,7 +70,8 @@ describe("direct Mind transport", () => {
 
   it.each([
     ["registered", { session_id: "s", client_id: "operator", server_id: "mind" }, "other"],
-    ["registered", { session_id: "s", client_id: "someone", server_id: "mind" }, "s"],
+    ["registered", { session_id: "s", client_id: "", server_id: "mind" }, "s"],
+    ["registered", { session_id: "s", client_id: "client\x00id", server_id: "mind" }, "s"],
     ["registered", { session_id: "", client_id: "operator", server_id: "mind" }, undefined],
     ["registered", { session_id: "s", client_id: "operator", server_id: "" }, undefined],
     ["face.event", { session_id: "s", client_id: "operator", server_id: "mind" }, undefined],
@@ -86,10 +87,12 @@ describe("direct Mind transport", () => {
   it("accepts a valid registration when CORS hides the session header", async () => {
     const { response } = eventFeed();
     response.headers.delete("Half-Pi-Session-ID");
-    await expect(direct(vi.fn<typeof fetch>().mockResolvedValue(response)).openEvents(listener())).resolves.toBeUndefined();
+    await expect(direct(vi.fn<typeof fetch>().mockResolvedValue(response)).openEvents(listener())).resolves.toEqual({
+      session_id: "session", client_id: "operator", server_id: "mind",
+    });
   });
 
-  it.each([[401, "unauthorized"], [409, "client_occupied"], [503, "upstream_unavailable"]] as const)(
+  it.each([[401, "unauthorized"], [409, "http_error"], [503, "upstream_unavailable"]] as const)(
     "maps stream HTTP %s to %s", async (status, code) => {
       const request = vi.fn<typeof fetch>().mockResolvedValue(new Response("private response", { status }));
       const transport = direct(request);
@@ -100,6 +103,26 @@ describe("direct Mind transport", () => {
       }
     },
   );
+
+  it("binds commands to independent streams opened with the same token", async () => {
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(eventFeed("first-session").response)
+      .mockResolvedValueOnce(eventFeed("second-session").response)
+      .mockImplementation(async () => new Response(null, { status: 202 }));
+    const first = direct(request);
+    const second = direct(request);
+    const [firstSession, secondSession] = await Promise.all([first.openEvents(listener()), second.openEvents(listener())]);
+    expect(firstSession.client_id).toBe(secondSession.client_id);
+
+    await first.send("face.hand.list", { request_id: "first" }, signal());
+    first.close();
+    await second.send("face.hand.list", { request_id: "second" }, signal());
+
+    expect(request.mock.calls.slice(2).map(([, init]) => init?.headers)).toEqual([
+      { "Content-Type": "application/json", "Half-Pi-Session-ID": "first-session", Authorization: auth },
+      { "Content-Type": "application/json", "Half-Pi-Session-ID": "second-session", Authorization: auth },
+    ]);
+  });
 
   it("serializes concurrent sends and bounds busy retries before sending the next command", async () => {
     vi.useFakeTimers();

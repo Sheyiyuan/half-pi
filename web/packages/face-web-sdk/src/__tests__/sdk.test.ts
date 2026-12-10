@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commandPath, createFaceWebSDK, FaceFeature as F, MIND_ALWAYS_ON_FEATURES, sanitizeControlChars, TransportError,
-  validateCommand, validateResultData, validateServerMessage, WEB_OPT_IN_FEATURES, type FaceWebSDK, type FaceWebSDKOptions, type TabChannel, type CommandType,
+  validateCommand, validateResultData, validateServerMessage, WEB_OPT_IN_FEATURES, type FaceWebSDK, type FaceWebSDKOptions, type CommandType,
 } from "../index.js";
 import { approval, digest, eventFeed, MockMindTransport, snapshots, time } from "./mock.js";
 
 const credentials = {
-  serverUrl: "https://mind.example:15707", label: "operator", applicationKey: "a".repeat(32), token: "b".repeat(32),
+  serverUrl: "https://mind.example:15707", token: "b".repeat(32),
 };
 const clients: FaceWebSDK[] = [];
 afterEach(() => {
@@ -18,7 +18,7 @@ const makeSDK = (options: FaceWebSDKOptions) => {
   let n = 0;
   const sdk = createFaceWebSDK({
     randomId: () => "id-" + ++n, commandTimeoutMs: 250, chatTimeoutMs: 1000, reconnectMinMs: 1, reconnectMaxMs: 8,
-    broadcastChannelFactory: () => undefined, ...options,
+    ...options,
   });
   clients.push(sdk);
   return sdk;
@@ -43,47 +43,31 @@ function mindHTTP() {
   const getSignals: AbortSignal[] = [];
   const getFailures: number[] = [];
   const postFailures: number[] = [];
-  let feed: ReturnType<typeof eventFeed> | undefined;
+  const feeds = new Map<string, { feed: ReturnType<typeof eventFeed>; domain: MockMindTransport }>();
   const fetch: typeof globalThis.fetch = async (url, init) => {
     if (init?.method === "GET") {
       const signal = init.signal!;
       getSignals.push(signal);
       const failure = getFailures.shift();
-      if (failure || feed) return new Response(null, { status: failure ?? 409 });
-      const opened = eventFeed("session-" + getSignals.length);
-      feed = opened;
-      signal.addEventListener("abort", () => { if (feed === opened) feed = undefined; }, { once: true });
-      await domain.openEvents({ onEvent: opened.frame, onError: () => {} });
-      return opened.response;
+      if (failure) return new Response(null, { status: failure });
+      const sessionId = "session-" + getSignals.length;
+      const peer = feeds.size === 0 ? domain : new MockMindTransport();
+      const feed = eventFeed(sessionId, peer.registeredLabel);
+      feeds.set(sessionId, { feed, domain: peer });
+      signal.addEventListener("abort", () => feeds.delete(sessionId), { once: true });
+      await peer.openEvents({ onEvent: feed.frame, onError: () => {} });
+      return feed.response;
     }
     const failure = postFailures.shift();
     if (failure) return new Response(null, { status: failure });
+    const sessionId = new Headers(init?.headers).get("Half-Pi-Session-ID");
+    const peer = sessionId && feeds.get(sessionId);
+    if (!peer) return new Response(null, { status: 401 });
     const type = ("face." + new URL(String(url)).pathname.slice("/api/v1/".length).replaceAll("/", ".")) as CommandType;
-    await domain.send(type, JSON.parse(String(init?.body)));
+    await peer.domain.send(type, JSON.parse(String(init?.body)));
     return new Response(null, { status: 202 });
   };
-  return { fetch, domain, getSignals, getFailures, postFailures, drop: () => { feed?.end(); feed = undefined; } };
-}
-
-function tabBus() {
-  const names: string[] = [];
-  const messages: unknown[] = [];
-  const channels = new Map<string, Set<(data: unknown) => void>>();
-  function factory(name: string): TabChannel {
-    names.push(name);
-    const peers = channels.get(name) ?? new Set<(data: unknown) => void>();
-    channels.set(name, peers);
-    let receive: (data: unknown) => void;
-    return {
-      addEventListener(_type, listener) { receive = data => listener({ data }); peers.add(receive); },
-      postMessage(message) {
-        messages.push(message);
-        for (const peer of peers) if (peer !== receive) queueMicrotask(() => { if (peers.has(peer)) peer(message); });
-      },
-      close() { peers.delete(receive); },
-    };
-  }
-  return { factory, names, messages };
+  return { fetch, domain, feeds, getSignals, getFailures, postFailures, drop: () => feeds.values().next().value?.feed.end() };
 }
 
 const message = (seq: number, content: string) => ({ id: seq, seq, content, role: "assistant", created_at: time });
@@ -150,7 +134,7 @@ describe("Face protocol validation", () => {
     const hands = await sdk.hands.list();
     expect(hands).toEqual([]);
     const before = sdk.getState();
-    transport.emit(credentials.applicationKey, { secret: "secret value" });
+    transport.emit(credentials.token, { secret: "secret value" });
     transport.emit("face.event", { message: credentials.token });
     const state = sdk.getState();
     expect(state).not.toBe(before);
@@ -160,7 +144,6 @@ describe("Face protocol validation", () => {
       expect.objectContaining({ type: "face.event", code: "invalid_payload", count: 1 }),
     ]));
     expect(JSON.stringify(state)).not.toContain(credentials.token);
-    expect(JSON.stringify(state)).not.toContain(credentials.applicationKey);
     expect(JSON.stringify(state)).not.toContain("secret value");
     expect(Object.isFrozen(state.diagnostics)).toBe(true);
   });
@@ -255,12 +238,15 @@ describe("connection reconciliation", () => {
     expect(sdk.getState().approvals.late?.request?.approval_id).toBe("late");
   });
 
-  it.each(["principal drift", "invalidation"] as const)("wipes all retained state on %s", async cause => {
+  it.each(["principal drift", "registered client drift", "invalidation"] as const)("wipes all retained state on %s", async cause => {
     const { sdk, transport } = await auth();
     await sdk.conversations.select("conv");
     sdk.chat.updateDraft("sensitive draft");
     if (cause === "principal drift") {
       transport.principal = "different";
+      transport.disconnect();
+    } else if (cause === "registered client drift") {
+      transport.registeredLabel = "different";
       transport.disconnect();
     } else transport.emit("face.error", { code: "unauthorized", message: "revoked", retryable: false });
     await eventually(() => expect(sdk.getState().authenticated).toBe(false));
@@ -272,6 +258,32 @@ describe("connection reconciliation", () => {
     expect(transport.hasCredentials).toBe(false);
   });
 
+  it("uses the SSE registration label before requesting capabilities", async () => {
+    const mind = mindHTTP();
+    mind.domain.registeredLabel = "server-label";
+    const sdk = makeSDK({ fetch: mind.fetch });
+    mind.domain.overrides.set("face.capabilities.get", call => {
+      expect(sdk.getState().label).toBe("server-label");
+      mind.domain.result(call, mind.domain.capabilities());
+    });
+    await expect(sdk.connect(credentials)).resolves.toMatchObject({ authenticated: true, label: "server-label", principalId: "principal" });
+    expect(sdk.getState()).toMatchObject({ label: "server-label", mindStatus: "ready" });
+  });
+
+  it("rejects a replaced login without applying its late 401 to the new session", async () => {
+    const mind = mindHTTP();
+    let completeFirst!: (response: Response) => void;
+    const firstResponse = new Promise<Response>(resolve => { completeFirst = resolve; });
+    const fetch: typeof globalThis.fetch = (url, init) => new Headers(init?.headers).get("Authorization") === `Bearer ${credentials.token}`
+      ? firstResponse : mind.fetch(url, init);
+    const sdk = makeSDK({ fetch });
+    const firstLogin = expect(sdk.connect(credentials)).rejects.toMatchObject({ code: "disconnected" });
+    await sdk.connect({ ...credentials, token: "c".repeat(32) });
+    completeFirst(new Response(null, { status: 401 }));
+    await firstLogin;
+    expect(sdk.getState()).toMatchObject({ authenticated: true, mindStatus: "ready" });
+    await expect(sdk.hands.list()).resolves.toEqual([]);
+  });
 
   it("backs off after an SSE drop and reconciles receipts, resumed streams and reports", async () => {
     vi.useFakeTimers();
@@ -318,49 +330,39 @@ describe("connection reconciliation", () => {
     ]));
   });
 
-  it("stands by for a same-browser lease and claims it only after the old stream aborts", async () => {
+  it("keeps same-token tabs connected with independent command sessions", async () => {
     const mind = mindHTTP();
-    const bus = tabBus();
-    const options = { fetch: mind.fetch, broadcastChannelFactory: bus.factory, tabProbeTimeoutMs: 5 };
-    let a = 0, b = 0;
-    const first = makeSDK({ ...options, randomId: () => "first-" + ++a });
-    const second = makeSDK({ ...options, randomId: () => "second-" + ++b });
-    await first.connect(credentials);
+    const channelFactory = vi.fn(() => undefined);
+    const options = { fetch: mind.fetch, broadcastChannelFactory: channelFactory };
+    const first = makeSDK(options);
+    const second = makeSDK(options);
+    await Promise.all([first.connect(credentials), second.connect(credentials)]);
     first.chat.updateDraft("保留旧标签页草稿");
-    await second.connect({ ...credentials, serverUrl: credentials.serverUrl + "/" });
-    expect(second.getState().tabStatus).toBe("standby");
-    expect(mind.getSignals).toHaveLength(1);
-    await expect(second.conversations.select("conv")).rejects.toMatchObject({ code: "tab_not_active" });
-    const before = mind.domain.sent.length;
-    const leaseEpoch = first.getState().leaseEpoch;
+    const firstMind = mind.feeds.get("session-1")!.domain;
+    const secondMind = mind.feeds.get("session-2")!.domain;
+    firstMind.overrides.set("face.hand.list", () => {});
+    const firstCommand = first.hands.list();
+    await expect(second.hands.list()).resolves.toEqual([]);
+    firstMind.result(firstMind.last("face.hand.list"), { hands: [] });
+    await expect(firstCommand).resolves.toEqual([]);
+    expect(secondMind.last("face.hand.list").payload.request_id).toBe(firstMind.last("face.hand.list").payload.request_id);
     await second.claimActiveTab();
-    expect(first.getState().tabStatus).toBe("superseded");
-    expect(mind.getSignals[0]?.aborted).toBe(true);
-    expect(mind.getSignals).toHaveLength(2);
-    expect(second.getState()).toMatchObject({ tabStatus: "active", mindStatus: "ready" });
-    expect(second.getState().leaseEpoch).toBeGreaterThan(leaseEpoch);
-    expect(mind.domain.sent.slice(before).map(call => call.type)).toContain("face.subscribe");
-    expect(first.getState().drafts[first.getState().selection.id]?.text).toBe("保留旧标签页草稿");
-    expect(bus.names).toEqual(Array(2).fill("half-pi-face-tabs:" + credentials.serverUrl + "|" + credentials.label));
-    expect(bus.messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ type: "claim" }), expect.objectContaining({ type: "released" }),
-    ]));
-    expect(JSON.stringify(bus.messages)).not.toContain(credentials.applicationKey);
-    expect(JSON.stringify(bus.messages)).not.toContain(credentials.token);
-    await first.claimActiveTab();
+    expect(mind.getSignals.map(signal => signal.aborted)).toEqual([false, false]);
+    expect(channelFactory).not.toHaveBeenCalled();
     expect(first.getState().mindStatus).toBe("ready");
-    expect(second.getState().tabStatus).toBe("superseded");
-    expect(mind.getSignals[1]?.aborted).toBe(true);
+    expect(second.getState().mindStatus).toBe("ready");
+    expect(first.getState().drafts[first.getState().selection.id]?.text).toBe("保留旧标签页草稿");
+    await first.disconnect();
+    expect(mind.getSignals.map(signal => signal.aborted)).toEqual([true, false]);
+    await expect(second.hands.list()).resolves.toEqual([]);
   });
 
-  it("surfaces an external 409 without retaining a failed connection", async () => {
+  it("surfaces an SSE 409 as an HTTP error without retaining a failed connection", async () => {
     const mind = mindHTTP();
-    const bus = tabBus();
     mind.getFailures.push(409);
-    const sdk = makeSDK({ fetch: mind.fetch, broadcastChannelFactory: bus.factory, tabProbeTimeoutMs: 5 });
-    await expect(sdk.connect(credentials)).rejects.toMatchObject({ code: "client_occupied" });
-    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "client_occupied" } });
-    expect(bus.messages.filter(value => (value as { type: string }).type === "probe")).toHaveLength(2);
+    const sdk = makeSDK({ fetch: mind.fetch });
+    await expect(sdk.connect(credentials)).rejects.toMatchObject({ code: "http_error", status: 409 });
+    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "http_error" } });
     expect(mind.getSignals).toHaveLength(1);
   });
 

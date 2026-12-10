@@ -1,6 +1,8 @@
+import { ArtifactPreviewContext } from "@/components/agent/ArtifactPreviewContext";
+import { ArtifactPreviewPanel } from "@/components/agent/ArtifactPreviewPanel";
 import { WorkbenchDock, type MobileTab } from "@/components/agent/WorkbenchDock";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { FaceCommandError, FaceFeature, SDKError, TransportError, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { FaceCommandError, FaceFeature, SDKError, TransportError, type ArtifactRef, type FaceConversationSettingsResult, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { ActivityPanel, PendingView } from "../features/activity/ActivityPanel";
 import { HandPickerSheet } from "../features/activity/HandPickerSheet";
 import type { ActivityTarget } from "../features/activity/activityModel";
@@ -28,6 +30,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const [draftProject, setDraftProject] = useState<{ draftId: string; projectId: string }>();
   const [sidebar, setSidebar] = useState(true);
   const [activity, setActivity] = useState(false);
+  const [previewArtifact, setPreviewArtifact] = useState<{ artifact: ArtifactRef; selectionId: string; generation: number }>();
   const [handAnchor, setHandAnchor] = useState<HTMLButtonElement | null>(null);
   const [activityJump, setActivityJump] = useState<{ target: ActivityTarget; revision: number }>();
   const [mobileTab, setMobileTab] = useState<MobileTab>("conversations");
@@ -36,7 +39,13 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const navigation = useRef(0);
   const listScroll = useRef(0);
   const { id, isDraftNew } = state.selection;
+  const { connectionGeneration } = state;
   const canRead = can(state, "face:sessions:read");
+  const canPreview = state.authenticated && canRead && supports(state, FaceFeature.Artifacts);
+  const activePreview = canPreview && previewArtifact?.selectionId === id && previewArtifact.generation === connectionGeneration
+    ? previewArtifact.artifact : undefined;
+  const previewView = activePreview && state.artifacts[activePreview.artifact_id];
+  const currentPreview = previewView?.conversationId === activePreview?.conversation_id ? previewView : undefined;
   const projectsEnabled = canRead && supports(state, FaceFeature.Projects);
   const selectedProject = projectsEnabled && projectFilter !== "all" && projectFilter !== "unassigned"
     ? state.projects.find(project => project.id === projectFilter) : undefined;
@@ -68,6 +77,18 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   useLayoutEffect(() => {
     replaceConversationLocation(selectedId);
   }, [selectedId]);
+
+  useLayoutEffect(() => {
+    setPreviewArtifact(undefined);
+  }, [id, isDraftNew, connectionGeneration, canPreview]);
+
+  const openPreview = useCallback((artifact: ArtifactRef) => {
+    setPreviewArtifact({ artifact, selectionId: id, generation: connectionGeneration });
+  }, [id, connectionGeneration]);
+
+  function closePreview() {
+    setPreviewArtifact(undefined);
+  }
 
   useEffect(() => {
     const target = requested.current;
@@ -118,6 +139,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
 
   function switchTab(tab: MobileTab) {
     navigation.current++;
+    closePreview();
     setActivity(false);
     setHandAnchor(null);
     setActivityJump(undefined);
@@ -135,22 +157,30 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
 
   const nav = <ConversationNav mobile={mobile} scroll={listScroll} onOpen={open} onNew={startDraft} onError={setIssue}
     onSettings={mobile ? undefined : () => openSettings()} projectFilter={activeProjectFilter} onProjectFilter={setProjectFilter} />;
-  return <WorkbenchDock {...viewport} sidebar={!mobile && sidebar ? nav : undefined}
+  return <ArtifactPreviewContext.Provider value={canPreview ? openPreview : null}><WorkbenchDock {...viewport}
+    sidebar={!mobile && sidebar ? nav : undefined}
     mobileTab={mobileTab} onMobileTab={switchTab} pendingCount={pendingCount}
-    onSettings={() => openSettings()} onCloseActivity={closeActivity}
+    onSettings={() => openSettings()} onCloseActivity={closeActivity} onClosePreview={closePreview}
+    preview={activePreview && <ArtifactPreviewPanel artifact={currentPreview?.artifact ?? activePreview}
+      status={currentPreview?.status} onClose={closePreview} returnToActivity={activity} />}
     activity={activity && <ActivityPanel key={`${selectedId}:${activityJump?.revision ?? 0}`} conversationId={selectedId}
       mobile={mobile} initialTarget={initialTarget} onClose={closeActivity} onOpenConversation={conversationId => {
         if (!docked) closeActivity();
         open(conversationId);
       }} />}
     workspace={<>
-        {inChat && <WorkspaceHeader key={`header:${id}`} mobile={mobile} sidebar={sidebar} activity={activity} onBack={back}
-          onSidebar={() => setSidebar(value => !value)} onActivity={() => { if (activity) closeActivity(); else setActivity(true); }}
+        {inChat && <WorkspaceHeader key={`header:${id}`} mobile={mobile} sidebar={sidebar} activity={activity && !activePreview} onBack={back}
+          onSidebar={() => setSidebar(value => !value)} onActivity={() => {
+            if (activePreview) { closePreview(); setActivity(true); }
+            else if (activity) closeActivity();
+            else setActivity(true);
+          }}
           handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor}
           draftProjectId={draftProjectId} onOpenSettings={openSettings} />}
         <StatusBanners issue={issue} dismissIssue={() => setIssue(undefined)} />
         {inChat ? <MessageTimeline key={id} state={state} onError={setIssue} mobile={mobile} onRun={runId => {
           if (!selectedId) return;
+          closePreview();
           setActivityJump(previous => ({ target: { kind: "run", id: runId, conversationId: selectedId },
             revision: (previous?.revision ?? 0) + 1 }));
           setActivity(true);
@@ -165,7 +195,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
       mobile={mobile} viewport={{ height: viewport.height, top: viewport.keyboard ? viewport.top : 0 }}
       onClose={() => setSettingsDialog(undefined)} />}
     {handAnchor && mayViewHands && <HandPickerSheet mobile={mobile} anchor={handAnchor} onClose={() => setHandAnchor(null)} />}
-  </WorkbenchDock>;
+  </WorkbenchDock></ArtifactPreviewContext.Provider>;
 }
 
 type ComposerSettings = Pick<FaceConversationSettingsResult, "model_id" | "reasoning_effort" | "context_window">;
@@ -299,7 +329,7 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
         return result.catch(error => {
           // A preflight rejection never dispatched the queued text. Retain it for editing.
           const current = sdk.getState();
-          if (error instanceof SDKError && ["operation_pending", "invalid_command", "not_ready", "not_permitted", "tab_not_active"].includes(error.code) &&
+          if (error instanceof SDKError && ["operation_pending", "invalid_command", "not_ready", "not_permitted"].includes(error.code) &&
             current.connectionGeneration === state.connectionGeneration && !currentQueues.current.has(id)) {
             setQueue(id, { ...message, phase: "paused" });
           }

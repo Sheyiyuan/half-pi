@@ -2,27 +2,16 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { App } from "../App";
-import { FaceFeature, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import { FaceFeature, type FaceMessage, type FaceWebSDK } from "@half-pi/face-web-sdk";
 import { access, deferred, modelCatalog, sdkFixture } from "./fixture";
 
 const online = {
-  authenticated: true, serverUrl: "https://mind.example:15707", label: "desk", browserStatus: "connected", mindStatus: "ready", tabStatus: "active",
+  authenticated: true, serverUrl: "https://mind.example:15707", label: "desk", browserStatus: "connected", mindStatus: "ready",
   capabilities: access(),
 } as const;
 const conversation = {
   conversation_id: "conv-1", name: "发布检查", mode: "normal", message_count: 0, updated_at: "2026-12-08T10:19:00Z",
 };
-
-test("standby 和 superseded 显示显式接管入口", async () => {
-  const { sdk, patch, claimActiveTab } = sdkFixture({ ...online, tabStatus: "standby", mindStatus: "disconnected" });
-  render(<App sdk={sdk} />);
-  expect(screen.getByText("另一个标签页正在使用当前会话")).toBeInTheDocument();
-  expect(screen.getByText("mind.example:15707")).toBeInTheDocument();
-  act(() => patch({ tabStatus: "superseded" }));
-  await userEvent.click(screen.getByRole("button", { name: "在此标签页接管" }));
-  expect(claimActiveTab).toHaveBeenCalledTimes(1);
-  expect(screen.queryByText("另一个标签页正在使用当前会话")).not.toBeInTheDocument();
-});
 
 test("重连显示上次同步且保留草稿", async () => {
   const { sdk, patch } = sdkFixture({ ...online, lastSyncedAt: Date.now() });
@@ -197,6 +186,33 @@ test("流式内容原地增长，权威历史替换流式暂态", async () => {
   expect(screen.queryByText("流式增量")).not.toBeInTheDocument();
   expect(screen.getByText("最终回复").tagName).toBe("STRONG");
   expect(screen.getByText("回复已完成")).toHaveAttribute("aria-live", "polite");
+});
+
+test("长对话仅挂载视口附近的消息，跳转栏仍索引全部已加载的用户消息", async () => {
+  const messages = Array.from({ length: 120 }, (_, index): FaceMessage => ({
+    id: index + 1, seq: index + 1, role: index % 2 === 0 ? "user" : "assistant",
+    content: `消息正文 ${index + 1}`, created_at: conversation.updated_at,
+  }));
+  const timeline = { messages, toolHistory: [], liveTools: [], pendingChats: [], snapshotVersion: 1 };
+  const { sdk, patch } = sdkFixture({
+    ...online, selection: { id: "conv-1", isDraftNew: false }, conversations: [conversation],
+    timelines: { "conv-1": timeline },
+  });
+  render(<App sdk={sdk} />);
+
+  const pane = screen.getByRole("region", { name: "消息历史" });
+  await waitFor(() => expect(pane.querySelector('[data-message-seq="120"]')).toBeInTheDocument());
+  expect(pane.querySelectorAll("[data-message-seq]").length).toBeLessThan(messages.length);
+  expect(pane.querySelector('[data-message-seq="1"]')).not.toBeInTheDocument();
+  const rail = screen.getByRole("navigation", { name: "跳转到用户消息" });
+  expect(within(rail).getAllByRole("button")).toHaveLength(60);
+
+  const latest = { id: 121, seq: 121, role: "assistant", content: "最新消息", created_at: conversation.updated_at } as const;
+  act(() => patch({ timelines: { "conv-1": { ...timeline, messages: [...messages, latest] } } }));
+  await waitFor(() => expect(pane.querySelector('[data-message-seq="121"]')).toBeInTheDocument());
+
+  await userEvent.click(within(rail).getByRole("button", { name: "第 1 条用户消息" }));
+  await waitFor(() => expect(pane.querySelector('[data-message-seq="1"]')).toBeInTheDocument());
 });
 
 test("在时间线内审阅并裁决当前对话的待处理审批", async () => {

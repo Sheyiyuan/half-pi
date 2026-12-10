@@ -13,7 +13,7 @@ const mobileTabs = [
   { id: "hands", label: "设备", Icon: Monitor },
 ] as const;
 
-export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspace, activity, onCloseActivity,
+export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspace, activity, onCloseActivity, preview, onClosePreview,
   mobileTab, onMobileTab, pendingCount, onSettings, children }: {
   layout: "wide" | "medium" | "mobile";
   keyboard: boolean;
@@ -23,6 +23,8 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
   workspace: ReactNode;
   activity?: ReactNode;
   onCloseActivity: () => void;
+  preview?: ReactNode;
+  onClosePreview?: () => void;
   mobileTab: MobileTab;
   onMobileTab: (tab: MobileTab) => void;
   pendingCount: number;
@@ -31,7 +33,17 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
 }) {
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const mobile = layout === "mobile";
-  const docked = layout === "wide" && Boolean(activity);
+  const wide = layout === "wide";
+  const previewOpen = Boolean(preview);
+  const dockedPreview = wide && previewOpen;
+  const dockedActivity = wide && Boolean(activity) && !previewOpen;
+  const columns = dockedPreview
+    ? (sidebar ? "grid-cols-[248px_minmax(360px,1fr)_clamp(420px,42vw,680px)]" : "grid-cols-[minmax(360px,1fr)_clamp(420px,42vw,680px)]")
+    : dockedActivity
+      ? (sidebar ? "grid-cols-[248px_minmax(0,1fr)_352px]" : "grid-cols-[minmax(0,1fr)_352px]")
+      : (sidebar ? "grid-cols-[248px_minmax(0,1fr)]" : "grid-cols-1");
+  const drawerClass = "bottom-auto top-[var(--hp-viewport-top,0px)] h-[var(--hp-viewport-height,100dvh)] overflow-hidden";
+  const mobileDrawerClass = "w-full border-s-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]";
   const style = {
     "--hp-viewport-height": `${height}px`,
     "--hp-viewport-top": `${keyboard ? top : 0}px`,
@@ -40,14 +52,12 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
   return <div ref={setPortal} data-layout={layout} data-keyboard={keyboard} style={style}
     className={cn("workbench flex h-[var(--hp-viewport-height,100dvh)] flex-col overflow-hidden bg-hp-canvas text-foreground",
       mobile && "fixed inset-x-0 top-[var(--hp-viewport-top,0px)]")}>
-    <div data-sidebar={Boolean(sidebar)} data-activity={docked}
-      className={cn("grid min-h-0 flex-1 grid-cols-1",
-        sidebar ? docked ? "grid-cols-[248px_minmax(0,1fr)_352px]" : "grid-cols-[248px_minmax(0,1fr)]" :
-          docked && "grid-cols-[minmax(0,1fr)_352px]",
-        mobile && "pt-[env(safe-area-inset-top)]")}>
+    <div data-sidebar={Boolean(sidebar)} data-activity={dockedActivity} data-preview={dockedPreview}
+      className={cn("grid min-h-0 flex-1", columns, mobile && "pt-[env(safe-area-inset-top)]")}>
       {sidebar}
       <main className="flex min-h-0 min-w-0 flex-col">{workspace}</main>
-      {docked && activity}
+      {wide && activity && <div hidden={previewOpen} className={cn("min-h-0 min-w-0", previewOpen ? "hidden" : "flex")}>{activity}</div>}
+      {dockedPreview && <aside aria-label="文件预览" className="flex min-h-0 min-w-0 border-s border-border">{preview}</aside>}
     </div>
     {mobile && !keyboard && <nav aria-label="工作台导航" className={cn(
       "grid h-[calc(56px+env(safe-area-inset-bottom))] shrink-0 border-t border-border bg-card pb-[env(safe-area-inset-bottom)]",
@@ -65,12 +75,20 @@ export function WorkbenchDock({ layout, keyboard, height, top, sidebar, workspac
         aria-haspopup="dialog" onClick={onSettings}><Settings size={19} aria-hidden="true" />设置</Button>}
     </nav>}
     {children}
-    {!docked && activity && portal && <Sheet open onOpenChange={open => { if (!open) onCloseActivity(); }}>
+    {!wide && activity && portal && <Sheet open onOpenChange={open => { if (!open) onCloseActivity(); }}>
       <SheetContent side="right" container={portal} aria-label="会话活动" aria-describedby={undefined}
-        className={cn("bottom-auto top-[var(--hp-viewport-top,0px)] h-[var(--hp-viewport-height,100dvh)] overflow-hidden",
-          mobile && "w-full border-s-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]")}>
+        className={cn(drawerClass, mobile && mobileDrawerClass)}>
         <SheetTitle className="sr-only">会话活动</SheetTitle>
         {activity}
+      </SheetContent>
+    </Sheet>}
+    {!wide && previewOpen && portal && <Sheet open onOpenChange={open => { if (!open) onClosePreview?.(); }}>
+      <SheetContent side="right" container={portal} aria-label="文件预览" aria-describedby={undefined}
+        className={cn(drawerClass, mobile
+          ? cn(mobileDrawerClass, "pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]")
+          : "w-[min(680px,85vw)]")}>
+        <SheetTitle className="sr-only">文件预览</SheetTitle>
+        {preview}
       </SheetContent>
     </Sheet>}
   </div>;

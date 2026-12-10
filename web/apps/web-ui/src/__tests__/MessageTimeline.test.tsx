@@ -1,0 +1,258 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { FaceFeature, SDKError, type FaceMessage, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import type { VirtuosoHandle, VirtuosoProps } from "react-virtuoso";
+import { beforeEach, expect, test, vi } from "vitest";
+import { MessageTimeline } from "../features/chat/MessageTimeline";
+import { SDKProvider, useFaceState } from "../sdk/SDKProvider";
+import { access, deferred, emptyTimeline, phaseNow, phaseOnline, sdkFixture } from "./fixture";
+
+const list = vi.hoisted(() => ({
+  props: undefined as VirtuosoProps<unknown, unknown> | undefined,
+  scrollToIndex: vi.fn<VirtuosoHandle["scrollToIndex"]>(),
+}));
+
+vi.mock("react-virtuoso", async () => {
+  const { forwardRef, useImperativeHandle } = await import("react");
+  return {
+    Virtuoso: forwardRef(function TestList(props: VirtuosoProps<unknown, unknown>, ref) {
+      list.props = props;
+      useImperativeHandle(ref, () => ({ scrollToIndex: list.scrollToIndex }));
+      const { Header, Footer } = props.components ?? {};
+      const firstIndex = props.firstItemIndex ?? 0;
+      return <div ref={props.scrollerRef} onScroll={props.onScroll} role={props.role} aria-label={props["aria-label"]}>
+        {Header && <Header context={props.context} />}
+        {props.data?.map((item, i) => <div key={props.computeItemKey?.(i + firstIndex, item, props.context) ?? i}>
+          {props.itemContent?.(i + firstIndex, item, props.context)}
+        </div>)}
+        {Footer && <Footer context={props.context} />}
+      </div>;
+    }),
+  };
+});
+
+beforeEach(() => {
+  list.props = undefined;
+  list.scrollToIndex.mockClear();
+});
+
+const id = phaseOnline.selection.id;
+const earlierTool = {
+  request_id: "earlier-request", ordinal: 1, tool: "list_hands", detail_mode: "transparent",
+  args_digest: "sha256:earlier", success: true, complete: true, created_at: "2026-12-07T10:19:00Z",
+} as const;
+
+function message(seq: number, role: FaceMessage["role"], content: string): FaceMessage {
+  return { id: seq, seq, role, content, created_at: phaseNow };
+}
+
+function Timeline({ onError }: { onError: (code: string) => void }) {
+  return <MessageTimeline state={useFaceState()} onError={onError} />;
+}
+
+function renderTimeline(sdk: FaceWebSDK, onError = vi.fn()) {
+  render(<SDKProvider sdk={sdk}><Timeline onError={onError} /></SDKProvider>);
+  return { onError, pane: screen.getByRole("region", { name: "消息历史" }) };
+}
+
+function scroll(pane: HTMLElement, top: number, scrollHeight = 1_000) {
+  Object.defineProperties(pane, {
+    clientHeight: { configurable: true, value: 200 },
+    scrollHeight: { configurable: true, value: scrollHeight },
+  });
+  pane.scrollTop = top;
+  fireEvent.scroll(pane);
+}
+
+function reachedStart() {
+  act(() => list.props!.startReached?.(list.props!.firstItemIndex ?? 0));
+}
+
+test("自动加载更早的消息再加载工具记录，前插时保留已有行的绝对索引", async () => {
+  const current = {
+    ...emptyTimeline,
+    messages: [message(6, "user", "最近提问"), message(7, "assistant", "最近回复")],
+    messageBefore: 6,
+    toolCursor: "older-tools",
+  };
+  const { sdk, patch } = sdkFixture({ ...phaseOnline,
+    capabilities: access(["face:sessions:read", "face:runs:output"], [FaceFeature.MessagePaging, FaceFeature.HistoryPaging, FaceFeature.ToolOutput]),
+    timelines: { [id]: current },
+  });
+  const page = deferred<Awaited<ReturnType<FaceWebSDK["conversations"]["loadOlderMessages"]>>>();
+  const toolPage = deferred<Awaited<ReturnType<FaceWebSDK["conversations"]["loadOlderToolHistory"]>>>();
+  sdk.conversations.loadOlderMessages = vi.fn(() => page.promise);
+  sdk.conversations.loadOlderToolHistory = vi.fn(() => toolPage.promise);
+  const { pane } = renderTimeline(sdk);
+  const startingIndex = list.props!.firstItemIndex!;
+  const currentRow = pane.querySelector('[data-message-seq="6"]');
+
+  expect(currentRow).toHaveTextContent("最近提问");
+  expect(screen.getByRole("button", { name: "保留工具输出" })).toBeInTheDocument();
+  scroll(pane, 0, 200);
+  reachedStart();
+  scroll(pane, 800);
+  reachedStart();
+  expect(sdk.conversations.loadOlderMessages).not.toHaveBeenCalled();
+
+  scroll(pane, 0);
+  reachedStart();
+  scroll(pane, 300);
+  act(() => list.props!.atTopStateChange?.(false));
+  scroll(pane, 0);
+  reachedStart();
+  expect(sdk.conversations.loadOlderMessages).toHaveBeenCalledExactlyOnceWith(id);
+  expect(sdk.conversations.loadOlderToolHistory).not.toHaveBeenCalled();
+
+  const earlier = [message(3, "user", "早期提问"), message(4, "tool", "原始工具正文"), message(5, "assistant", "早期回复")];
+  await act(async () => {
+    patch({ timelines: { [id]: { ...current, messages: [...earlier, ...current.messages], messageBefore: undefined } } });
+    page.resolve({ messages: earlier, has_more: false });
+  });
+  expect(list.props!.firstItemIndex).toBe(startingIndex - 2);
+  expect(pane.querySelector('[data-message-seq="6"]')).toBe(currentRow);
+  expect(pane.querySelector('[data-message-seq="4"]')).toBeNull();
+  expect(screen.queryByText("原始工具正文")).not.toBeInTheDocument();
+
+  // A fresh visit to the top uses the next available history source.
+  scroll(pane, 300);
+  act(() => list.props!.atTopStateChange?.(false));
+  scroll(pane, 0);
+  await act(async () => list.props!.atTopStateChange?.(true));
+  expect(sdk.conversations.loadOlderToolHistory).toHaveBeenCalledExactlyOnceWith(id);
+  expect(sdk.conversations.loadOlderMessages).toHaveBeenCalledTimes(1);
+
+  await act(async () => {
+    patch({ timelines: { [id]: { ...current, messages: [...earlier, ...current.messages],
+      messageBefore: undefined, toolCursor: undefined, toolHistory: [earlierTool] } } });
+    toolPage.resolve({ tool_history: [earlierTool] });
+  });
+  expect(list.props!.firstItemIndex).toBe(startingIndex - 3);
+  expect(pane.querySelector('[data-message-seq="6"]')).toBe(currentRow);
+  expect(screen.getByRole("button", { name: /list_hands/ })).toBeInTheDocument();
+});
+
+test("工具记录插入历史中间时，按可见行和偏移保留滚动位置", async () => {
+  const timeline = { ...emptyTimeline, toolCursor: "tools", messages: [
+    { ...message(1, "user", "之前的提问"), created_at: "2026-12-06T10:19:00Z" },
+    message(2, "assistant", "当前可见的回复"),
+  ] };
+  const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: access(undefined, [FaceFeature.HistoryPaging]),
+    timelines: { [id]: timeline },
+  });
+  sdk.conversations.loadOlderToolHistory = vi.fn(async () => {
+    patch({ timelines: { [id]: { ...timeline, toolHistory: [earlierTool], toolCursor: undefined } } });
+    return { tool_history: [earlierTool] };
+  });
+  const { pane } = renderTimeline(sdk);
+  const startingIndex = list.props!.firstItemIndex;
+  vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ y: 100, height: 200 }));
+  const row = pane.querySelector('[data-message-seq="2"]')!.closest("[data-timeline-row]")!;
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ y: 90, height: 50 }));
+  scroll(pane, 300);
+
+  await userEvent.click(screen.getByRole("button", { name: "加载更早工具记录" }));
+  expect(list.props!.firstItemIndex).toBe(startingIndex);
+  expect(list.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ index: 2, align: "start", offset: 10 });
+});
+
+test("报告自动分页错误，停留顶部时不自动重试", async () => {
+  const { sdk } = sdkFixture({ ...phaseOnline, capabilities: access(undefined, [FaceFeature.HistoryPaging]),
+    timelines: { [id]: { ...emptyTimeline, messages: [message(1, "user", "测试")], toolCursor: "older-tools" } },
+  });
+  sdk.conversations.loadOlderToolHistory = vi.fn().mockRejectedValue(new SDKError("command_timeout"));
+  const { pane, onError } = renderTimeline(sdk);
+  scroll(pane, 0);
+  await act(async () => list.props!.startReached?.(list.props!.firstItemIndex!));
+  reachedStart();
+  expect(onError).toHaveBeenCalledExactlyOnceWith("command_timeout");
+  expect(sdk.conversations.loadOlderToolHistory).toHaveBeenCalledTimes(1);
+});
+
+test("跳转栏随可视范围高亮，通过鼠标和键盘跳转到用户消息", async () => {
+  const { sdk } = sdkFixture({ ...phaseOnline, capabilities: access(),
+    timelines: { [id]: { ...emptyTimeline, messages: [
+      message(20, "user", "第一条"), message(21, "assistant", "回复"), message(22, "user", "第二\u202e条 <例子>"),
+      message(23, "assistant", "另一个回复"), message(24, "user", "第三条"),
+    ] } },
+  });
+  renderTimeline(sdk);
+  const rail = screen.getByRole("navigation", { name: "跳转到用户消息" });
+  const [first, second, third] = within(rail).getAllByRole("button");
+  expect(within(rail).getAllByRole("button")).toHaveLength(3);
+  const firstIndex = list.props!.firstItemIndex!;
+  act(() => list.props!.rangeChanged?.({ startIndex: firstIndex + 2, endIndex: firstIndex + 3 }));
+  expect(second).toHaveAttribute("aria-current", "location");
+  expect(first).not.toHaveAttribute("aria-current");
+
+  const user = userEvent.setup();
+  await user.hover(second!);
+  const tooltip = await screen.findByRole("tooltip");
+  expect(tooltip).toHaveTextContent("#2");
+  expect(tooltip).toHaveTextContent("第二条 <例子>");
+  expect(tooltip).toHaveTextContent("另一个回复");
+  expect(tooltip).not.toHaveTextContent("第 2 条用户消息");
+  expect(tooltip).not.toHaveTextContent("\u202e");
+  await user.click(second!);
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith({ index: 2, align: "start", behavior: "smooth" });
+  await user.tab();
+  expect(third).toHaveFocus();
+  const thirdTooltip = await screen.findByRole("tooltip");
+  expect(thirdTooltip).toHaveTextContent("#3");
+  expect(thirdTooltip).toHaveTextContent("第三条");
+  await user.keyboard("{Enter}");
+  expect(list.scrollToIndex).toHaveBeenLastCalledWith({ index: 4, align: "start", behavior: "smooth" });
+});
+
+test("切换对话时保存可见消息及偏移，返回时恢复原位置", () => {
+  const nextId = "conv-2";
+  const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: access(), timelines: {
+    [id]: { ...emptyTimeline, messages: [message(2, "user", "较早"), message(3, "assistant", "锚点")] },
+    [nextId]: { ...emptyTimeline, messages: [message(1, "user", "另一段对话")] },
+  } });
+  const { pane } = renderTimeline(sdk);
+  vi.spyOn(pane, "getBoundingClientRect").mockReturnValue(DOMRect.fromRect({ y: 120, height: 200 }));
+  vi.spyOn(pane.querySelector('[data-message-seq="2"]')!, "getBoundingClientRect")
+    .mockReturnValue(DOMRect.fromRect({ y: 30, height: 40 }));
+  vi.spyOn(pane.querySelector('[data-message-seq="3"]')!, "getBoundingClientRect")
+    .mockReturnValue(DOMRect.fromRect({ y: 106, height: 90 }));
+  scroll(pane, 300);
+  expect(screen.getByRole("button", { name: "返回最新" })).toBeInTheDocument();
+
+  act(() => patch({ selection: { id: nextId, isDraftNew: false } }));
+  const anchor = { messageSeq: 3, offset: -14 };
+  expect(sdk.chat.saveScrollAnchor).toHaveBeenCalledWith(anchor, id);
+  expect(screen.getByText("另一段对话")).toBeInTheDocument();
+  act(() => patch({ selection: phaseOnline.selection, drafts: { [id]: { text: "", scrollAnchor: anchor } } }));
+  expect(list.props!.initialTopMostItemIndex).toEqual({ index: 1, align: "start", offset: 14 });
+});
+
+test("对话轮次间留出分隔间距，连续工具步骤紧凑分组且不偏移主列中轴", () => {
+  const secondTool = { ...earlierTool, ordinal: 2, tool: "exec_command" } as const;
+  const { sdk } = sdkFixture({ ...phaseOnline, capabilities: access(), timelines: {
+    [id]: {
+      ...emptyTimeline,
+      messages: [
+        { ...message(1, "user", "首轮问题"), created_at: "2026-12-07T10:18:00Z" },
+        { ...message(2, "assistant", "首轮回复"), created_at: "2026-12-07T10:20:00Z" },
+        { ...message(3, "user", "次轮问题"), created_at: "2026-12-07T10:21:00Z" },
+      ],
+      toolHistory: [earlierTool, secondTool],
+    },
+  } });
+  const { pane } = renderTimeline(sdk);
+  expect(list.props!.className).not.toContain("ms-6");
+
+  const firstUser = pane.querySelector('[data-message-seq="1"]')!.closest("[data-timeline-row]")!;
+  const secondUser = pane.querySelector('[data-message-seq="3"]')!.closest("[data-timeline-row]")!;
+  expect(firstUser).toHaveClass("pt-3", "pb-4");
+  expect(secondUser).toHaveClass("pt-5");
+  expect(pane.querySelector('[data-message-seq="1"]')).toHaveClass("ms-auto");
+
+  const firstToolRow = screen.getByRole("button", { name: /list_hands/ }).closest("[data-timeline-row]")!;
+  const secondToolRow = screen.getByRole("button", { name: /exec_command/ }).closest("[data-timeline-row]")!;
+  expect(firstToolRow).toHaveClass("pb-1.5");
+  expect(secondToolRow).toHaveClass("pb-3");
+  expect(firstToolRow.querySelector("span.w-px")).not.toBeNull();
+  expect(secondToolRow.querySelector("span.w-px")).toBeNull();
+});

@@ -5,7 +5,7 @@ export const can = (state: FaceSDKState, scope: FaceScope) =>
 
 export const supports = (state: FaceSDKState, feature: string) => state.capabilities?.features.includes(feature) === true;
 
-export const ready = (state: FaceSDKState) => state.tabStatus === "active" && state.mindStatus === "ready";
+export const ready = (state: FaceSDKState) => state.authenticated && state.mindStatus === "ready";
 
 export const displayText = (text: string) =>
   sanitizeControlChars(text).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
@@ -19,12 +19,10 @@ const errors = new Map([
   ["unauthorized", "登录已失效或未获授权，请检查凭据后重新登录。"],
   ["principal_changed", "登录身份已变更，请重新登录。"],
   ["principal_drift", "登录身份已变更，请重新登录。"],
-  ["client_occupied", "该凭据正在另一客户端使用。请断开原连接，或使用独立凭据。"],
-  ["invalid_credentials", "凭据无效，请检查标签、Token 和应用密钥。"],
+  ["invalid_credentials", "凭据无效，请检查访问令牌。"],
   ["invalid_server_url", "请输入 Mind 的 HTTP 或 HTTPS 根地址，例如 https://mind.example.com:15707。"],
   ["upstream_unavailable", "无法连接 Mind。请检查服务地址和 HTTPS 证书是否受信任。独立部署时，请在 Mind 配置 cors_allowed_origins。"],
   ["upstream_busy", "Mind 正忙，请稍后重试。"],
-  ["tab_not_active", "另一个标签页正在使用当前会话。"],
   ["conversation_not_found", "无法打开此对话，请从最近对话中选择。"],
   ["forbidden", "当前身份没有权限执行此操作。"],
   ["not_permitted", "当前身份没有权限执行此操作。"],

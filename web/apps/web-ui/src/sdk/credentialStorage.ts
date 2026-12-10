@@ -3,23 +3,20 @@ import type { ConnectCredentials } from "@half-pi/face-web-sdk";
 export const CREDENTIALS_STORAGE_KEY = "half-pi.face.credentials.v1";
 export const LAST_HINT_STORAGE_KEY = "half-pi.face.last-login.v1";
 
-export type LastServerAndLabel = { serverUrl: string; label: string };
+type LastServer = Pick<ConnectCredentials, "serverUrl">;
 
 export function isCredentialInvalidCode(code?: string): boolean {
   return code === "unauthorized" || code === "principal_changed" ||
     code === "principal_drift" || code === "invalid_credentials";
 }
 
-function isLastServerAndLabel(value: unknown): value is LastServerAndLabel {
+function isLastServer(value: unknown): value is LastServer {
   return typeof value === "object" && value !== null && !Array.isArray(value) &&
-    "serverUrl" in value && typeof value.serverUrl === "string" &&
-    "label" in value && typeof value.label === "string" && value.label.trim().length > 0;
+    "serverUrl" in value && typeof value.serverUrl === "string";
 }
 
 function isConnectCredentials(value: unknown): value is ConnectCredentials {
-  return isLastServerAndLabel(value) &&
-    "token" in value && typeof value.token === "string" && value.token.length > 0 &&
-    "applicationKey" in value && typeof value.applicationKey === "string" && value.applicationKey.length > 0;
+  return isLastServer(value) && "token" in value && typeof value.token === "string" && value.token.length > 0;
 }
 
 function removeEntry(key: string): void {
@@ -30,7 +27,15 @@ function removeEntry(key: string): void {
   }
 }
 
-function readEntry<T>(key: string, isValid: (value: unknown) => value is T): T | null {
+function writeEntry(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // 保存失败不影响当前登录。
+  }
+}
+
+function readEntry<T>(key: string, sanitize: (value: unknown) => T | null): T | null {
   let raw: string | null;
   try {
     raw = window.localStorage.getItem(key);
@@ -40,8 +45,12 @@ function readEntry<T>(key: string, isValid: (value: unknown) => value is T): T |
   if (raw === null) return null;
 
   try {
-    const value: unknown = JSON.parse(raw);
-    if (isValid(value)) return value;
+    const value = sanitize(JSON.parse(raw));
+    if (value) {
+      const cleaned = JSON.stringify(value);
+      if (cleaned !== raw) writeEntry(key, cleaned);
+      return value;
+    }
   } catch {
     // 损坏的 JSON 和字段无效的记录采取相同的清除路径。
   }
@@ -50,43 +59,24 @@ function readEntry<T>(key: string, isValid: (value: unknown) => value is T): T |
 }
 
 export function loadSavedCredentials(): ConnectCredentials | null {
-  const saved = readEntry(CREDENTIALS_STORAGE_KEY, isConnectCredentials);
-  if (!saved) return null;
-  return {
-    serverUrl: saved.serverUrl.trim(),
-    label: saved.label.trim(),
-    token: saved.token,
-    applicationKey: saved.applicationKey,
-  };
+  return readEntry(CREDENTIALS_STORAGE_KEY, value => isConnectCredentials(value)
+    ? { serverUrl: value.serverUrl.trim(), token: value.token } : null);
 }
 
 export function saveCredentials(creds: ConnectCredentials): void {
-  const hint = { serverUrl: creds.serverUrl.trim(), label: creds.label.trim() };
-  try {
-    window.localStorage.setItem(CREDENTIALS_STORAGE_KEY, JSON.stringify({
-      ...hint,
-      token: creds.token,
-      applicationKey: creds.applicationKey,
-    }));
-  } catch {
-    // 保存失败不影响当前登录。
-  }
-  try {
-    window.localStorage.setItem(LAST_HINT_STORAGE_KEY, JSON.stringify(hint));
-  } catch {
-    // 登录提示也可能无法保存。
-  }
+  const hint = { serverUrl: creds.serverUrl.trim() };
+  writeEntry(CREDENTIALS_STORAGE_KEY, JSON.stringify({ ...hint, token: creds.token }));
+  writeEntry(LAST_HINT_STORAGE_KEY, JSON.stringify(hint));
 }
 
 export function clearSavedCredentials(): void {
   removeEntry(CREDENTIALS_STORAGE_KEY);
 }
 
-export function clearLastServerAndLabel(): void {
+export function clearLastServer(): void {
   removeEntry(LAST_HINT_STORAGE_KEY);
 }
 
-export function loadLastServerAndLabel(): LastServerAndLabel | null {
-  const hint = loadSavedCredentials() ?? readEntry(LAST_HINT_STORAGE_KEY, isLastServerAndLabel);
-  return hint ? { serverUrl: hint.serverUrl.trim(), label: hint.label.trim() } : null;
+export function loadLastServer(): LastServer | null {
+  return readEntry(LAST_HINT_STORAGE_KEY, value => isLastServer(value) ? { serverUrl: value.serverUrl.trim() } : null);
 }

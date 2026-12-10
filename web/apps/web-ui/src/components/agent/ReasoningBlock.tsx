@@ -30,14 +30,16 @@ export function ReasoningBlock({ content, streaming, startedAt, endedAt }: {
   const duration = startedAt !== undefined && until !== undefined
     ? `${(Math.max(0, until - startedAt) / 1000).toFixed(1)}s` : undefined;
 
-  return <div className="mt-1 mb-2 min-w-0 rounded-e-md border-s-2 border-hp-border-strong bg-hp-sidebar text-hp-text-secondary">
-    <Button variant="quiet" size="sm" className="group w-full justify-start rounded-s-none px-2 text-xs hover:not-disabled:bg-hp-surface-hover" aria-expanded={open} aria-controls={body}
+  return <div className="mb-2.5 min-w-0 text-hp-text-secondary">
+    <Button variant="quiet" size="sm"
+      className="group -ms-2 min-h-7 max-w-full justify-start gap-1.5 rounded-md px-2 py-1 text-xs text-hp-text-muted hover:not-disabled:bg-hp-surface-hover hover:not-disabled:text-hp-text-secondary aria-expanded:text-hp-text-secondary"
+      aria-expanded={open} aria-controls={body}
       onClick={() => setOpenOverride(!open)}>
-      <ChevronRight className="motion-safe:transition-transform group-aria-expanded:rotate-90" size={14} aria-hidden="true" />
+      <ChevronRight className="motion-safe:transition-transform group-aria-expanded:rotate-90" size={13} aria-hidden="true" />
       {streaming && <i className="size-1.5 shrink-0 rounded-full bg-hp-accent motion-safe:animate-[thinking-pulse_1.8s_ease-in-out_infinite_alternate]" aria-hidden="true" />}
       <span>{streaming ? "正在思考…" : duration ? "已思考" : "思考过程"}</span>
-      {duration && <span className="tabular-nums">{duration}</span>}
+      {duration && <span className="tabular-nums text-hp-text-muted">{duration}</span>}
     </Button>
-    <div id={body} className="px-2.5 pb-2 text-[13px] whitespace-pre-wrap wrap-anywhere" hidden={!open}>{open && displayText(content)}</div>
+    <div id={body} className="mt-1 ms-1.5 border-s-2 border-border ps-3 py-0.5 text-[13px]/relaxed text-hp-text-secondary whitespace-pre-wrap wrap-anywhere" hidden={!open}>{open && displayText(content)}</div>
   </div>;
 }

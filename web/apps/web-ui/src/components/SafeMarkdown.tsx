@@ -66,14 +66,14 @@ function CodeBlock({ code, language }: { code: string; language?: string }) {
     }
   }
 
-  return <div className="code-block overflow-hidden rounded-md border border-border bg-hp-code">
-    <div className="flex items-center justify-between border-b border-border ps-2.5 pe-1.5">
-      <span className="text-xs text-hp-text-secondary">{language ?? "纯文本"}</span>
-      <Button variant="quiet" size="sm" onClick={() => void copy()} aria-label="复制代码">
-        {status === "copied" ? <Check size={14} /> : <Copy size={14} />}
+  return <div className="code-block overflow-hidden rounded-lg border border-border bg-hp-code">
+    <div className="flex items-center justify-between border-b border-hp-border-subtle bg-hp-sidebar ps-3 pe-1.5 py-0.5">
+      <span className="font-mono text-xs text-hp-text-secondary">{language ?? "纯文本"}</span>
+      <Button variant="quiet" size="sm" className="min-h-6 gap-1 px-2 py-0.5 text-xs" onClick={() => void copy()} aria-label="复制代码">
+        {status === "copied" ? <Check size={13} /> : <Copy size={13} />}
         <span aria-live="polite">{status === "copied" ? "已复制" : status === "failed" ? "复制失败" : "复制"}</span>
       </Button>
     </div>
-    <pre tabIndex={0} className="max-w-full overflow-auto p-2.5 text-[13px] whitespace-pre"><code>{code}</code></pre>
+    <pre tabIndex={0} className="max-w-full overflow-auto p-3 text-[13px]/relaxed whitespace-pre"><code>{code}</code></pre>
   </div>;
 }

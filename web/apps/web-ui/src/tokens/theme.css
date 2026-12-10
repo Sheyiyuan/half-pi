@@ -49,6 +49,8 @@
   --hp-diff-add-text: #115E3C;
   --hp-diff-del-bg: rgba(180, 35, 24, 0.11);
   --hp-diff-del-text: #912018;
+  --hp-syntax-keyword: #6E40AA;
+  --hp-syntax-literal: #8F4400;
   --hp-focus-ring: 0 0 0 2px #FFFFFF, 0 0 0 4px #006AE6;
   --hp-shadow-xs: 0 1px 2px rgb(15 23 42 / 7%);
   --hp-shadow-sm: 0 1px 2px rgb(15 23 42 / 8%), 0 2px 5px rgb(15 23 42 / 6%);
@@ -94,6 +96,8 @@
     --hp-diff-add-text: #7EE2B8;
     --hp-diff-del-bg: rgba(255, 123, 114, 0.16);
     --hp-diff-del-text: #FFA198;
+    --hp-syntax-keyword: #D2A8FF;
+    --hp-syntax-literal: #FFAB70;
     --hp-focus-ring: 0 0 0 2px #101114, 0 0 0 4px #66CCFF;
     --hp-shadow-xs: inset 0 1px rgb(255 255 255 / 6%), 0 1px 2px rgb(0 0 0 / 30%);
     --hp-shadow-sm: inset 0 1px rgb(255 255 255 / 7%), 0 2px 5px rgb(0 0 0 / 36%);
@@ -139,6 +143,8 @@
   --hp-diff-add-text: #7EE2B8;
   --hp-diff-del-bg: rgba(255, 123, 114, 0.16);
   --hp-diff-del-text: #FFA198;
+  --hp-syntax-keyword: #D2A8FF;
+  --hp-syntax-literal: #FFAB70;
   --hp-focus-ring: 0 0 0 2px #101114, 0 0 0 4px #66CCFF;
   --hp-shadow-xs: inset 0 1px rgb(255 255 255 / 6%), 0 1px 2px rgb(0 0 0 / 30%);
   --hp-shadow-sm: inset 0 1px rgb(255 255 255 / 7%), 0 2px 5px rgb(0 0 0 / 36%);

@@ -81,7 +81,7 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
     }
   }
 
-  return <article className="grid min-w-0 gap-3 rounded-md border border-border border-s-[3px] border-s-hp-warning bg-card p-3 shadow-xs" aria-labelledby={headingId}>
+  return <article className="relative z-10 grid min-w-0 gap-3 rounded-xl border border-border border-s-[3px] border-s-hp-warning bg-card p-3.5 shadow-xs" aria-labelledby={headingId}>
     <header className="grid justify-items-start gap-1">
       <h3 ref={heading} id={headingId} className="text-base font-semibold" tabIndex={-1} data-initial-focus>
         {request?.delegation || resolution?.delegation ? "委派证据单次审批" : request && !status ? "待单次审批" : "单次审批"}

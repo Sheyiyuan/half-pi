@@ -6,9 +6,9 @@ import { availableReasoningLevels, formatContextK, reasoningLabels } from "../mo
 
 const defaultSelection = "__default__";
 const modelValuePrefix = "model:";
-const controlsClass = "flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-t border-border px-2 py-1 text-xs text-hp-text-secondary";
-const pill = "min-h-7 max-w-full gap-1 rounded-full bg-secondary px-2 py-0.5 text-xs tabular-nums hover:not-disabled:bg-accent [&>span]:truncate";
-const field = "flex min-w-0 max-w-full items-center gap-1.5 whitespace-nowrap";
+const controlsClass = "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-hp-text-secondary";
+const pill = "min-h-7 max-w-full gap-1 rounded-full border-transparent bg-hp-sidebar px-2.5 py-0.5 text-xs font-normal text-hp-text-secondary tabular-nums hover:not-disabled:bg-hp-surface-hover hover:not-disabled:text-foreground [&>span]:truncate [&>svg]:size-3.5";
+const field = "flex min-w-0 max-w-full items-center gap-1 whitespace-nowrap";
 
 const contextPresets = [32768, 65536, 131072, 262144, 524288, 1048576];
 const defaults: FaceConversationSettingsResult = { model_id: "", reasoning_effort: "", context_window: 0 };
@@ -20,9 +20,9 @@ export function ComposerModelControls({ catalog, settings = defaults, disabled, 
   onChange: (settings: Partial<FaceConversationSettingsResult>) => void;
   onOpenModels: (modelId?: string) => void;
 }) {
-  if (!catalog.models.length) return <div className={`${controlsClass} justify-between`}>
+  if (!catalog.models.length) return <div className={`${controlsClass} px-1`}>
     <span>尚未配置可用模型</span>
-    <Button variant="quiet" size="sm" aria-haspopup="dialog" onClick={() => onOpenModels()}>前往模型配置</Button>
+    <Button variant="quiet" size="sm" className="min-h-7 rounded-full px-2.5 text-xs text-hp-accent-text" aria-haspopup="dialog" onClick={() => onOpenModels()}>前往模型配置</Button>
   </div>;
 
   const modelById = (id: string) => catalog.models.find(model => model.id === id);
@@ -50,7 +50,7 @@ export function ComposerModelControls({ catalog, settings = defaults, disabled, 
   }
 
   return <div className={controlsClass}>
-    <div className={field}>模型
+    <div className={field}>
       <Select value={selected ? modelValuePrefix + selected.id : defaultSelection} disabled={disabled}
         onValueChange={value => changeModel(value === defaultSelection ? "" : value.slice(modelValuePrefix.length))}>
         <SelectTrigger className={pill} aria-label="模型"><SelectValue /></SelectTrigger>
@@ -60,7 +60,8 @@ export function ComposerModelControls({ catalog, settings = defaults, disabled, 
         </SelectContent>
       </Select>
     </div>
-    {effective?.supports_reasoning && <div className={field}>思考强度
+    {effective?.supports_reasoning && <div className={field}>
+      <span className="text-[11px] text-hp-text-muted">思考</span>
       <Select value={compatibleEffort || defaultSelection} disabled={disabled}
         onValueChange={value => onChange({ reasoning_effort: value === defaultSelection ? "" : value as FaceReasoningEffort })}>
         <SelectTrigger className={pill} aria-label="思考强度"><SelectValue /></SelectTrigger>
@@ -73,10 +74,11 @@ export function ComposerModelControls({ catalog, settings = defaults, disabled, 
       </Select>
     </div>}
     {effective && !effective.supports_reasoning && (catalog.can_manage && !disabled ?
-      <Button variant="quiet" size="sm" className="text-xs" aria-haspopup="dialog"
+      <Button variant="quiet" size="sm" className="min-h-7 rounded-full px-2.5 text-xs" aria-haspopup="dialog"
         onClick={() => onOpenModels(effective.id)}>思考: 未启用</Button> :
-      <span className="text-hp-text-muted">不支持思考</span>)}
-    {contextWindow > 0 && <div className={field}>上下文
+      <span className="px-1 text-[11px] text-hp-text-muted">不支持思考</span>)}
+    {contextWindow > 0 && <div className={field}>
+      <span className="text-[11px] text-hp-text-muted">上下文</span>
       <Select value={String(context)} disabled={disabled} onValueChange={value => onChange({ context_window: Number(value) })}>
         <SelectTrigger className={pill} aria-label="上下文大小"><SelectValue /></SelectTrigger>
         <SelectContent>

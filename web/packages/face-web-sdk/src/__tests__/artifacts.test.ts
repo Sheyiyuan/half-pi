@@ -1,0 +1,449 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  commandPath, createFaceWebSDK, FaceFeature as F, validateCommand, validateResultData, validateServerMessage,
+  type ArtifactRef, type CommandType, type FaceWebSDK,
+} from "../index.js";
+import { digest, eventFeed, MockMindTransport, snapshots, time } from "./mock.js";
+
+const credentials = {
+  serverUrl: "https://mind.example:15707", token: "a".repeat(32),
+};
+const authorization = `Bearer ${credentials.token}`;
+const artifact: ArtifactRef = {
+  artifact_id: "art_chart123", conversation_id: "conv", direction: "hand_to_face", filename: "图表.png",
+  title: "Build chart", media_type: "image/png", size_bytes: 3, sha256: "a".repeat(64),
+  hand_id: "hand-1", run_id: "run-1", previewable: true,
+  created_at: time, expires_at: "2026-12-15T01:00:00Z",
+};
+const maxArtifactBytes = 16;
+const clients: FaceWebSDK[] = [];
+
+afterEach(() => {
+  for (const sdk of clients.splice(0)) sdk.dispose();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+function mind(options: { artifacts?: boolean; limit?: number } = {}) {
+  const domain = new MockMindTransport();
+  if (options.artifacts !== false) {
+    domain.capFeatures.push(F.Artifacts);
+    const original = domain.capabilities.bind(domain);
+    vi.spyOn(domain, "capabilities").mockImplementation(() => {
+      const caps = original();
+      if (!caps.features.includes(F.Artifacts)) return caps;
+      return { ...caps, limits: { ...caps.limits, max_artifact_bytes: options.limit ?? maxArtifactBytes } };
+    });
+  }
+  const downloads = vi.fn<typeof fetch>();
+  let feed: ReturnType<typeof eventFeed> | undefined;
+  let eventsSignal: AbortSignal | null | undefined;
+  let session = 0;
+  const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/api/v1/events") {
+      eventsSignal = init?.signal;
+      const events = eventFeed(`artifact-session-${++session}`);
+      feed = events;
+      await domain.openEvents({ onEvent: events.frame, onError: () => {} });
+      return events.response;
+    }
+    if (path.startsWith("/api/v1/artifacts/")) return downloads(url, init);
+    const command = ("face." + path.slice("/api/v1/".length).replaceAll("/", ".")) as CommandType;
+    await domain.send(command, JSON.parse(String(init?.body)));
+    return new Response(null, { status: 202 });
+  });
+  let id = 0;
+  const sdk = createFaceWebSDK({
+    fetch, commandTimeoutMs: 500, broadcastChannelFactory: () => undefined, randomId: () => `request-${++id}`,
+    reconnectMinMs: 1, reconnectMaxMs: 8,
+  });
+  clients.push(sdk);
+  return { sdk, domain, downloads, eventsSignal: () => eventsSignal, drop: () => feed?.end() };
+}
+
+function artifactBlock(value: unknown = artifact) {
+  const content = JSON.stringify(value);
+  return { kind: "artifact", content, bytes: new TextEncoder().encode(content).byteLength };
+}
+
+function downloadResponse(body: BodyInit | null = Uint8Array.of(1, 2, 3), headers: HeadersInit = {}) {
+  const resultHeaders = new Headers({
+    "Content-Type": artifact.media_type,
+    "Content-Disposition": `attachment; filename="fallback.png"; filename*=UTF-8''${encodeURIComponent(artifact.filename)}`,
+    "X-Artifact-SHA256": artifact.sha256,
+  });
+  for (const [name, value] of new Headers(headers)) resultHeaders.set(name, value);
+  return new Response(body, { headers: resultHeaders });
+}
+
+describe("artifact wire validation", () => {
+  it("validates operation paths, required conversation bindings and artifact statuses", () => {
+    const query = { request_id: "req", conversation_id: artifact.conversation_id, artifact_id: artifact.artifact_id };
+    for (const operation of ["get", "delete"] as const) {
+      const command = `face.artifact.${operation}` as const;
+      expect(commandPath(command)).toBe(`artifact/${operation}`);
+      expect(validateCommand(command, query)).toBe(true);
+      expect(validateCommand(command, { ...query, conversation_id: "" })).toBe(false);
+      expect(validateCommand(command, { ...query, artifact_id: "art_../other?secret=x" })).toBe(false);
+      expect(validateServerMessage("face.accepted", { ...query, operation: `artifact.${operation}` })).toBe(false);
+      expect(validateServerMessage("face.accepted", {
+        request_id: query.request_id, conversation_id: query.conversation_id, operation: `artifact.${operation}`,
+      })).toBe(true);
+    }
+    expect(commandPath("face.artifact.list")).toBe("artifact/list");
+    expect(validateCommand("face.artifact.list", { request_id: "req", conversation_id: "conv", cursor: "opaque", limit: 128 })).toBe(true);
+    expect(validateCommand("face.artifact.list", { request_id: "req", conversation_id: "conv", limit: 129 })).toBe(false);
+    expect(validateResultData("artifact.list", { artifacts: [], next_cursor: "unexpected" })).toBe(false);
+    expect(validateResultData("artifact.list", { artifacts: [artifact, artifact] })).toBe(false);
+    expect(validateResultData("artifact.list", {
+      artifacts: [artifact, { ...artifact, artifact_id: "art_other", conversation_id: "elsewhere" }],
+    })).toBe(false);
+    for (const status of ["ready", "expired", "deleted"]) {
+      expect(validateResultData("artifact.get", { artifact, status })).toBe(true);
+    }
+    expect(validateResultData("artifact.get", { artifact, status: "uploading" })).toBe(false);
+    expect(validateResultData("artifact.delete", { artifact_id: artifact.artifact_id, status: "ready" })).toBe(false);
+    expect(validateResultData("artifact.delete", { artifact_id: artifact.artifact_id, status: "deleted" })).toBe(true);
+    expect(validateServerMessage("face.error", { code: "artifact_not_found", message: "Unavailable", retryable: false })).toBe(true);
+  });
+
+  it("recognizes committed artifact events and nested tool result blocks", () => {
+    const event = {
+      type: "artifact.ready", conversation_id: artifact.conversation_id, event_seq: 1, source: "artifact",
+      level: "info", timestamp: time, message: "Artifact ready", data: artifact,
+    };
+    const result = { task_id: "task-1", blocks: [artifactBlock()] };
+    expect(validateServerMessage("face.event", event)).toBe(true);
+    expect(validateServerMessage("face.event", { ...event, conversation_id: "elsewhere" })).toBe(false);
+    expect(validateResultData("task.result", result)).toBe(true);
+    expect(validateResultData("task.result", { ...result, blocks: [{ ...artifactBlock(), truncated: true }] })).toBe(false);
+    expect(validateResultData("task.result", {
+      ...result, blocks: [{ ...artifactBlock(), bytes: artifactBlock().content.length }],
+    })).toBe(false);
+    for (const patch of [
+      { filename: "../chart.png" }, { sha256: "A".repeat(64) }, { expires_at: time }, { direction: "elsewhere" },
+      { size_bytes: undefined }, { size_bytes: -1 }, { previewable: undefined },
+    ]) {
+      const malformed = { ...artifact, ...patch };
+      expect(validateServerMessage("face.event", { ...event, data: malformed })).toBe(false);
+      expect(validateResultData("task.result", { ...result, blocks: [artifactBlock(malformed)] })).toBe(false);
+    }
+    for (const media_type of ["image/svg+xml", "text/html", "application/javascript", "application/xml", "image/png; q=1"]) {
+      expect(validateResultData("task.result", { ...result, blocks: [artifactBlock({ ...artifact, media_type })] })).toBe(false);
+      const downloadOnly = { ...artifact, media_type, previewable: false };
+      expect(validateServerMessage("face.event", { ...event, data: downloadOnly })).toBe(true);
+      expect(validateResultData("task.result", { ...result, blocks: [artifactBlock(downloadOnly)] })).toBe(true);
+    }
+  });
+});
+
+describe("artifact SDK commands and state", () => {
+  it("negotiates artifacts.v1 and surfaces the optional advertised byte limit", async () => {
+    const enabled = mind();
+    await enabled.sdk.connect(credentials);
+    expect(enabled.domain.last("face.capabilities.get").payload.accept_features).toContain("artifacts.v1");
+    expect(enabled.sdk.getState().capabilities).toMatchObject({
+      features: expect.arrayContaining(["artifacts.v1"]), limits: { max_artifact_bytes: maxArtifactBytes },
+    });
+    const caps = enabled.domain.capabilities();
+    for (const limit of [0, -1, 1.5, Infinity]) {
+      expect(validateResultData("capabilities.get", { ...caps, limits: { ...caps.limits, max_artifact_bytes: limit } })).toBe(false);
+    }
+
+    const legacy = mind({ artifacts: false });
+    await legacy.sdk.connect(credentials);
+    expect(legacy.sdk.getState().capabilities?.limits.max_artifact_bytes).toBeUndefined();
+    await expect(legacy.sdk.artifacts.list("conv")).rejects.toMatchObject({ code: "feature_unavailable" });
+    expect(legacy.downloads).not.toHaveBeenCalled();
+  });
+
+  it("passes pagination cursors and uses the listed artifact's conversation for get and delete", async () => {
+    const { sdk, domain } = mind();
+    const listed = { ...artifact, conversation_id: "another-conversation" };
+    const page = { artifacts: [listed], next_cursor: "next-page" };
+    domain.overrides.set("face.artifact.list", call => domain.result(call, page));
+    domain.overrides.set("face.artifact.get", call => domain.result(call, { artifact: listed, status: "expired" }));
+    domain.overrides.set("face.artifact.delete", call => domain.result(call, { artifact_id: listed.artifact_id, status: "deleted" }));
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    await expect(sdk.artifacts.list(listed.conversation_id, "opaque-page")).resolves.toEqual(page);
+    expect(domain.last("face.artifact.list").payload).toMatchObject({ conversation_id: listed.conversation_id, cursor: "opaque-page" });
+    await expect(sdk.artifacts.get(listed.artifact_id)).resolves.toEqual({ artifact: listed, status: "expired" });
+    expect(domain.last("face.artifact.get").payload).toMatchObject({
+      conversation_id: listed.conversation_id, artifact_id: listed.artifact_id,
+    });
+    expect(sdk.getState().artifacts[listed.artifact_id]?.status).toBe("expired");
+    await expect(sdk.artifacts.delete(listed.artifact_id)).resolves.toEqual({ artifact_id: listed.artifact_id, status: "deleted" });
+    expect(domain.last("face.artifact.delete").payload).toMatchObject({
+      conversation_id: listed.conversation_id, artifact_id: listed.artifact_id,
+    });
+    expect(sdk.getState().artifacts[listed.artifact_id]?.status).toBe("deleted");
+  });
+
+  it("records authorized artifact.ready events and uses the active conversation for unknown IDs", async () => {
+    const { sdk, domain } = mind();
+    domain.overrides.set("face.artifact.get", call => domain.result(call, { artifact, status: "ready" }));
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    await expect(sdk.artifacts.get(artifact.artifact_id)).resolves.toEqual({ artifact, status: "ready" });
+    expect(domain.last("face.artifact.get").payload).toMatchObject({ conversation_id: "conv", artifact_id: artifact.artifact_id });
+
+    const published = { ...artifact, artifact_id: "art_new" };
+    domain.event("artifact.ready", published, snapshots.snapshot_version + 1);
+    await vi.waitFor(() => expect(sdk.getState().artifacts[published.artifact_id]).toMatchObject({
+      artifact: published, conversationId: "conv", status: "ready",
+    }));
+    const mismatched = { ...published, artifact_id: "art_mismatch", conversation_id: "different" };
+    domain.event("artifact.ready", mismatched, snapshots.snapshot_version + 2);
+    await vi.waitFor(() => expect(sdk.getState().diagnostics).toContainEqual(expect.objectContaining({
+      type: "face.event", code: "invalid_payload",
+    })));
+    expect(sdk.getState().artifacts[mismatched.artifact_id]).toBeUndefined();
+  });
+
+  it("retains the artifact block in summary history and live tools while scrubbing other details", async () => {
+    const { sdk, domain } = mind();
+    domain.profile = "observer";
+    const block = artifactBlock();
+    const result = {
+      stdout: "private output", stdout_bytes: 14, stderr_bytes: 0, output_bytes: 14,
+      digest, truncated: false, warnings: [], blocks: [block, { kind: "diff", content: "private diff", bytes: 12 }],
+    };
+    const completion = {
+      request_id: "chat-id", tool: "publish_file", success: true, projection_version: "tool-display.v1",
+      output_bytes: result.output_bytes, output_digest: digest, result,
+    };
+    const historyItem = {
+      ...completion, detail_mode: "summary", args_digest: digest, ordinal: 1, complete: true, created_at: time, completed_at: time,
+    };
+    domain.snapshot = { ...snapshots, tool_history: [historyItem], history: { tool_next_cursor: "older" } };
+    const older = { ...historyItem, request_id: "older-chat", created_at: "2026-12-08T00:55:00Z" };
+    domain.overrides.set("face.conversation.tool_history", call => domain.result(call, { tool_history: [older] }));
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    expect(sdk.getState().detailMode).toBe("summary");
+    const timeline = () => sdk.getState().timelines.conv;
+    expect(timeline()?.toolHistory[0]?.result?.blocks).toEqual([block]);
+    await sdk.conversations.loadOlderToolHistory();
+    expect(timeline()?.toolHistory).toHaveLength(2);
+    expect(timeline()?.toolHistory[0]?.result?.blocks).toEqual([block]);
+    domain.event("chat.tool_completed", completion, snapshots.snapshot_version + 1, completion.request_id);
+    await vi.waitFor(() => expect(timeline()?.liveTools[0]?.completed?.result?.blocks).toEqual([block]));
+    expect(JSON.stringify(timeline())).not.toContain("private output");
+    expect(JSON.stringify(timeline())).not.toContain("private diff");
+  });
+
+  it("clears artifact notifications when the reconnect stops negotiating artifacts.v1", async () => {
+    const { sdk, domain, drop } = mind();
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    domain.event("artifact.ready", artifact, snapshots.snapshot_version + 1);
+    await vi.waitFor(() => expect(sdk.getState().artifacts[artifact.artifact_id]).toBeDefined());
+    domain.capFeatures = domain.capFeatures.filter(feature => feature !== F.Artifacts);
+    drop();
+    await vi.waitFor(() => expect(sdk.getState()).toMatchObject({ mindStatus: "ready", upstreamGeneration: 2, artifacts: {} }));
+    expect(sdk.getState().capabilities?.features).not.toContain(F.Artifacts);
+    domain.event("artifact.ready", artifact, snapshots.snapshot_version + 2);
+    await expect(sdk.hands.list()).resolves.toEqual([]);
+    expect(sdk.getState().artifacts[artifact.artifact_id]).toBeUndefined();
+  });
+
+  it.each(["feature", "scope"])("hides task result artifact blocks without the artifact %s", async missing => {
+    const { sdk, domain } = mind({ artifacts: missing !== "feature" });
+    if (missing === "scope") domain.scopes = domain.scopes.filter(scope => scope !== "face:sessions:read");
+    const diff = { kind: "diff", content: "Diff", bytes: 4 };
+    domain.overrides.set("face.task.result", call => domain.result(call, {
+      task_id: "task-1", blocks: [artifactBlock(), diff],
+    }));
+    await sdk.connect(credentials);
+    await expect(sdk.executions.getTaskResult("conv", "task-1")).resolves.toEqual({ task_id: "task-1", blocks: [diff] });
+    expect(sdk.getState().taskResults["task-1"]).toEqual([diff]);
+  });
+});
+
+describe("artifact binary downloads", () => {
+  it("fetches complete bytes with Bearer authorization and prefers the UTF-8 filename", async () => {
+    const { sdk, downloads } = mind();
+    downloads.mockResolvedValue(downloadResponse(undefined, { "Content-Length": "3" }));
+    await sdk.connect(credentials);
+    const result = await sdk.artifacts.fetchBlob(artifact.artifact_id);
+    expect(downloads).toHaveBeenCalledExactlyOnceWith(`${credentials.serverUrl}/api/v1/artifacts/${encodeURIComponent(artifact.artifact_id)}`, {
+      method: "GET", headers: { Authorization: authorization }, cache: "no-store", credentials: "omit", redirect: "error",
+      signal: expect.any(AbortSignal),
+    });
+    expect(result).toMatchObject({ filename: artifact.filename, mediaType: artifact.media_type, sha256: artifact.sha256 });
+    expect(result.blob.type).toBe(artifact.media_type);
+    expect(new Uint8Array(await result.blob.arrayBuffer())).toEqual(Uint8Array.of(1, 2, 3));
+  });
+
+  it("does not send invalid artifact IDs as path or query input", async () => {
+    const { sdk, downloads } = mind();
+    await sdk.connect(credentials);
+    for (const id of ["art_../../events", "art_1?token=abc", "art_1#fragment"]) {
+      await expect(sdk.artifacts.fetchBlob(id)).rejects.toBeDefined();
+    }
+    expect(downloads).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unsafe response MIME type out of the Blob and accepts ASCII and ETag fallbacks", async () => {
+    const { sdk, downloads } = mind();
+    const response = downloadResponse("<svg>", {
+      "Content-Type": "image/svg+xml", "Content-Disposition": 'attachment; filename="graph;final.svg"', ETag: `"${artifact.sha256}"`,
+    });
+    response.headers.delete("X-Artifact-SHA256");
+    downloads.mockResolvedValue(response);
+    await sdk.connect(credentials);
+    const result = await sdk.artifacts.fetchBlob(artifact.artifact_id);
+    expect(result).toMatchObject({ filename: "graph;final.svg", mediaType: "image/svg+xml", sha256: artifact.sha256 });
+    expect(result.blob.type).toBe("application/octet-stream");
+    await expect(result.blob.text()).resolves.toBe("<svg>");
+  });
+
+  it("invalidates credentials, closes the SSE stream and clears retained state on HTTP 401", async () => {
+    const { sdk, domain, downloads, eventsSignal } = mind();
+    downloads.mockResolvedValue(new Response("private detail", { status: 401 }));
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    sdk.chat.updateDraft("sensitive draft");
+    domain.event("artifact.ready", artifact, snapshots.snapshot_version + 1);
+    await vi.waitFor(() => expect(sdk.getState().artifacts[artifact.artifact_id]).toBeDefined());
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "unauthorized", status: 401 });
+    expect(eventsSignal()?.aborted).toBe(true);
+    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "unauthorized" }, drafts: {}, artifacts: {} });
+    expect(sdk.getState().capabilities).toBeUndefined();
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "unauthorized" });
+    expect(downloads).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the replacement credentials when a download from an older connection returns 401", async () => {
+    const { sdk, downloads, eventsSignal } = mind();
+    let complete!: (response: Response) => void;
+    downloads.mockImplementation(() => new Promise<Response>(resolve => { complete = resolve; }));
+    await sdk.connect(credentials);
+    const originalEventsSignal = eventsSignal();
+    const pending = expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "disconnected" });
+    await vi.waitFor(() => expect(downloads).toHaveBeenCalledOnce());
+    await sdk.connect({ ...credentials, token: "c".repeat(32) });
+    complete(new Response(null, { status: 401 }));
+    await pending;
+    expect(sdk.getState()).toMatchObject({ authenticated: true, mindStatus: "ready" });
+    expect(originalEventsSignal?.aborted).toBe(true);
+    expect(eventsSignal()?.aborted).toBe(false);
+  });
+
+  it.each([[404, "artifact_not_found"], [410, "artifact_gone"]] as const)("surfaces HTTP %s without ending the session", async (status, code) => {
+    const { sdk, downloads } = mind();
+    downloads.mockResolvedValue(new Response("private detail", { status }));
+    await sdk.connect(credentials);
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code, status });
+    expect(sdk.getState().authenticated).toBe(true);
+  });
+
+  it("rejects oversized Content-Length before reading the body", async () => {
+    const { sdk, downloads } = mind();
+    const cancel = vi.fn();
+    const pull = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel, pull }, { highWaterMark: 0 });
+    downloads.mockResolvedValue(downloadResponse(body, { "Content-Length": String(maxArtifactBytes + 1) }));
+    await sdk.connect(credentials);
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "artifact_too_large" });
+    expect(pull).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("bounds streamed bytes when Content-Length is missing and cancels the unread response", async () => {
+    const { sdk, downloads } = mind();
+    const cancel = vi.fn();
+    const first = new Uint8Array(maxArtifactBytes);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(first);
+        controller.enqueue(Uint8Array.of(1));
+      },
+      cancel,
+    });
+    downloads.mockResolvedValue(downloadResponse(body));
+    await sdk.connect(credentials);
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "artifact_too_large" });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("uses known artifact metadata to bound a response below the server's maximum", async () => {
+    const { sdk, domain, downloads } = mind();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(Uint8Array.of(1, 2, 3, 4)); },
+      cancel,
+    });
+    downloads.mockResolvedValue(downloadResponse(body));
+    await sdk.connect(credentials);
+    domain.event("artifact.ready", artifact);
+    await vi.waitFor(() => expect(sdk.getState().artifacts[artifact.artifact_id]?.status).toBe("ready"));
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "artifact_too_large" });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("preserves HTTP 410 unavailability across a late ready event and list response", async () => {
+    const { sdk, domain, downloads } = mind();
+    downloads.mockResolvedValue(new Response(null, { status: 410 }));
+    domain.overrides.set("face.artifact.list", call => domain.result(call, { artifacts: [artifact] }));
+    await sdk.connect(credentials);
+    await sdk.artifacts.list("conv");
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "artifact_gone" });
+    expect(sdk.getState().artifacts[artifact.artifact_id]?.status).toBe("expired");
+    domain.event("artifact.ready", artifact);
+    await sdk.artifacts.list("conv");
+    expect(sdk.getState().artifacts[artifact.artifact_id]).toMatchObject({ announced: true, status: "expired" });
+  });
+
+  it("rejects a partial download or a truncated body", async () => {
+    const { sdk, downloads } = mind();
+    downloads.mockResolvedValueOnce(new Response(Uint8Array.of(1), { status: 206 }))
+      .mockResolvedValueOnce(downloadResponse(undefined, { "Content-Length": "4" }));
+    await sdk.connect(credentials);
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toBeDefined();
+    await expect(sdk.artifacts.fetchBlob(artifact.artifact_id)).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
+  it("aborts a caller-cancelled body and keeps the current credentials", async () => {
+    const { sdk, downloads } = mind();
+    const cancel = vi.fn();
+    const pull = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel, pull }, { highWaterMark: 0 });
+    downloads.mockResolvedValue(downloadResponse(body));
+    await sdk.connect(credentials);
+    const controller = new AbortController();
+    const result = expect(sdk.artifacts.fetchBlob(artifact.artifact_id, controller.signal)).rejects.toMatchObject({ code: "disconnected" });
+    await vi.waitFor(() => expect(pull).toHaveBeenCalledOnce());
+    controller.abort();
+    await result;
+    expect(downloads.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(sdk.getState().authenticated).toBe(true);
+  });
+
+  it.each([false, true])("immediately revokes the ObjectURL when clicking an anchor (throws: %s)", async clickThrows => {
+    const { sdk, downloads } = mind();
+    downloads.mockResolvedValue(downloadResponse());
+    await sdk.connect(credentials);
+    const actions: string[] = [];
+    const anchor = { href: "", download: "", click: vi.fn(() => {
+      actions.push("click");
+      if (clickThrows) throw new Error("click failed");
+    }), remove: vi.fn() };
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:artifact-test");
+    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => { actions.push("revoke"); });
+    vi.stubGlobal("document", {
+      createElement: vi.fn().mockReturnValue(anchor), body: { append: vi.fn(), appendChild: vi.fn() },
+    });
+    const download = sdk.artifacts.download(artifact.artifact_id);
+    if (clickThrows) await expect(download).rejects.toThrow("click failed");
+    else await expect(download).resolves.toBeUndefined();
+    expect(createObjectURL).toHaveBeenCalledExactlyOnceWith(expect.any(Blob));
+    expect(anchor).toMatchObject({ href: "blob:artifact-test", download: artifact.filename });
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:artifact-test");
+    expect(anchor.remove).toHaveBeenCalledOnce();
+    expect(actions).toEqual(["click", "revoke"]);
+  });
+});

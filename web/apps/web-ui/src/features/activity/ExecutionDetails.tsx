@@ -178,7 +178,7 @@ export function TaskDetail({ target, openLog = target.evidence === "log", openRe
     {resultAllowed && <section className="evidence-section">
       <Button size="sm" className="justify-self-start whitespace-normal" aria-expanded={showResult} onClick={() => setShowResult(!showResult)}>结构化任务结果</Button>
       {showResult && <>
-        {result && (result.length ? <ResultBlocks blocks={result} /> : <p className="evidence-caption">没有结构化结果。</p>)}
+        {result && (result.length ? <ResultBlocks blocks={result} conversationId={conversationId} /> : <p className="evidence-caption">没有结构化结果。</p>)}
         {!result && resultIssue && <Button size="sm" className="justify-self-start whitespace-normal" disabled={!available || resultRead.busy}
           onClick={() => void resultRead.run(async () => {
             await sdk.executions.getTaskResult(conversationId, id);

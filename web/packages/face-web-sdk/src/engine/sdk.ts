@@ -7,8 +7,9 @@ import {
 } from "../protocol/validators.js";
 import { FaceFeature as F, type FaceCapabilitiesResult, type FaceEvent, type FaceScope, type FaceSnapshot } from "../protocol/wire.js";
 import { ChatActions } from "../stores/chat.js";
+import { ArtifactsActions } from "../stores/artifacts.js";
 import { DomainActions, ModelsActions, ProjectsActions, SettingsActions } from "../stores/actions.js";
-import { hasScope, reduce, scrubProjection, type Action } from "../stores/reducer.js";
+import { canReadArtifacts, hasScope, projectToolOutput, reduce, scrubProjection, type Action } from "../stores/reducer.js";
 import { dict, freezeState, initialState, updateDict, type Diagnostic, type FaceSDKState, type State } from "../stores/state.js";
 import { CommandChannel, type CommandHooks } from "../transport/commands.js";
 import { DirectMindTransport } from "../transport/direct.js";
@@ -16,12 +17,14 @@ import { TransportError, SDKError, errorCode, type MindTransport, type ConnectCr
 import { requestedFeatures } from "./capabilities.js";
 import { reconcile } from "./reconciler.js";
 import { SessionConnection } from "./session.js";
-import { browserTabChannel, type BroadcastChannelFactory } from "./tabs.js";
+import type { BroadcastChannelFactory } from "./tabs.js";
 
 export interface FaceWebSDKOptions {
   readonly transport?: MindTransport;
   readonly fetch?: typeof fetch;
+  /** @deprecated Face streams are independent of other browser tabs. */
   readonly broadcastChannelFactory?: BroadcastChannelFactory;
+  /** @deprecated The SDK no longer probes other tabs. */
   readonly tabProbeTimeoutMs?: number;
   readonly randomId?: () => string;
   readonly commandTimeoutMs?: number;
@@ -62,6 +65,7 @@ export class Engine {
   readonly models: ModelsActions;
   readonly projects: ProjectsActions;
   readonly settings: SettingsActions;
+  readonly artifacts: ArtifactsActions;
   readonly chatTimeout: number;
 
   constructor(options: FaceWebSDKOptions) {
@@ -77,7 +81,6 @@ export class Engine {
       reconcile: generation => this.reconcile(generation),
     }, {
       backoffMin: options.reconnectMinMs ?? 1000, backoffMax: options.reconnectMaxMs ?? 15000,
-      tabChannel: options.broadcastChannelFactory ?? browserTabChannel, tabWaitMs: options.tabProbeTimeoutMs ?? 100,
     });
     this.commands = new CommandChannel(transport, () => this.current.connectionGeneration,
       error => this.connection.handleError(error), options.commandTimeoutMs ?? 15000);
@@ -90,6 +93,7 @@ export class Engine {
     this.models = new ModelsActions(this);
     this.projects = new ProjectsActions(this);
     this.settings = new SettingsActions(this);
+    this.artifacts = new ArtifactsActions(this, transport, () => this.connection.invalidate("unauthorized"));
   }
 
   readonly getState = (): FaceSDKState => this.current;
@@ -100,7 +104,7 @@ export class Engine {
   };
   readonly connect = (credentials: ConnectCredentials) => this.connection.connect(credentials);
   readonly disconnect = () => this.connection.disconnect();
-  readonly claimActiveTab = () => this.connection.claimActiveTab();
+  readonly claimActiveTab = async (): Promise<void> => {};
   readonly dispose = (): void => {
     if (this.disposed) return;
     this.disposed = true;
@@ -132,8 +136,7 @@ export class Engine {
   ready(scope?: FaceScope, feature?: string): number {
     if (this.disposed) throw new SDKError("disposed");
     if (!this.current.authenticated) throw new TransportError("unauthorized");
-    if (this.current.tabStatus === "standby" || this.current.tabStatus === "superseded") throw new TransportError("tab_not_active");
-    if (this.current.tabStatus !== "active" || this.current.mindStatus !== "ready") throw new SDKError("not_ready");
+    if (this.current.mindStatus !== "ready") throw new SDKError("not_ready");
     if (scope && !hasScope(this.current, scope)) throw new SDKError("not_permitted");
     if (feature && !this.hasFeature(feature)) throw new SDKError("feature_unavailable");
     return this.generation();
@@ -144,7 +147,7 @@ export class Engine {
   }
 
   async command<O extends Operation>(operation: O, input: Input<O>, hooks?: CommandHooks) {
-    if (this.disposed || !this.current.authenticated || this.current.tabStatus !== "active") throw new SDKError("disconnected");
+    if (this.disposed || !this.current.authenticated || this.current.browserStatus !== "connected") throw new SDKError("disconnected");
     const generation = this.generation();
     const type = `face.${operation}` as const;
     const payload = { ...input, request_id: input.request_id ?? this.id() } as CommandPayload<typeof type>;
@@ -270,7 +273,7 @@ export class Engine {
   }
 
   private renegotiateIfConnected(): void {
-    if (this.current.tabStatus !== "active" || this.current.mindStatus !== "ready" || this.reconcileRequest) {
+    if (this.current.mindStatus !== "ready" || this.reconcileRequest) {
       this.renegotiate = !!this.reconcileRequest;
       return;
     }
@@ -290,6 +293,7 @@ export class Engine {
     this.lastEventSeq = 0;
     this.chats.onConnectionChanged();
     this.domains.connectionChanged();
+    this.artifacts.onConnectionChanged(error);
   }
 
   private advance(): number {
@@ -336,7 +340,7 @@ export class Engine {
       return;
     }
     const message = { type, payload: value } as ServerMessage;
-    if (this.current.tabStatus !== "active" || this.current.mindStatus === "reconnecting") return;
+    if (this.current.browserStatus !== "connected" || this.current.mindStatus === "reconnecting") return;
     if (!this.commands.receive(message)) {
       this.diagnostic(type, "invalid_correlation", bytes);
       return;
@@ -367,12 +371,15 @@ export class Engine {
     this.lastEventSeq = event.event_seq;
     const deliver = () => {
       if (isDomainEvent(event)) {
+        if (event.type === "artifact.ready" && !canReadArtifacts(this.current)) return;
         this.dispatch({ type: "event", event });
         this.chats.onEvent(event);
         this.domains.onEvent(event);
       }
-      if (this.current.detailMode === "summary" && isDomainEvent(event) &&
-          (event.type === "approval.requested" || event.type === "chat.tool_called" || event.type === "chat.tool_completed")) {
+      if (isDomainEvent(event) && (event.type === "chat.tool_called" || event.type === "chat.tool_completed")) {
+        const projected = { ...event, data: projectToolOutput(this.current, event.data, event.conversation_id!) };
+        this.extensions.event(freezeState(projected));
+      } else if (this.current.detailMode === "summary" && isDomainEvent(event) && event.type === "approval.requested") {
         const projected = { ...event, data: scrubProjection(event.data) };
         this.extensions.event(freezeState(projected));
       } else {

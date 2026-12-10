@@ -7,7 +7,7 @@ import { reduce } from "../stores/reducer.js";
 import { emptyTimeline, initialState, put } from "../stores/state.js";
 import { MockMindTransport, snapshots, time } from "./mock.js";
 
-const credentials = { serverUrl: "https://mind.example:15707", label: "operator", applicationKey: "a".repeat(32), token: "b".repeat(32) };
+const credentials = { serverUrl: "https://mind.example:15707", token: "b".repeat(32) };
 const provider: FaceProviderView = { name: "desk", adapter: "deepseek", base_url: "https://api.deepseek.com/v1", api_key_set: true, updated_at: time };
 const model: FaceModelView = {
   id: "reasoner", name: "Reasoner", provider: provider.name, capabilities: ["chat"], context_window: 131072,
@@ -34,7 +34,7 @@ function setup(catalog = initialCatalog) {
   transport.overrides.set("face.model.list", call => transport.result(call, catalog));
   let id = 0;
   const sdk = createFaceWebSDK({
-    transport, broadcastChannelFactory: () => undefined, randomId: () => `id-${++id}`,
+    transport, randomId: () => `id-${++id}`,
     commandTimeoutMs: 500, chatTimeoutMs: 1500, reconnectMinMs: 2, reconnectMaxMs: 8,
   });
   clients.push(sdk);

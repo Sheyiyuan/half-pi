@@ -31,6 +31,7 @@ export const FaceFeature = {
   Reports: 'reports.v1',
   RuleReports: 'rule_reports.v1',
   ToolOutput: 'tool_output.v1',
+  Artifacts: 'artifacts.v1',
   Delegations: 'delegations.v1',
   DelegationApprovals: 'delegation_approvals.v1',
   DelegationApprovalState: 'delegation_approval_state.v1',
@@ -41,9 +42,14 @@ export const FaceFeature = {
 } as const;
 export type FaceFeature = typeof FaceFeature[keyof typeof FaceFeature];
 
-export const FaceCommand = { ChatSteer: 'face.chat.steer' } as const;
+export const FaceCommand = {
+  ChatSteer: 'face.chat.steer',
+  ArtifactList: 'face.artifact.list',
+  ArtifactGet: 'face.artifact.get',
+  ArtifactDelete: 'face.artifact.delete',
+} as const;
 
-export const FaceEventType = enumOf('chat.started', 'chat.steered', 'chat.usage', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed');
+export const FaceEventType = enumOf('chat.started', 'chat.steered', 'chat.usage', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed', 'artifact.ready');
 export type FaceEventType = Infer<typeof FaceEventType>;
 
 export const FaceCommandMeta = object({
@@ -599,6 +605,24 @@ export const FaceToolOutputRead = object({
 });
 export type FaceToolOutputRead = Infer<typeof FaceToolOutputRead>;
 
+export const FaceArtifactList = object({
+  request_id: nonempty,
+  conversation_id: nonempty,
+  cursor: optional(str),
+  limit: optional(uint),
+});
+export type FaceArtifactList = Infer<typeof FaceArtifactList>;
+
+export const FaceArtifactGet = object({
+  request_id: nonempty,
+  conversation_id: nonempty,
+  artifact_id: nonempty,
+});
+export type FaceArtifactGet = Infer<typeof FaceArtifactGet>;
+
+export const FaceArtifactDelete = FaceArtifactGet;
+export type FaceArtifactDelete = FaceArtifactGet;
+
 export const FaceWorkControl = object({
   request_id: nonempty,
   conversation_id: nonempty,
@@ -630,7 +654,7 @@ export const FaceWorkList = object({
 });
 export type FaceWorkList = Infer<typeof FaceWorkList>;
 
-export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.steer', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set');
+export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.steer', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set', 'artifact.list', 'artifact.get', 'artifact.delete');
 export type FaceOperation = Infer<typeof FaceOperation>;
 
 export const FaceAccepted = object({
@@ -645,7 +669,7 @@ export type FaceAccepted = Infer<typeof FaceAccepted>;
 export const FaceResultStatus = enumOf('succeeded', 'failed', 'cancelled', 'timed_out');
 export type FaceResultStatus = Infer<typeof FaceResultStatus>;
 
-export const FaceErrorCode = enumOf('invalid_request', 'unauthorized', 'forbidden', 'conversation_not_found', 'conflict', 'request_conflict', 'request_in_progress', 'approval_not_found', 'approval_expired', 'run_not_found', 'hand_not_found', 'task_failed', 'task_cancelled', 'task_timed_out', 'task_lost', 'task_stale', 'task_not_found', 'hand_offline', 'log_unavailable', 'busy', 'cancelled', 'timeout', 'internal_error', 'compact_unavailable', 'nothing_to_compact', 'compact_target_unreachable', 'compact_increment_too_large', 'compact_rebase_too_large', 'compact_timeout', 'compact_rate_limited', 'compact_provider_error', 'compact_invalid_response', 'compact_conflict', 'context_limit', 'compact_repair_required', 'compact_integrity_error', 'compact_unsupported_version', 'tool_output_not_found', 'delegation_not_found');
+export const FaceErrorCode = enumOf('invalid_request', 'unauthorized', 'forbidden', 'conversation_not_found', 'conflict', 'request_conflict', 'request_in_progress', 'approval_not_found', 'approval_expired', 'run_not_found', 'hand_not_found', 'task_failed', 'task_cancelled', 'task_timed_out', 'task_lost', 'task_stale', 'task_not_found', 'hand_offline', 'log_unavailable', 'busy', 'cancelled', 'timeout', 'internal_error', 'compact_unavailable', 'nothing_to_compact', 'compact_target_unreachable', 'compact_increment_too_large', 'compact_rebase_too_large', 'compact_timeout', 'compact_rate_limited', 'compact_provider_error', 'compact_invalid_response', 'compact_conflict', 'context_limit', 'compact_repair_required', 'compact_integrity_error', 'compact_unsupported_version', 'tool_output_not_found', 'delegation_not_found', 'artifact_not_found');
 export type FaceErrorCode = Infer<typeof FaceErrorCode>;
 
 export const FaceResult = object({
@@ -776,7 +800,50 @@ export const TaskSummary = object({
 });
 export type TaskSummary = Infer<typeof TaskSummary>;
 
-export const ToolResultBlockKind = enumOf('diff', 'file_list');
+export const ArtifactDirection = enumOf('hand_to_face', 'face_to_hand');
+export type ArtifactDirection = Infer<typeof ArtifactDirection>;
+
+export const ArtifactStatus = enumOf('ready', 'expired', 'deleted');
+export type ArtifactStatus = Infer<typeof ArtifactStatus>;
+
+export const ArtifactRef = object({
+  artifact_id: nonempty,
+  conversation_id: nonempty,
+  direction: ArtifactDirection,
+  filename: nonempty,
+  title: optional(str),
+  media_type: nonempty,
+  size_bytes: uint,
+  sha256: str,
+  hand_id: optional(str),
+  run_id: optional(str),
+  previewable: bool,
+  created_at: timestamp,
+  expires_at: timestamp,
+});
+export type ArtifactRef = Infer<typeof ArtifactRef>;
+
+export const FaceArtifactListResult = object({
+  artifacts: array(ArtifactRef),
+  next_cursor: optional(str),
+});
+export type FaceArtifactListResult = Infer<typeof FaceArtifactListResult>;
+
+export const FaceArtifactGetResult = object({
+  artifact: ArtifactRef,
+  status: ArtifactStatus,
+});
+export type FaceArtifactGetResult = Infer<typeof FaceArtifactGetResult>;
+
+export const FaceArtifactDeleteResult = object({
+  artifact_id: nonempty,
+  status: enumOf('deleted'),
+});
+export type FaceArtifactDeleteResult = Infer<typeof FaceArtifactDeleteResult>;
+
+export type FaceArtifactReadyEventData = ArtifactRef;
+
+export const ToolResultBlockKind = enumOf('diff', 'file_list', 'artifact');
 export type ToolResultBlockKind = Infer<typeof ToolResultBlockKind>;
 
 export const ToolResultBlock = object({
@@ -995,6 +1062,7 @@ export const FaceProtocolLimits = object({
   max_message_list_limit: uint,
   max_tool_args_bytes: uint,
   max_tool_output_bytes: uint,
+  max_artifact_bytes: optional(positive),
 });
 export type FaceProtocolLimits = Infer<typeof FaceProtocolLimits>;
 
@@ -1529,6 +1597,9 @@ export const CompactFailedEventData = object({
 export type CompactFailedEventData = Infer<typeof CompactFailedEventData>;
 
 export const commandSchemas = {
+  'face.artifact.list': FaceArtifactList,
+  'face.artifact.get': FaceArtifactGet,
+  'face.artifact.delete': FaceArtifactDelete,
   'face.approval.resolve': FaceApprovalResolve,
   'face.capabilities.get': FaceCapabilitiesGet,
   'face.chat': FaceChat,
@@ -1599,6 +1670,9 @@ export const serverSchemas = {
 } as const;
 
 export const resultSchemas = {
+  'artifact.list': FaceArtifactListResult,
+  'artifact.get': FaceArtifactGetResult,
+  'artifact.delete': FaceArtifactDeleteResult,
   'capabilities.get': FaceCapabilitiesResult,
   'chat.receipt.get': ChatReceiptGetResult,
   'chat.stream.get': ChatStreamGetResult,
@@ -1651,6 +1725,7 @@ export const resultSchemas = {
 } as const;
 
 export const eventDataSchemas = {
+  'artifact.ready': ArtifactRef,
   'approval.requested': ApprovalRequestedEventData,
   'approval.resolved': ApprovalResolvedEventData,
   'chat.cancelled': ChatCancelledEventData,

@@ -1,4 +1,4 @@
-import { TransportError, type MindTransport, type EventStreamListener } from "../transport/transport.js";
+import { TransportError, type MindTransport, type EventStreamListener, type FaceSession } from "../transport/transport.js";
 import type { CommandPayload, CommandType } from "../protocol/validators.js";
 import { FaceFeature as F, MAX_CHAT_STREAM_BYTES, MAX_CHAT_STREAM_CHUNKS, MAX_THINKING_STREAM_BYTES,
   MAX_THINKING_STREAM_CHUNKS, type FaceCapabilitiesResult, type FaceScope, type FaceSettingsResult } from "../protocol/wire.js";
@@ -43,6 +43,7 @@ export class MockMindTransport implements MindTransport {
   scopes = [...scopes];
   capFeatures: string[] = [...MIND_ALWAYS_ON_FEATURES, ...features];
   principal = "principal";
+  registeredLabel = "operator";
   snapshot: Record<string, unknown> = snapshots;
   workspaceSettings: Omit<FaceSettingsResult, "can_manage"> = { default_mode: "normal" };
   hasCredentials = false;
@@ -51,10 +52,11 @@ export class MockMindTransport implements MindTransport {
   setCredentials() { this.hasCredentials = true; }
   clearCredentials() { this.hasCredentials = false; this.close(); }
 
-  async openEvents(listener: EventStreamListener): Promise<void> {
+  async openEvents(listener: EventStreamListener): Promise<FaceSession> {
     this.streams.push({ listener, closed: false });
     const error = this.openErrors.shift();
     if (error) throw error;
+    return { session_id: `session-${this.streams.length}`, client_id: this.registeredLabel, server_id: "mind" };
   }
 
   close(): void {
@@ -110,7 +112,7 @@ export class MockMindTransport implements MindTransport {
   capabilities(): FaceCapabilitiesResult {
     const thinking = this.capFeatures.includes(F.ChatThinking);
     return {
-      revision: 4, identity: { id: this.principal, label: "operator", profile: this.profile, scopes: this.scopes },
+      revision: 4, identity: { id: this.principal, label: this.registeredLabel, profile: this.profile, scopes: this.scopes },
       features: this.capFeatures, limits: {
         max_chat_content_bytes: 262144, max_chat_delta_bytes: 4096, max_chat_stream_bytes: MAX_CHAT_STREAM_BYTES + (thinking ? MAX_THINKING_STREAM_BYTES : 0),
         max_chat_stream_chunks: thinking ? MAX_THINKING_STREAM_CHUNKS : MAX_CHAT_STREAM_CHUNKS, max_message_list_limit: 500, max_tool_args_bytes: 262144, max_tool_output_bytes: 1048576,

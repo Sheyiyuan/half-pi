@@ -1,3 +1,4 @@
+import { ArtifactCard } from "@/components/agent/ArtifactCard";
 import { ToolCallShell } from "@/components/agent/ToolCallCard";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -8,7 +9,7 @@ import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { useUIPrefs } from "../../sdk/uiPrefs";
 import { can, displayText, ready, supports } from "../../sdk/presentation";
 import { argumentPreview, CopyText, ProjectionView, VerificationMetadata, Warnings } from "./ProjectionView";
-import { ResultBlocks } from "./ResultBlocks";
+import { ResultBlocks, resultArtifacts } from "./ResultBlocks";
 import { SafeLogView } from "./SafeLogView";
 import { ToolOutputPager } from "./ToolOutputPager";
 
@@ -16,12 +17,13 @@ type Timeline = NonNullable<FaceSDKState["timelines"][string]>;
 type History = Timeline["toolHistory"][number];
 type Live = Timeline["liveTools"][number];
 
-export function ToolCallCard({ conversationId, tool, live, mobile = false, messageSeq, scrollContainer, onRun, onDetailChange }: {
+export function ToolCallCard({ conversationId, tool, live, mobile = false, messageSeq, connectBottom, scrollContainer, onRun, onDetailChange }: {
   conversationId: string;
   tool?: History;
   live?: Live;
   mobile?: boolean;
   messageSeq?: number;
+  connectBottom?: boolean;
   scrollContainer?: RefObject<HTMLDivElement | null>;
   onDetailChange?: (open: boolean) => void;
   onRun?: (runId: string) => void;
@@ -52,7 +54,10 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
   const outputDigest = tool?.output_digest ?? live?.completed?.output_digest ?? result?.digest;
   const outputBytes = tool?.output_bytes ?? live?.completed?.output_bytes ?? result?.output_bytes;
   const truncated = result?.truncated ?? tool?.truncated ?? live?.completed?.truncated;
-  const blocks = !summary && supports(state, FaceFeature.ToolResultBlocks) ? result?.blocks : undefined;
+  const blocks = !summary && supports(state, FaceFeature.ToolResultBlocks)
+    ? result?.blocks?.filter(block => block.kind !== "artifact") : undefined;
+  const artifacts = supports(state, FaceFeature.Artifacts) && can(state, "face:sessions:read")
+    ? resultArtifacts(result?.blocks, conversationId) : [];
   const outputText = !summary && expanded
     ? [result?.stdout || blocks?.map(block => block.content).join("\n"), result?.stderr].filter(Boolean).join("\n") : "";
   const duration = tool?.completed_at ? Date.parse(tool.completed_at) - Date.parse(tool.created_at) : undefined;
@@ -71,7 +76,8 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
       (run.summary?.request_id === requestId || run.progress.some(chunk => chunk.request_id === requestId)) && details ? [details] : [];
   }) : [];
   return <ToolCallShell name={name} preview={preview} complete={complete} success={success} duration={duration}
-    hasWarnings={warnings.length > 0} expanded={expanded} onToggle={() => setExpanded(!expanded)}
+    hasWarnings={warnings.length > 0} expanded={expanded} connectBottom={connectBottom} onToggle={() => setExpanded(!expanded)}
+    attachments={artifacts.map(artifact => <ArtifactCard key={artifact.artifact_id} artifact={artifact} />)}
     overlay={overlayOpen ? detail => <DetailOverlay title={displayText(name)} onBack={() => setExpanded(false)}>{detail}</DetailOverlay> : undefined}>
     {summary ? <p className="rounded-sm bg-hp-warning-soft px-2 py-1.5 text-sm text-hp-warning">摘要模式：服务端已省略原始参数与正文</p> :
       <ProjectionView args={args} truncated={tool?.args_truncated ?? live?.called?.args_truncated} />}
@@ -80,7 +86,7 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
         <h3 className="text-sm font-semibold">输出</h3>
         {outputText && <CopyText value={outputText} label="复制" />}
       </div>
-      {blocks && <ResultBlocks blocks={blocks} />}
+      {blocks && <ResultBlocks blocks={blocks} conversationId={conversationId} />}
       {result?.stdout && <SafeLogView label="输出" text={result.stdout} showToolbar={false} />}
       {result?.stderr && <SafeLogView label="标准错误" text={result.stderr} />}
       {truncated && <p><Badge variant="warning">已截断</Badge></p>}

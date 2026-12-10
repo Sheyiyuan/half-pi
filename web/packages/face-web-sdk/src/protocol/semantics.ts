@@ -1,4 +1,5 @@
 import { utf8Bytes, type Infer } from "./schema.js";
+import { parseArtifactRef, validArtifactID, validArtifactRef } from "./artifacts.js";
 import * as p from "./wire.js";
 import type { CommandType, DomainEvent, ResultOperation } from "./validators.js";
 
@@ -39,7 +40,8 @@ function validCapabilities(v: p.FaceCapabilitiesResult): boolean {
     limits.max_chat_stream_bytes === p.MAX_CHAT_STREAM_BYTES + (thinking ? p.MAX_THINKING_STREAM_BYTES : 0) &&
     limits.max_chat_stream_chunks === (thinking ? p.MAX_THINKING_STREAM_CHUNKS : p.MAX_CHAT_STREAM_CHUNKS) &&
     limits.max_message_list_limit === 500 && limits.max_tool_args_bytes === 256 * 1024 &&
-    limits.max_tool_output_bytes === 2 ** 20;
+    limits.max_tool_output_bytes === 2 ** 20 &&
+    (limits.max_artifact_bytes === undefined || v.features.includes(f.Artifacts));
 }
 
 function validReceipt(v: p.ChatReceiptGetResult): boolean {
@@ -111,6 +113,7 @@ function validBlocks(blocks: p.ToolResultBlock[]): boolean {
     if (b.bytes < size || b.bytes > 2 ** 20 || (b.bytes > size && !b.truncated) ||
       utf8Bytes(b.title ?? "") > 1024 || b.warnings?.some(w => !w || utf8Bytes(w) > 1024)) return false;
     if (b.kind === "diff") return true;
+    if (b.kind === "artifact") return !b.truncated && !!parseArtifactRef(b.content);
     try {
       return validCandidates(JSON.parse(b.content));
     } catch {
@@ -329,6 +332,10 @@ function validProject(v: p.FaceProject): boolean {
 
 type CommandChecks = { [K in CommandType]?: (data: Infer<(typeof p.commandSchemas)[K]>) => boolean };
 const commandChecks: CommandChecks = {
+  "face.artifact.list": v => hasID(v.request_id, 512) && hasID(v.conversation_id, 512) &&
+    (!v.cursor || hasID(v.cursor, 512)) && (v.limit ?? 0) <= 128,
+  "face.artifact.get": validArtifactQuery,
+  "face.artifact.delete": validArtifactQuery,
   "face.chat.steer": v => hasID(v.steer_id) && (!v.target_request_id || hasID(v.target_request_id)) &&
     nonWhitespace.test(v.content) && utf8Bytes(v.content) <= 256 * 1024,
   "face.provider.upsert": v => {
@@ -351,6 +358,10 @@ const commandChecks: CommandChecks = {
     (v.model_id !== undefined || v.reasoning_effort !== undefined || v.context_window !== undefined ||
       v.mode !== undefined || v.project_id !== undefined) && validOptionalLabel(v.model_id) && validOptionalLabel(v.project_id),
 };
+
+function validArtifactQuery(v: p.FaceArtifactGet): boolean {
+  return hasID(v.request_id, 512) && hasID(v.conversation_id, 512) && validArtifactID(v.artifact_id);
+}
 
 export function validCommandData(type: CommandType, data: unknown): boolean {
   const check = commandChecks[type] as ((value: unknown) => boolean) | undefined;
@@ -392,6 +403,12 @@ function validChatStream(v: p.ChatStreamGetResult): boolean {
 
 type Checks = { [K in ResultOperation]?: (data: Infer<(typeof p.resultSchemas)[K]>) => boolean };
 const checks: Checks = {
+  "artifact.list": v => v.artifacts.length <= 128 &&
+    (!v.next_cursor || (!!v.artifacts.length && hasID(v.next_cursor, 512))) &&
+    unique(v.artifacts.map(a => a.artifact_id)) &&
+    v.artifacts.every(a => a.conversation_id === v.artifacts[0]?.conversation_id && validArtifactRef(a)),
+  "artifact.get": v => validArtifactRef(v.artifact),
+  "artifact.delete": v => validArtifactID(v.artifact_id),
   "capabilities.get": validCapabilities,
   "chat.receipt.get": validReceipt,
   "chat.stream.get": validChatStream,
@@ -467,6 +484,8 @@ export function validResult(operation: ResultOperation, data: unknown): boolean 
 
 export function validDomainEvent(event: DomainEvent): boolean {
   switch (event.type) {
+    case "artifact.ready":
+      return event.data.conversation_id === event.conversation_id && validArtifactRef(event.data);
     case "approval.requested":
       return validApproval(event.data) && event.data.request_id === event.request_id &&
         event.data.conversation_id === event.conversation_id;

@@ -19,7 +19,7 @@ export function CacheUsagePill({ usage, contextWindow = usage.last_turn.context_
 
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>
-      <Button ref={trigger} size="sm" className={cn("rounded-full px-2.5 text-xs tabular-nums", tone)}>
+      <Button ref={trigger} size="sm" className={cn("min-h-7 rounded-full px-2.5 py-0.5 text-xs font-normal tabular-nums", tone)}>
         缓存 {formatPercent(hit)} · {formatTokenCount(usage.last_turn.input_tokens)}
         {contextWindow > 0 && ` / ${formatTokenCount(contextWindow)}`}
       </Button>

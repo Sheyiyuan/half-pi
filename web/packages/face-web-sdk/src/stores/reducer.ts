@@ -1,14 +1,15 @@
 import { utf8Bytes } from "../protocol/schema.js";
+import { parseArtifactRef } from "../protocol/artifacts.js";
 import {
   FaceFeature, MAX_CHAT_STREAM_BYTES, MAX_REASONING_BYTES, MAX_THINKING_STREAM_BYTES,
   type ConversationSnapshot, type FaceCapabilitiesResult, type FaceChatDelta, type FaceChatToolProgress,
   type FaceConversationSettingsResult, type FaceRunProgress, type FaceScope, type FaceUsage,
-  type FaceReportListResult, type FaceMessage, type ToolHistoryProjection,
+  type FaceReportListResult, type FaceMessage, type ToolHistoryProjection, type ToolOutputView, type ToolResultBlock,
 } from "../protocol/wire.js";
 import type { DomainEvent } from "../protocol/validators.js";
 import {
   dict, emptyTimeline, put, updateDict,
-  type ApprovalCard, type ChatStream, type Diagnostic, type LiveTool, type ReportFeed, type State, type Timeline,
+  type ApprovalCard, type ArtifactView, type ChatStream, type Diagnostic, type LiveTool, type ReportFeed, type State, type Timeline,
 } from "./state.js";
 
 function lastIndex<T>(items: T[], predicate: (item: T) => boolean): number {
@@ -30,15 +31,58 @@ export type Action =
   | { type: "run_progress"; progress: FaceRunProgress }
   | { type: "tool_progress"; progress: FaceChatToolProgress }
   | { type: "reports"; id: string; page: FaceReportListResult; direction: "older" | "newer" | "initial" }
+  | { type: "artifacts"; entries: readonly (readonly [string, ArtifactView])[] }
   | { type: "diagnostic"; value: Omit<Diagnostic, "count"> };
 
 export function hasScope(state: State, scope: FaceScope): boolean {
   return state.capabilities?.identity.scopes.includes(scope) === true;
 }
 
+export function canReadArtifacts(state: State): boolean {
+  return hasScope(state, "face:sessions:read") && state.capabilities?.features.includes(FaceFeature.Artifacts) === true;
+}
+
+function updateArtifacts(state: State, entries: readonly (readonly [string, ArtifactView])[]): State {
+  if (!canReadArtifacts(state) || !entries.length) return state;
+  const artifacts = Object.assign(dict<ArtifactView>(), state.artifacts);
+  for (const [id, entry] of entries) {
+    const prior = artifacts[id];
+    if (prior && prior.conversationId !== entry.conversationId) continue;
+    const status = prior?.status === "deleted" || (prior?.status === "expired" && entry.status === "ready")
+      ? prior.status : entry.status;
+    artifacts[id] = { ...prior, ...entry, status };
+  }
+  return { ...state, artifacts };
+}
+
 export function scrubProjection<T extends { args?: unknown; result?: unknown; projection_version?: string }>(v: T): T {
   const { args: _args, result: _result, projection_version: _version, ...summary } = v;
   return summary as T;
+}
+
+export function visibleToolBlocks(state: State, blocks: ToolResultBlock[], conversationId: string): ToolResultBlock[] {
+  const artifacts = canReadArtifacts(state);
+  return blocks.filter(block => block.kind === "artifact"
+    ? artifacts && parseArtifactRef(block.content)?.conversation_id === conversationId : state.detailMode !== "summary");
+}
+
+export function projectToolOutput<T extends { args?: unknown; result?: ToolOutputView; projection_version?: string }>(
+  state: State, value: T, conversationId: string,
+): T {
+  const summaryOnly = state.detailMode === "summary";
+  const output = value.result;
+  const blocks = output?.blocks && visibleToolBlocks(state, output.blocks, conversationId);
+  if (summaryOnly) {
+    const summary = scrubProjection(value);
+    if (!output || !blocks?.length) return summary;
+    const { stdout: _stdout, stderr: _stderr, ...metadata } = output;
+    return { ...summary, projection_version: value.projection_version, result: { ...metadata, blocks } };
+  }
+  if (!output || blocks?.length === output.blocks?.length) return value;
+  if (!blocks?.length && !output.stdout && !output.stderr) {
+    return { ...value, projection_version: value.args ? value.projection_version : undefined, result: undefined };
+  }
+  return { ...value, result: { ...output, blocks } };
 }
 
 export function timelineUpdate(state: State, id: string, update: (value: Timeline) => Timeline): State {
@@ -128,16 +172,25 @@ function applyCapabilities(state: State, capabilities: FaceCapabilitiesResult, s
     next.toolOutputs = dict();
     next.toolOutputPages = dict();
   }
-  if (summaryOnly) {
-    next.timelines = updateDict(next.timelines, t => ({
+  const artifacts = canReadArtifacts(next);
+  if (!artifacts) {
+    next.artifacts = dict();
+    next.taskResults = updateDict(next.taskResults, blocks => blocks.filter(block => block.kind !== "artifact"));
+  }
+  if (summaryOnly || !artifacts) {
+    next.timelines = updateDict(next.timelines, (t, id) => ({
       ...t,
-      messages: t.messages.map(summaryMessage),
-      toolHistory: t.toolHistory.map(summaryTool),
+      messages: summaryOnly ? t.messages.map(summaryMessage) : t.messages,
+      toolHistory: t.toolHistory.map(tool => projectToolHistory(next, tool, id)),
       liveTools: t.liveTools.map(t => ({
-        ...t, called: t.called && scrubProjection(t.called), completed: t.completed && scrubProjection(t.completed),
-        progress: [], gap: false,
+        ...t,
+        called: summaryOnly && t.called ? scrubProjection(t.called) : t.called,
+        completed: t.completed && projectToolOutput(next, t.completed, id),
+        ...(summaryOnly && { progress: [], gap: false }),
       })),
     }));
+  }
+  if (summaryOnly) {
     next.approvals = updateDict(next.approvals, a => ({ ...a, request: a.request && scrubProjection(a.request) }));
   }
   return next;
@@ -148,8 +201,10 @@ function dropEvidence(source: State["reports"]): State["reports"] {
 }
 export const summaryMessage = (m: FaceMessage): FaceMessage =>
   m.role === "tool" ? { ...m, content: "Tool result recorded. See tool history for available details." } : m;
-export const summaryTool = (t: ToolHistoryProjection): ToolHistoryProjection =>
-  ({ ...scrubProjection(t), detail_mode: "summary" });
+export function projectToolHistory(state: State, tool: ToolHistoryProjection, id: string): ToolHistoryProjection {
+  const projected = projectToolOutput(state, tool, id);
+  return state.detailMode === "summary" ? { ...projected, detail_mode: "summary" } : projected;
+}
 
 function applySnapshot(state: State, s: ConversationSnapshot): State {
   const id = s.conversation_id;
@@ -189,7 +244,7 @@ function applySnapshot(state: State, s: ConversationSnapshot): State {
     ...(projects && { project_id: projectId }),
   } : c);
   const messages = summaryOnly ? s.messages.map(summaryMessage) : s.messages;
-  const tools = summaryOnly ? (s.tool_history ?? []).map(summaryTool) : s.tool_history ?? [];
+  const tools = (s.tool_history ?? []).map(tool => projectToolHistory(state, tool, id));
   return {
     ...state, conversations, approvals, runs, tasks,
     conversationSettings: canReadSessions ? put(state.conversationSettings, id, {
@@ -212,7 +267,7 @@ function applySnapshot(state: State, s: ConversationSnapshot): State {
 
 function applyToolEvent(state: State, event: Extract<DomainEvent, { type: "chat.tool_called" | "chat.tool_completed" }>): State {
   return timelineUpdate(state, event.conversation_id!, timeline => {
-    const data = state.detailMode === "summary" ? scrubProjection(event.data) : event.data;
+    const data = projectToolOutput(state, event.data, event.conversation_id!);
     const tools = [...timeline.liveTools];
     const latest = lastIndex(tools, t => t.requestId === data.request_id && t.tool === data.tool && !t.completed);
     if (event.type === "chat.tool_called") {
@@ -229,6 +284,8 @@ function applyToolEvent(state: State, event: Extract<DomainEvent, { type: "chat.
 function applyEvent(state: State, event: DomainEvent): State {
   const id = event.conversation_id!;
   switch (event.type) {
+    case "artifact.ready":
+      return updateArtifacts(state, [[event.data.artifact_id, { artifact: event.data, announced: true, conversationId: id, status: "ready" }]]);
     case "approval.requested": {
       if (!hasScope(state, "face:approve") || state.approvals[event.data.approval_id]?.resolution) return state;
       const card = state.approvals[event.data.approval_id];
@@ -425,6 +482,7 @@ export function reduce(state: State, action: Action): State {
     case "run_progress": return applyRunProgress(state, action.progress);
     case "tool_progress": return applyToolProgress(state, action.progress);
     case "reports": return { ...state, reports: put(state.reports, action.id, reportFeed(state.reports[action.id], action.page, action.direction)) };
+    case "artifacts": return updateArtifacts(state, action.entries);
     case "diagnostic": {
       const v = action.value;
       const old = state.diagnostics.find(d => d.type === v.type && d.code === v.code);

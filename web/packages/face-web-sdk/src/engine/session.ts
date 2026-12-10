@@ -1,9 +1,6 @@
 import { normalizeCredentials } from "../transport/direct.js";
-import {
-  errorCode, SDKError, TransportError, type ConnectCredentials, type MindTransport,
-} from "../transport/transport.js";
+import { errorCode, SDKError, type ConnectCredentials, type MindTransport } from "../transport/transport.js";
 import type { State } from "../stores/state.js";
-import { TabCoordinator, type BroadcastChannelFactory } from "./tabs.js";
 
 export interface SessionInfo {
   readonly authenticated: boolean;
@@ -11,6 +8,7 @@ export interface SessionInfo {
   readonly label?: string;
   readonly principalId?: string;
   readonly upstreamGeneration: number;
+  /** @deprecated Tab leases are no longer used. Always zero. */
   readonly leaseEpoch: number;
 }
 
@@ -23,24 +21,17 @@ interface SessionHost {
   reconcile(generation: number): Promise<void>;
 }
 
-const releaseDelays = [25, 75, 150];
-
 export class SessionConnection {
   private principalId = "";
-  private tabs?: TabCoordinator;
   private attempt = 0;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
-  private handoff?: AbortController;
   private failures = 0;
   private disposed = false;
-  private claimPending = false;
 
   constructor(
     private readonly transport: MindTransport,
     private readonly host: SessionHost,
-    private readonly options: {
-      backoffMin: number; backoffMax: number; tabChannel: BroadcastChannelFactory; tabWaitMs: number;
-    },
+    private readonly options: { backoffMin: number; backoffMax: number },
   ) {}
 
   bindPrincipal(id: string, label: string): boolean {
@@ -52,41 +43,22 @@ export class SessionConnection {
     return true;
   }
 
-  connect(credentials: ConnectCredentials): Promise<SessionInfo> {
-    if (this.disposed) return Promise.reject(new SDKError("disposed"));
-    try {
-      const normalized = normalizeCredentials(credentials);
-      this.invalidate();
-      this.transport.setCredentials(normalized);
-      const { label, serverUrl } = normalized;
-      const tabs = new TabCoordinator(serverUrl, label, this.host.state().tabId,
-        this.options.tabChannel, this.options.tabWaitMs, epoch => this.supersede(epoch));
-      this.tabs = tabs;
-      this.host.patch({ label, serverUrl, browserStatus: "connecting" });
-      return this.initialDial(tabs);
-    } catch (error) {
-      return Promise.reject(error);
-    }
+  async connect(credentials: ConnectCredentials): Promise<SessionInfo> {
+    if (this.disposed) throw new SDKError("disposed");
+    const normalized = normalizeCredentials(credentials);
+    this.invalidate();
+    this.transport.setCredentials(normalized);
+    this.host.patch({ serverUrl: normalized.serverUrl, browserStatus: "connecting" });
+    await this.dial();
+    const state = this.host.state();
+    return {
+      authenticated: state.authenticated, serverUrl: state.serverUrl, label: state.label,
+      principalId: this.principalId || undefined, upstreamGeneration: state.upstreamGeneration, leaseEpoch: state.leaseEpoch,
+    };
   }
 
   async disconnect(): Promise<void> {
     this.invalidate();
-  }
-
-  async claimActiveTab(): Promise<void> {
-    const tabs = this.tabs;
-    if (!tabs || !this.host.state().authenticated) throw new TransportError("unauthorized");
-    if (this.claimPending) throw new SDKError("operation_pending");
-    if (this.host.state().tabStatus === "active") return;
-    this.claimPending = true;
-    const attempt = this.attempt;
-    try {
-      await tabs.claim();
-      if (this.tabs !== tabs || this.attempt !== attempt) throw new SDKError("disconnected");
-      await this.dial(tabs, true);
-    } finally {
-      if (this.tabs === tabs) this.claimPending = false;
-    }
   }
 
   handleError(error: unknown): void {
@@ -100,10 +72,8 @@ export class SessionConnection {
   }
 
   invalidate(reason?: string): void {
-    this.stop(true);
-    this.tabs?.close();
-    this.tabs = undefined;
-    this.claimPending = false;
+    this.cancelAttempt();
+    this.transport.clearCredentials();
     this.principalId = "";
     this.failures = 0;
     this.host.reset(reason);
@@ -114,131 +84,62 @@ export class SessionConnection {
     this.invalidate();
   }
 
-  private async initialDial(tabs: TabCoordinator): Promise<SessionInfo> {
-    const attempt = this.attempt;
-    if (await tabs.probe()) {
-      if (this.tabs === tabs && attempt === this.attempt) this.standby(tabs);
-    } else if (this.tabs === tabs && attempt === this.attempt) {
-      await this.dial(tabs);
-    }
-    if (this.tabs !== tabs) throw new SDKError("disconnected");
-    const s = this.host.state();
-    return {
-      authenticated: s.authenticated, serverUrl: s.serverUrl, label: s.label, principalId: this.principalId || undefined,
-      upstreamGeneration: s.upstreamGeneration, leaseEpoch: s.leaseEpoch,
-    };
-  }
-
-  private async dial(tabs: TabCoordinator, fromHandoff = false): Promise<void> {
+  private async dial(): Promise<void> {
     const attempt = ++this.attempt;
-    const current = () => this.tabs === tabs && this.attempt === attempt;
+    const current = () => this.attempt === attempt;
     const established = this.host.state().authenticated;
     const generation = this.host.advance();
-    if (!current()) return;
+    if (!current()) throw new SDKError("disconnected");
     this.host.patch({
-      browserStatus: established ? "reconnecting" : "connecting", tabStatus: "active",
-      upstreamGeneration: this.host.state().upstreamGeneration + 1, leaseEpoch: tabs.leaseEpoch, notice: undefined,
+      browserStatus: established ? "reconnecting" : "connecting",
+      upstreamGeneration: this.host.state().upstreamGeneration + 1, notice: undefined,
     });
-    if (!current()) return;
-    const listener = {
-      onEvent: (type: string, raw: string) => { if (current()) this.host.event(type, raw); },
-      onError: (error: TransportError) => {
-        if (!current()) return;
-        if (error.code === "unauthorized") this.invalidate(error.code);
-        else this.lost(error.code === "disconnected" ? "upstream_unavailable" : error.code);
-      },
-    };
+    if (!current()) throw new SDKError("disconnected");
     try {
-      for (let retry = 0; current(); retry++) {
-        try {
-          await this.transport.openEvents(listener);
-          break;
-        } catch (error) {
+      const session = await this.transport.openEvents({
+        onEvent: (type, raw) => { if (current()) this.host.event(type, raw); },
+        onError: error => {
           if (!current()) return;
-          if (errorCode(error) !== "client_occupied") throw error;
-          if ((established || fromHandoff) && releaseDelays[retry] !== undefined) {
-            await this.waitForRelease(releaseDelays[retry]!);
-            continue;
-          }
-          tabs.relinquish();
-          if (!await tabs.probe()) throw error;
-          if (current()) this.standby(tabs);
-          return;
-        }
+          if (error.code === "unauthorized") this.invalidate(error.code);
+          else this.lost(error.code === "disconnected" ? "upstream_unavailable" : error.code);
+        },
+      });
+      if (!current()) throw new SDKError("disconnected");
+      const label = session.client_id;
+      if (established && this.host.state().label !== label) {
+        this.invalidate("principal_changed");
+        throw new SDKError("disconnected");
       }
-      if (!current()) return;
-      tabs.activate();
-      this.host.patch({ authenticated: true, browserStatus: "connected", mindStatus: "negotiating", leaseEpoch: tabs.leaseEpoch });
-      if (!current()) return;
+      this.host.patch({ label, authenticated: true, browserStatus: "connected", mindStatus: "negotiating", tabStatus: "active" });
+      if (!current()) throw new SDKError("disconnected");
       await this.host.reconcile(generation);
-      if (current()) this.failures = 0;
+      if (!current()) throw new SDKError("disconnected");
+      this.failures = 0;
     } catch (error) {
-      if (!current()) {
-        if (this.tabs !== tabs) throw error;
-        return;
-      }
+      if (!current()) throw error;
       const code = errorCode(error);
       if (code === "unauthorized" || !this.host.state().authenticated) {
         this.invalidate(code);
-        throw error;
-      }
-      if (code === "client_occupied") {
-        this.host.patch({ tabStatus: "inactive", browserStatus: "disconnected", mindStatus: "disconnected", notice: { code } });
         throw error;
       }
       this.lost(code);
     }
   }
 
-  private waitForRelease(ms: number): Promise<void> {
-    const controller = new AbortController();
-    this.handoff = controller;
-    return new Promise(resolve => {
-      const finish = () => {
-        clearTimeout(timer);
-        this.handoff = undefined;
-        resolve();
-      };
-      const timer = setTimeout(finish, ms);
-      controller.signal.addEventListener("abort", finish, { once: true });
-    });
-  }
-
-  private standby(tabs: TabCoordinator): void {
-    this.stop();
-    this.host.patch({
-      authenticated: true, tabStatus: "standby", browserStatus: "disconnected", mindStatus: "disconnected",
-      leaseEpoch: tabs.leaseEpoch, notice: { code: "tab_not_active" },
-    });
-  }
-
-  private supersede(leaseEpoch: number): void {
-    const state = this.host.state();
-    this.stop();
-    this.host.advance();
-    this.host.patch({
-      authenticated: true, tabStatus: state.tabStatus === "active" || state.tabStatus === "superseded" ? "superseded" : "standby", leaseEpoch,
-      browserStatus: "disconnected", mindStatus: "disconnected", notice: { code: "tab_not_active" },
-    });
-  }
-
-  private stop(clearCredentials = false): void {
+  private cancelAttempt(): void {
     this.attempt++;
-    if (clearCredentials) this.transport.clearCredentials();
-    else this.transport.close();
-    this.handoff?.abort();
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
   }
 
   private lost(code: string): void {
-    const tabs = this.tabs;
-    if (!tabs || this.host.state().tabStatus !== "active" || this.reconnectTimer !== undefined) return;
-    this.stop();
+    if (!this.host.state().authenticated || this.reconnectTimer !== undefined) return;
+    this.cancelAttempt();
+    this.transport.close();
     const delay = Math.min(this.options.backoffMax, this.options.backoffMin * 2 ** Math.min(20, this.failures++));
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined;
-      void this.dial(tabs).catch(() => {});
+      void this.dial().catch(() => {});
     }, delay);
     this.host.advance();
     this.host.patch({ browserStatus: "reconnecting", mindStatus: "reconnecting", notice: { code } });

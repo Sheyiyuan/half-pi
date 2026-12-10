@@ -3,6 +3,7 @@ import type { FaceSDKExtension } from "./extensions/registry.js";
 import type { ChatActions } from "./stores/chat.js";
 import type { DomainActions, ModelsActions as EngineModelsActions, ProjectsActions, SettingsActions } from "./stores/actions.js";
 import type { FaceSDKState } from "./stores/state.js";
+import type { ArtifactsActions as EngineArtifactsActions } from "./stores/artifacts.js";
 import type { ConnectCredentials } from "./transport/transport.js";
 import type { SessionInfo } from "./engine/session.js";
 
@@ -11,13 +12,14 @@ export type { CommandType, CommandPayload, Operation, ResultOperation, ResultDat
 export { FaceCommand, FaceFeature, FaceSecurityMode } from "./protocol/wire.js";
 export { commandPath, validateCommand, validateResultData, validateServerMessage, serverMessageTypes } from "./protocol/validators.js";
 export { sanitizeControlChars } from "./protocol/schema.js";
+export { isArtifactPreviewMediaType, parseArtifactRef } from "./protocol/artifacts.js";
 export { DirectMindTransport } from "./transport/direct.js";
 export type { DirectMindTransportOptions } from "./transport/direct.js";
 export { TransportError, FaceCommandError, SDKError } from "./transport/transport.js";
-export type { ConnectCredentials, MindTransport, EventStreamListener, TransportErrorCode } from "./transport/transport.js";
+export type { ArtifactBlob, ConnectCredentials, FaceSession, MindTransport, EventStreamListener, TransportErrorCode } from "./transport/transport.js";
 export type { BroadcastChannelFactory, TabChannel } from "./engine/tabs.js";
 export type { ExtensionRuntimeContext, FaceCapabilities, FaceSDKExtension } from "./extensions/registry.js";
-export type { FaceSDKState, ChatStream, Draft, Notice, Diagnostic } from "./stores/state.js";
+export type { ArtifactView, FaceSDKState, ChatStream, Draft, Notice, Diagnostic } from "./stores/state.js";
 export type { FaceSettingsUpdate, WorkWatchOptions } from "./stores/actions.js";
 export type { ChatOptions } from "./stores/chat.js";
 export type { FaceWebSDKOptions, SessionInfo };
@@ -33,11 +35,13 @@ export type ModelsActions = Pick<EngineModelsActions, "refresh" | "upsertProvide
 export type ProjectActions = Pick<ProjectsActions, "refresh" | "upsert" | "delete">;
 export type WorkspaceSettingsActions = Pick<SettingsActions, "refresh" | "update">;
 export type ReportActions = DomainActions["reports"];
+export type ArtifactsActions = Pick<EngineArtifactsActions, "list" | "get" | "delete" | "fetchBlob" | "download">;
 export type { ChatActions } from "./stores/chat.js";
 
 export interface FaceWebSDK {
   connect(credentials: ConnectCredentials): Promise<SessionInfo>;
   disconnect(): Promise<void>;
+  /** @deprecated Each tab is already independent. This method resolves immediately. */
   claimActiveTab(): Promise<void>;
   dispose(): void;
   getState(): FaceSDKState;
@@ -53,11 +57,12 @@ export interface FaceWebSDK {
   readonly models: ModelsActions;
   readonly projects: ProjectActions;
   readonly settings: WorkspaceSettingsActions;
+  readonly artifacts: ArtifactsActions;
 }
 
 export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
   const engine = new Engine(options);
-  const { domains, chats } = engine;
+  const { artifacts, domains, chats } = engine;
   return {
     connect: engine.connect, disconnect: engine.disconnect, claimActiveTab: engine.claimActiveTab,
     dispose: engine.dispose, getState: engine.getState, subscribe: engine.subscribe, registerExtension: engine.registerExtension,
@@ -70,6 +75,10 @@ export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
     },
     projects: { refresh: engine.projects.refresh, upsert: engine.projects.upsert, delete: engine.projects.delete },
     settings: { refresh: engine.settings.refresh, update: engine.settings.update },
+    artifacts: {
+      list: artifacts.list, get: artifacts.get, delete: artifacts.delete,
+      fetchBlob: artifacts.fetchBlob, download: artifacts.download,
+    },
     chat: { send: chats.send, steer: chats.steer, cancel: chats.cancel, updateDraft: chats.updateDraft, saveScrollAnchor: chats.saveScrollAnchor },
     approvals: domains.approvals, hands: domains.hands, executions: domains.executions, work: domains.work, reports: domains.reports,
   };

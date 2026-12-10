@@ -5,7 +5,7 @@ import {
 } from "../index.js";
 import { MockMindTransport, conversation, snapshots, time } from "./mock.js";
 
-const credentials = { serverUrl: "https://mind.example:15707", label: "operator", applicationKey: "a".repeat(32), token: "b".repeat(32) };
+const credentials = { serverUrl: "https://mind.example:15707", token: "b".repeat(32) };
 const meta = { request_id: "request" };
 const baseSettings = { model_id: "", reasoning_effort: "", context_window: 0 };
 const workspace = { hand_id: "node", work_dir: "/workspace" };
@@ -45,7 +45,7 @@ function setup() {
   transport.overrides.set("face.model.list", call => transport.result(call, { ...emptyCatalog, presets }));
   let id = 0;
   const sdk = createFaceWebSDK({
-    transport, broadcastChannelFactory: () => undefined, randomId: () => `id-${++id}`,
+    transport, randomId: () => `id-${++id}`,
     commandTimeoutMs: 500, chatTimeoutMs: 1500, reconnectMinMs: 2, reconnectMaxMs: 8,
   });
   clients.push(sdk);
