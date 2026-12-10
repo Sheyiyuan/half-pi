@@ -162,22 +162,24 @@ type FaceModelDefaultSet struct {
 
 // FaceConversationSettingsSet 修改指定设置。空字符串和零清除对应覆盖值。
 type FaceConversationSettingsSet struct {
-	Mode            *string `json:"mode,omitempty"`
-	ProjectID       *string `json:"project_id,omitempty"`
-	RequestID       string  `json:"request_id"`
-	ConversationID  string  `json:"conversation_id"`
-	ModelID         *string `json:"model_id,omitempty"`
-	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
-	ContextWindow   *int    `json:"context_window,omitempty"`
+	Mode               *string `json:"mode,omitempty"`
+	ProjectID          *string `json:"project_id,omitempty"`
+	ActiveWorkspaceDir *string `json:"active_workspace_dir,omitempty"`
+	RequestID          string  `json:"request_id"`
+	ConversationID     string  `json:"conversation_id"`
+	ModelID            *string `json:"model_id,omitempty"`
+	ReasoningEffort    *string `json:"reasoning_effort,omitempty"`
+	ContextWindow      *int    `json:"context_window,omitempty"`
 }
 
 // FaceConversationSettingsResult 返回会话持久化的覆盖值。
 type FaceConversationSettingsResult struct {
-	Mode            string `json:"mode,omitempty"`
-	ProjectID       string `json:"project_id,omitempty"`
-	ModelID         string `json:"model_id"`
-	ReasoningEffort string `json:"reasoning_effort"`
-	ContextWindow   int    `json:"context_window"`
+	Mode               string `json:"mode,omitempty"`
+	ProjectID          string `json:"project_id,omitempty"`
+	ActiveWorkspaceDir string `json:"active_workspace_dir,omitempty"`
+	ModelID            string `json:"model_id"`
+	ReasoningEffort    string `json:"reasoning_effort"`
+	ContextWindow      int    `json:"context_window"`
 }
 
 // FaceOfficialProviderPreset 是官方提供商预设元数据。

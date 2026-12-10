@@ -12,19 +12,20 @@ import (
 
 // Session 是持久化 conversation 的权威元数据。
 type Session struct {
-	ProjectID       string
-	ModelID         string
-	ReasoningEffort string
-	ContextWindow   int
-	ID              string
-	GroupID         string
-	Name            string
-	Description     string
-	SoulPath        string
-	Mode            string
-	ActiveHand      string
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ProjectID          string
+	ModelID            string
+	ReasoningEffort    string
+	ContextWindow      int
+	ID                 string
+	GroupID            string
+	Name               string
+	Description        string
+	SoulPath           string
+	Mode               string
+	ActiveHand         string
+	ActiveWorkspaceDir string
+	CreatedAt          time.Time
+	UpdatedAt          time.Time
 }
 
 // CreateSession 创建一个未命名 conversation。
@@ -44,13 +45,14 @@ func (s *Store) CreateSessionWithActiveHand(groupID, id, name, activeHand string
 
 // CreateSessionOptions 指定新会话的工作区和初始设置。
 type CreateSessionOptions struct {
-	GroupID    string
-	ID         string
-	Name       string
-	ActiveHand string
-	Mode       string
-	ModelID    string
-	ProjectID  string
+	GroupID            string
+	ID                 string
+	Name               string
+	ActiveHand         string
+	ActiveWorkspaceDir string
+	Mode               string
+	ModelID            string
+	ProjectID          string
 }
 
 // CreateSessionWithOptions 在同一事务解析继承设置并创建会话。
@@ -97,9 +99,9 @@ func (s *Store) CreateSessionWithOptions(options CreateSessionOptions) error {
 		return fmt.Errorf("invalid session mode %q", options.Mode)
 	}
 	if _, err := tx.Exec(
-		`INSERT INTO sessions (id, group_id, name, active_hand, mode, model_id, project_id, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
-		options.ID, options.GroupID, options.Name, options.ActiveHand, options.Mode, options.ModelID, options.ProjectID,
+		`INSERT INTO sessions (id, group_id, name, active_hand, active_workspace_dir, mode, model_id, project_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+		options.ID, options.GroupID, options.Name, options.ActiveHand, strings.TrimSpace(options.ActiveWorkspaceDir), options.Mode, options.ModelID, options.ProjectID,
 	); err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
@@ -188,14 +190,14 @@ func (s *Store) GetMessageCount(sessionID string) (int, error) {
 
 func getSession(db *sql.DB, id string) (*Session, error) {
 	row := db.QueryRow(
-		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, project_id, created_at, updated_at
+		`SELECT id, group_id, name, description, soul_path, mode, active_hand, active_workspace_dir, model_id, reasoning_effort, context_window, project_id, created_at, updated_at
 		 FROM sessions WHERE id = ?`, id,
 	)
 	var sess Session
 	var createdAt, updatedAt string
 	err := row.Scan(
 		&sess.ID, &sess.GroupID, &sess.Name, &sess.Description, &sess.SoulPath,
-		&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &sess.ProjectID, &createdAt, &updatedAt,
+		&sess.Mode, &sess.ActiveHand, &sess.ActiveWorkspaceDir, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &sess.ProjectID, &createdAt, &updatedAt,
 	)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -210,7 +212,7 @@ func getSession(db *sql.DB, id string) (*Session, error) {
 
 func listSessions(db *sql.DB, groupID string) ([]Session, error) {
 	rows, err := db.Query(
-		`SELECT id, group_id, name, description, soul_path, mode, active_hand, model_id, reasoning_effort, context_window, project_id, created_at, updated_at
+		`SELECT id, group_id, name, description, soul_path, mode, active_hand, active_workspace_dir, model_id, reasoning_effort, context_window, project_id, created_at, updated_at
 		 FROM sessions WHERE group_id = ? ORDER BY updated_at DESC, id DESC`, groupID,
 	)
 	if err != nil {
@@ -224,7 +226,7 @@ func listSessions(db *sql.DB, groupID string) ([]Session, error) {
 		var createdAt, updatedAt string
 		if err := rows.Scan(
 			&sess.ID, &sess.GroupID, &sess.Name, &sess.Description, &sess.SoulPath,
-			&sess.Mode, &sess.ActiveHand, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &sess.ProjectID, &createdAt, &updatedAt,
+			&sess.Mode, &sess.ActiveHand, &sess.ActiveWorkspaceDir, &sess.ModelID, &sess.ReasoningEffort, &sess.ContextWindow, &sess.ProjectID, &createdAt, &updatedAt,
 		); err != nil {
 			return nil, fmt.Errorf("scan session: %w", err)
 		}
@@ -287,4 +289,24 @@ func (s *Store) GetActiveHand(sessionID string) (string, error) {
 		return "", nil
 	}
 	return handID, err
+}
+
+// SetActiveWorkspaceDir 设置会话可选的活动工作区目录（空字符串表示回退到 Hand 默认 work_dir）。
+func (s *Store) SetActiveWorkspaceDir(sessionID, workspaceDir string) error {
+	res, err := s.db.Exec("UPDATE sessions SET active_workspace_dir = ?, updated_at = datetime('now') WHERE id = ?",
+		strings.TrimSpace(workspaceDir), sessionID)
+	if err != nil {
+		return err
+	}
+	return requireSessionUpdated(res, sessionID)
+}
+
+// GetActiveWorkspaceDir 读取会话可选的活动工作区目录。session 不存在时返回空字符串。
+func (s *Store) GetActiveWorkspaceDir(sessionID string) (string, error) {
+	var dir string
+	err := s.db.QueryRow("SELECT active_workspace_dir FROM sessions WHERE id = ?", sessionID).Scan(&dir)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return dir, err
 }

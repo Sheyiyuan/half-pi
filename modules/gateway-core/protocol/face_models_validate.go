@@ -116,13 +116,14 @@ func validateFaceModelCommand(typ string, data json.RawMessage) error {
 		if v.ConversationID == "" {
 			return fmt.Errorf("conversation_id is required")
 		}
-		if v.ModelID == nil && v.ReasoningEffort == nil && v.ContextWindow == nil && v.Mode == nil && v.ProjectID == nil {
+		if v.ModelID == nil && v.ReasoningEffort == nil && v.ContextWindow == nil && v.Mode == nil && v.ProjectID == nil && v.ActiveWorkspaceDir == nil {
 			return fmt.Errorf("at least one setting is required")
 		}
 		if (v.ModelID != nil && *v.ModelID != "" && !validModelLabel(*v.ModelID)) ||
 			(v.ReasoningEffort != nil && !ValidFaceReasoningEffort(*v.ReasoningEffort)) ||
 			(v.ContextWindow != nil && *v.ContextWindow < 0) ||
-			(v.Mode != nil && !ValidFaceSecurityMode(*v.Mode)) || (v.ProjectID != nil && !validOptionalLabel(*v.ProjectID)) {
+			(v.Mode != nil && !ValidFaceSecurityMode(*v.Mode)) || (v.ProjectID != nil && !validOptionalLabel(*v.ProjectID)) ||
+			(v.ActiveWorkspaceDir != nil && !validOptionalWorkspaceDir(*v.ActiveWorkspaceDir)) {
 			return fmt.Errorf("invalid conversation model settings")
 		}
 	}
@@ -274,7 +275,8 @@ func validateFaceModelResult(operation FaceOperation, data json.RawMessage) erro
 			return err
 		}
 		if (v.ModelID != "" && !validModelLabel(v.ModelID)) || !ValidFaceReasoningEffort(v.ReasoningEffort) || v.ContextWindow < 0 ||
-			(v.Mode != "" && !ValidFaceSecurityMode(v.Mode)) || !validOptionalLabel(v.ProjectID) {
+			(v.Mode != "" && !ValidFaceSecurityMode(v.Mode)) || !validOptionalLabel(v.ProjectID) ||
+			!validOptionalWorkspaceDir(v.ActiveWorkspaceDir) {
 			return fmt.Errorf("invalid conversation model settings")
 		}
 	case FaceOperationProviderDelete, FaceOperationModelDelete:
@@ -371,6 +373,13 @@ func validFaceProviderAdapter(adapter string) bool {
 	default:
 		return false
 	}
+}
+
+func validOptionalWorkspaceDir(value string) bool {
+	if value == "" {
+		return true
+	}
+	return strings.TrimSpace(value) != "" && len(value) <= 1024 && !containsControlRune(value)
 }
 
 func validFaceProviderBaseURL(value string) bool {

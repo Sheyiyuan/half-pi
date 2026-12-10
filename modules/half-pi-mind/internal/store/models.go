@@ -455,8 +455,8 @@ func (s *Store) DeleteLLMModel(ctx context.Context, id string, audit ManagementA
 
 func readSessionModelSettings(ctx context.Context, tx *sql.Tx, id string) (protocol.FaceConversationSettingsResult, error) {
 	var settings protocol.FaceConversationSettingsResult
-	err := tx.QueryRowContext(ctx, `SELECT model_id, reasoning_effort, context_window, mode, project_id FROM sessions WHERE id = ?`, id).
-		Scan(&settings.ModelID, &settings.ReasoningEffort, &settings.ContextWindow, &settings.Mode, &settings.ProjectID)
+	err := tx.QueryRowContext(ctx, `SELECT model_id, reasoning_effort, context_window, mode, project_id, active_workspace_dir FROM sessions WHERE id = ?`, id).
+		Scan(&settings.ModelID, &settings.ReasoningEffort, &settings.ContextWindow, &settings.Mode, &settings.ProjectID, &settings.ActiveWorkspaceDir)
 	return settings, err
 }
 
@@ -517,9 +517,12 @@ func (s *Store) SetSessionModelSettings(ctx context.Context, cmd protocol.FaceCo
 		}
 		settings.ProjectID = *cmd.ProjectID
 	}
+	if cmd.ActiveWorkspaceDir != nil {
+		settings.ActiveWorkspaceDir = strings.TrimSpace(*cmd.ActiveWorkspaceDir)
+	}
 	if _, err := tx.ExecContext(ctx, `UPDATE sessions SET model_id = ?, reasoning_effort = ?, context_window = ?,
-		mode = ?, project_id = ?, updated_at = datetime('now') WHERE id = ?`,
-		settings.ModelID, settings.ReasoningEffort, settings.ContextWindow, settings.Mode, settings.ProjectID, cmd.ConversationID); err != nil {
+		mode = ?, project_id = ?, active_workspace_dir = ?, updated_at = datetime('now') WHERE id = ?`,
+		settings.ModelID, settings.ReasoningEffort, settings.ContextWindow, settings.Mode, settings.ProjectID, settings.ActiveWorkspaceDir, cmd.ConversationID); err != nil {
 		return settings, fmt.Errorf("write conversation settings: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE session_runtime SET snapshot_version = snapshot_version + 1,

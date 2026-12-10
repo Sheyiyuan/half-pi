@@ -84,3 +84,55 @@ func TestSetModelSettingsSynchronizesPersistedMode(t *testing.T) {
 		t.Fatalf("mode generations = %+v, %v", after, err)
 	}
 }
+
+func TestActiveWorkspaceDirReflectedInRuntimeContext(t *testing.T) {
+	m, _ := newTestManager(t)
+	model := &recordingProvider{content: "done"}
+	m.config.Provider = model
+
+	actor, err := m.Create("workspace-dir")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := actor.Core().SessionID()
+	ctx := t.Context()
+
+	subDir := "/workspace/subproject"
+	result, err := m.SetModelSettings(ctx, protocol.FaceConversationSettingsSet{
+		RequestID: "set-ws", ConversationID: id, ActiveWorkspaceDir: &subDir,
+	}, store.ManagementAudit{
+		RequestID: "set-ws", Source: "face", Actor: "fixture", TargetType: "conversation", TargetID: id,
+		Operation: protocol.TypeFaceConversationSettingsSet, Status: "succeeded", CreatedAt: time.Now(),
+	})
+	if err != nil || result.ActiveWorkspaceDir != subDir {
+		t.Fatalf("set active_workspace_dir = %+v, %v", result, err)
+	}
+
+	if _, err := actor.Chat(ctx, "turn one"); err != nil {
+		t.Fatal(err)
+	}
+	msg1 := model.request.Messages[len(model.request.Messages)-1].Content
+	if !strings.Contains(msg1, `active_workspace_dir="/workspace/subproject"`) {
+		t.Fatalf("runtime_context missing active_workspace_dir: %s", msg1)
+	}
+
+	// 清空 active_workspace_dir 后回退到 Hand 默认 work_dir，不再输出 active_workspace_dir 属性。
+	empty := ""
+	cleared, err := m.SetModelSettings(ctx, protocol.FaceConversationSettingsSet{
+		RequestID: "clear-ws", ConversationID: id, ActiveWorkspaceDir: &empty,
+	}, store.ManagementAudit{
+		RequestID: "clear-ws", Source: "face", Actor: "fixture", TargetType: "conversation", TargetID: id,
+		Operation: protocol.TypeFaceConversationSettingsSet, Status: "succeeded", CreatedAt: time.Now(),
+	})
+	if err != nil || cleared.ActiveWorkspaceDir != "" {
+		t.Fatalf("clear active_workspace_dir = %+v, %v", cleared, err)
+	}
+
+	if _, err := actor.Chat(ctx, "turn two"); err != nil {
+		t.Fatal(err)
+	}
+	msg2 := model.request.Messages[len(model.request.Messages)-1].Content
+	if strings.Contains(msg2, "active_workspace_dir=") {
+		t.Fatalf("cleared active_workspace_dir still present: %s", msg2)
+	}
+}

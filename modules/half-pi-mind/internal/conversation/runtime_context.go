@@ -19,7 +19,11 @@ func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.Rem
 	return func(ctx context.Context) agentcore.RuntimeContextSnapshot {
 		snapshot := runtimeHandContext(ctx, bridge, allowLocalFallback, workDir)
 		session, err := db.GetSession(sessionID)
-		if err != nil || session == nil || session.ProjectID == "" {
+		if err != nil || session == nil {
+			return snapshot
+		}
+		snapshot.ActiveWorkspaceDir = strings.TrimSpace(session.ActiveWorkspaceDir)
+		if session.ProjectID == "" {
 			return snapshot
 		}
 		project, err := db.GetProject(ctx, session.ProjectID)
@@ -61,15 +65,20 @@ func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLo
 	query, cancel := context.WithTimeout(requestctx.WithAuxiliary(ctx), 2*time.Second)
 	defer cancel()
 	info, err := bridge.Authority.GetHandInfo(query, handID)
-	if err == nil && info.WorkDir == snapshot.WorkDir {
-		snapshot.CustomTools = local.CustomHandToolNames(info.Tools)
-		if advertisesWorkspaceInstructions(info.Tools) {
-			result := local.ExecuteWorkspaceToolOnHand(query, bridge, local.HandCallOptions{
-				Tool: "read_file", HandID: handID, TimeoutMs: 2000, Purpose: "读取工作区 AGENTS.md",
-				Args: map[string]any{"path": "AGENTS.md", "workspace_instructions": true},
-			})
-			if view, ok := result.Data.(local.RemoteRunView); ok && result.Success && view.Status == protocol.RunSucceeded && !view.Truncated {
-				_, snapshot.WorkspaceInstructions, _ = strings.Cut(result.Output, "\n")
+	if err == nil {
+		if snapshot.WorkDir == "" && strings.TrimSpace(info.WorkDir) != "" {
+			snapshot.WorkDir = info.WorkDir
+		}
+		if info.WorkDir == snapshot.WorkDir {
+			snapshot.CustomTools = local.CustomHandToolNames(info.Tools)
+			if advertisesWorkspaceInstructions(info.Tools) {
+				result := local.ExecuteWorkspaceToolOnHand(query, bridge, local.HandCallOptions{
+					Tool: "read_file", HandID: handID, TimeoutMs: 2000, Purpose: "读取工作区 AGENTS.md",
+					Args: map[string]any{"path": "AGENTS.md", "workspace_instructions": true},
+				})
+				if view, ok := result.Data.(local.RemoteRunView); ok && result.Success && view.Status == protocol.RunSucceeded && !view.Truncated {
+					_, snapshot.WorkspaceInstructions, _ = strings.Cut(result.Output, "\n")
+				}
 			}
 		}
 	}

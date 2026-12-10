@@ -28,6 +28,15 @@ var (
 	ErrDeviceInfoUnavailable = errors.New("device_info_unavailable")
 )
 
+var emptyToolContractDigest = sha256.Sum256([]byte("null"))
+
+type cachedHandInfo struct {
+	workDir     string
+	tools       map[string]*protocol.ToolInfo
+	toolDigests map[string][sha256.Size]byte
+	invalid     map[string]bool
+}
+
 // DeviceToolBinding 将单次调用绑定到已认证连接、工作区及当前工具定义。
 type DeviceToolBinding struct {
 	peer      *hub.Peer
@@ -48,54 +57,131 @@ func WithTaskEvidenceBinding(ctx context.Context, binding DeviceToolBinding) con
 	return context.WithValue(ctx, taskEvidenceBindingKey{}, binding.peer)
 }
 
-// BindDeviceTool 获取目标连接的动态契约。没有公开该工具时返回空定义，保留显式调用的兼容语义。
+func (a *Authority) evictHandInfo(peer *hub.Peer) {
+	if peer == nil {
+		return
+	}
+	a.handInfoMu.Lock()
+	delete(a.handInfoCache, peer)
+	a.handInfoMu.Unlock()
+}
+
+func (a *Authority) evictHandInfoByID(handID string, keep *hub.Peer) {
+	if handID == "" {
+		return
+	}
+	a.handInfoMu.Lock()
+	for cachedPeer := range a.handInfoCache {
+		if cachedPeer != keep && cachedPeer.ID == handID {
+			delete(a.handInfoCache, cachedPeer)
+		}
+	}
+	a.handInfoMu.Unlock()
+}
+
+func (a *Authority) cachedHandInfo(peer *hub.Peer) (*cachedHandInfo, bool) {
+	a.handInfoMu.RLock()
+	entry, ok := a.handInfoCache[peer]
+	a.handInfoMu.RUnlock()
+	return entry, ok
+}
+
+func (a *Authority) storeHandInfo(peer *hub.Peer, entry *cachedHandInfo) {
+	a.handInfoMu.Lock()
+	if a.handInfoCache == nil {
+		a.handInfoCache = make(map[*hub.Peer]*cachedHandInfo)
+	}
+	for cachedPeer := range a.handInfoCache {
+		if cachedPeer != peer && cachedPeer.ID == peer.ID {
+			delete(a.handInfoCache, cachedPeer)
+		}
+	}
+	a.handInfoCache[peer] = entry
+	a.handInfoMu.Unlock()
+}
+
+func buildCachedHandInfo(info protocol.HandInfoResp) *cachedHandInfo {
+	entry := &cachedHandInfo{
+		workDir:     info.WorkDir,
+		tools:       make(map[string]*protocol.ToolInfo, len(info.Tools)),
+		toolDigests: make(map[string][sha256.Size]byte, len(info.Tools)),
+		invalid:     make(map[string]bool),
+	}
+	for i := range info.Tools {
+		tool := info.Tools[i]
+		name := tool.Name
+		if _, exists := entry.tools[name]; exists || entry.invalid[name] || tool.Parameters == nil {
+			delete(entry.tools, name)
+			delete(entry.toolDigests, name)
+			entry.invalid[name] = true
+			continue
+		}
+		contract, err := json.Marshal(&tool)
+		if err != nil {
+			entry.invalid[name] = true
+			continue
+		}
+		entry.tools[name] = &tool
+		entry.toolDigests[name] = sha256.Sum256(contract)
+	}
+	return entry
+}
+
+// BindDeviceTool 按认证连接缓存目标 Hand 的动态契约，避免每次远程工具派发都重复查询与哈希。
+// 没有公开该工具时返回空定义，保留显式调用的兼容语义。
 func (a *Authority) BindDeviceTool(ctx context.Context, peer *hub.Peer, name string) (DeviceToolBinding, *protocol.ToolInfo, error) {
 	if peer == nil {
 		return DeviceToolBinding{}, nil, ErrHandOffline
 	}
 	if a.Hub.PeerByType(hub.PeerHand, peer.ID) != peer {
+		a.evictHandInfo(peer)
 		return DeviceToolBinding{}, nil, ErrDeviceConnectionChanged
 	}
-	query, cancel := context.WithTimeout(ctx, deviceInfoTimeout)
-	defer cancel()
-	info, err := a.handInfoForPeer(query, peer)
-	if err != nil {
-		if a.Hub.PeerByType(hub.PeerHand, peer.ID) != peer {
-			return DeviceToolBinding{}, nil, ErrDeviceConnectionChanged
+	entry, ok := a.cachedHandInfo(peer)
+	if !ok {
+		query, cancel := context.WithTimeout(ctx, deviceInfoTimeout)
+		defer cancel()
+		info, err := a.handInfoForPeer(query, peer)
+		if err != nil {
+			if a.Hub.PeerByType(hub.PeerHand, peer.ID) != peer {
+				a.evictHandInfo(peer)
+				return DeviceToolBinding{}, nil, ErrDeviceConnectionChanged
+			}
+			return DeviceToolBinding{}, nil, fmt.Errorf("%w: %w", ErrDeviceInfoUnavailable, err)
 		}
-		return DeviceToolBinding{}, nil, fmt.Errorf("%w: %w", ErrDeviceInfoUnavailable, err)
+		if peer.Info == nil || strings.TrimSpace(info.WorkDir) == "" || info.WorkDir != peer.Info.WorkDir {
+			return DeviceToolBinding{}, nil, ErrDeviceWorkspaceChanged
+		}
+		entry = buildCachedHandInfo(info)
+		a.storeHandInfo(peer, entry)
 	}
-	if peer.Info == nil || strings.TrimSpace(info.WorkDir) == "" || info.WorkDir != peer.Info.WorkDir {
+	if peer.Info == nil || strings.TrimSpace(entry.workDir) == "" || entry.workDir != peer.Info.WorkDir {
+		a.evictHandInfo(peer)
 		return DeviceToolBinding{}, nil, ErrDeviceWorkspaceChanged
 	}
-	var tool *protocol.ToolInfo
-	for i := range info.Tools {
-		if info.Tools[i].Name != name {
-			continue
-		}
-		if tool != nil || info.Tools[i].Parameters == nil {
-			return DeviceToolBinding{}, nil, ErrDeviceContractChanged
-		}
-		tool = &info.Tools[i]
+	if entry.invalid[name] {
+		return DeviceToolBinding{}, nil, ErrDeviceContractChanged
 	}
-	contract, err := json.Marshal(tool)
-	if err != nil {
-		return DeviceToolBinding{}, nil, fmt.Errorf("%w: %w", ErrDeviceContractChanged, err)
+	tool := entry.tools[name]
+	digest := emptyToolContractDigest
+	if tool != nil {
+		digest = entry.toolDigests[name]
 	}
-	return DeviceToolBinding{peer: peer, name: name, workspace: info.WorkDir, digest: sha256.Sum256(contract)}, tool, nil
+	return DeviceToolBinding{peer: peer, name: name, workspace: entry.workDir, digest: digest}, tool, nil
 }
 
-// RevalidateDeviceTool 在派发前重新查询原连接并核对已绑定的工具契约。
-func (a *Authority) RevalidateDeviceTool(ctx context.Context, binding DeviceToolBinding) error {
-	current, _, err := a.BindDeviceTool(ctx, binding.peer, binding.name)
-	if err != nil {
-		return err
+// RevalidateDeviceTool 在派发前核对原认证连接和工作区是否一致，不再重复发起 HandInfoReq 或重新哈希全量 schema。
+func (a *Authority) RevalidateDeviceTool(_ context.Context, binding DeviceToolBinding) error {
+	if binding.peer == nil {
+		return ErrHandOffline
 	}
-	if current.workspace != binding.workspace {
+	if a.Hub.PeerByType(hub.PeerHand, binding.peer.ID) != binding.peer {
+		a.evictHandInfo(binding.peer)
+		return ErrDeviceConnectionChanged
+	}
+	if binding.peer.Info == nil || strings.TrimSpace(binding.workspace) == "" || binding.peer.Info.WorkDir != binding.workspace {
+		a.evictHandInfo(binding.peer)
 		return ErrDeviceWorkspaceChanged
-	}
-	if current.digest != binding.digest {
-		return ErrDeviceContractChanged
 	}
 	return nil
 }

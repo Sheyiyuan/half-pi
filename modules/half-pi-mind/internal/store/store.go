@@ -105,9 +105,10 @@ func (s *Store) migrate() error {
 			name        TEXT NOT NULL DEFAULT '',
 			description TEXT NOT NULL DEFAULT '',
 			soul_path   TEXT NOT NULL DEFAULT '',
-			mode        TEXT NOT NULL DEFAULT 'normal',
-			active_hand TEXT NOT NULL DEFAULT '',
-			project_id  TEXT NOT NULL DEFAULT '',
+			mode                 TEXT NOT NULL DEFAULT 'normal',
+			active_hand          TEXT NOT NULL DEFAULT '',
+			active_workspace_dir TEXT NOT NULL DEFAULT '',
+			project_id           TEXT NOT NULL DEFAULT '',
 			created_at  TEXT NOT NULL DEFAULT (datetime('now')),
 			updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
 			FOREIGN KEY (group_id) REFERENCES session_groups(id)
@@ -473,6 +474,7 @@ func (s *Store) migrate() error {
 	}
 	for _, column := range []struct{ table, name, definition string }{
 		{"sessions", "project_id", "TEXT NOT NULL DEFAULT ''"},
+		{"sessions", "active_workspace_dir", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "model_id", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "context_window", "INTEGER NOT NULL DEFAULT 0"},

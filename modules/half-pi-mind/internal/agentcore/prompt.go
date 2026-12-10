@@ -155,6 +155,7 @@ type RuntimeContextSnapshot struct {
 	OS                          string
 	Arch                        string
 	WorkDir                     string
+	ActiveWorkspaceDir          string
 	CustomTools                 []string
 	WorkspaceInstructions       string
 	WorkspaceInstructionsDigest string
@@ -205,6 +206,7 @@ func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message)
 	writeXMLAttr(&block, "status", snapshot.HandStatus)
 	for _, attr := range []struct{ name, value string }{
 		{"os", snapshot.OS}, {"arch", snapshot.Arch}, {"workdir", snapshot.WorkDir},
+		{"active_workspace_dir", snapshot.ActiveWorkspaceDir},
 	} {
 		if attr.value != "" {
 			writeXMLAttr(&block, attr.name, attr.value)

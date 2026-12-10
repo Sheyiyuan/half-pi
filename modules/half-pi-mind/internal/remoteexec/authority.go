@@ -30,6 +30,8 @@ type Authority struct {
 
 	pendingMu        sync.Mutex
 	pending          map[string]*pendingCall
+	handInfoMu       sync.RWMutex
+	handInfoCache    map[*hub.Peer]*cachedHandInfo
 	orderedMu        sync.Mutex
 	progressChanges  observer.Hub[ProgressObservation]
 	progressPolicyMu sync.Mutex
@@ -53,6 +55,7 @@ type ProgressObservation struct {
 func NewAuthority(h *hub.Hub, registry *Registry, bus *events.EventBus) *Authority {
 	return &Authority{
 		Hub: h, Registry: registry, bus: bus, pending: make(map[string]*pendingCall),
+		handInfoCache:    make(map[*hub.Peer]*cachedHandInfo),
 		progressPolicies: make(map[string]progressPolicy),
 	}
 }
@@ -95,6 +98,7 @@ func (a *Authority) HandleHandConnect(peer *hub.Peer) {
 	if peer == nil || peer.Type != hub.PeerHand {
 		return
 	}
+	a.evictHandInfoByID(peer.ID, peer)
 	if a.onHandConnect != nil {
 		a.onHandConnect(peer)
 	}
@@ -106,6 +110,7 @@ func (a *Authority) HandleHandDisconnect(peer *hub.Peer) {
 	if peer == nil || peer.Type != hub.PeerHand {
 		return
 	}
+	a.evictHandInfo(peer)
 	if err := a.Registry.MarkLostByPeer(peer.ID, peer.SessionID()); err != nil {
 		a.publish(events.LevelError, events.TypeSystem, err.Error())
 	}
