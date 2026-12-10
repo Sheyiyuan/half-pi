@@ -37,6 +37,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const [mobileTab, setMobileTab] = useState<MobileTab>("conversations");
   const [mobileChat, setMobileChat] = useState(false);
   const [issue, setIssue] = useState<string>();
+  const [pendingAttachmentIds, setPendingAttachmentIds] = useState<ReadonlySet<string>>();
   const navigation = useRef(0);
   const listScroll = useRef(0);
   const { id, isDraftNew } = state.selection;
@@ -179,17 +180,20 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
           handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor}
           draftProjectId={draftProjectId} onOpenSettings={openSettings} />}
         <StatusBanners issue={issue} dismissIssue={() => setIssue(undefined)} />
-        {inChat ? <MessageTimeline key={id} state={state} onError={setIssue} mobile={mobile} onRun={runId => {
-          if (!selectedId) return;
-          closePreview();
-          setActivityJump(previous => ({ target: { kind: "run", id: runId, conversationId: selectedId },
-            revision: (previous?.revision ?? 0) + 1 }));
-          setActivity(true);
-        }} /> :
+        {inChat ? <MessageTimeline key={id} state={state} onError={setIssue} mobile={mobile}
+          pendingAttachmentIds={pendingAttachmentIds}
+          onRun={runId => {
+            if (!selectedId) return;
+            closePreview();
+            setActivityJump(previous => ({ target: { kind: "run", id: runId, conversationId: selectedId },
+              revision: (previous?.revision ?? 0) + 1 }));
+            setActivity(true);
+          }} /> :
           mobileTab === "conversations" ? nav :
             mobileTab === "pending" ? <PendingView onOpen={open} /> : <HandsView />}
         <div hidden={!inChat}><ConnectedComposer state={state} mobile={mobile} visible={inChat} onError={setIssue}
-          draftProjectId={draftProjectId} onOpenModels={modelId => openSettings("models", modelId)}
+          draftProjectId={draftProjectId} onPendingArtifactsChange={setPendingAttachmentIds}
+          onOpenModels={modelId => openSettings("models", modelId)}
           onOpenUsage={() => openSettings("usage")} /></div>
     </>}>
     {settingsDialog && <SettingsView initialSection={settingsDialog.section} initialEditModelId={settingsDialog.editModelId}
@@ -208,13 +212,14 @@ type QueuedMessage = {
   phase: "waiting" | "ready" | "paused";
 };
 
-function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOpenUsage, draftProjectId }: {
+function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOpenUsage, draftProjectId, onPendingArtifactsChange }: {
   state: FaceSDKState;
   mobile: boolean;
   visible: boolean;
   onOpenModels: (modelId?: string) => void;
   onOpenUsage: () => void;
   draftProjectId?: string;
+  onPendingArtifactsChange?: (ids: ReadonlySet<string>) => void;
   onError: (code: string) => void;
 }) {
   const sdk = useSDK();
@@ -238,9 +243,13 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
     artifactIds?: readonly string[]; clearedArtifacts?: boolean;
   } | null>(null);
   const {
-    canAttach, attachments, attachmentIssue, getAttachments,
+    canAttach, attachments, attachmentIssue, pendingArtifactIds, getAttachments,
     addFiles, removeAttachment, moveConversationAttachments, uploadPendingForConversation, clearSubmittedArtifacts,
   } = useComposerAttachments(sdk, state);
+
+  useLayoutEffect(() => {
+    onPendingArtifactsChange?.(pendingArtifactIds);
+  }, [onPendingArtifactsChange, pendingArtifactIds]);
   const usable = ready(state);
   const hasChat = can(state, "face:chat");
   const canStop = usable && stream?.phase === "streaming";

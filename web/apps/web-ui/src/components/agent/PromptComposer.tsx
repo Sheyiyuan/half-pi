@@ -1,12 +1,15 @@
-import { MAX_CHAT_ARTIFACT_IDS } from "@half-pi/face-web-sdk";
-import { ArrowUp, CircleAlert, Clock3, FileText, LoaderCircle, Paperclip, Square, X } from "lucide-react";
+import { MAX_CHAT_ARTIFACT_IDS, type ArtifactRef } from "@half-pi/face-web-sdk";
+import { ArrowUp, CircleAlert, Clock3, LoaderCircle, Paperclip, Square, X } from "lucide-react";
 import {
   useLayoutEffect, useRef, useState,
   type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type ReactNode,
 } from "react";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { canPreviewArtifactRef, getArtifactFileVisual } from "./artifactFileVisuals";
+import { useArtifactPreview } from "./ArtifactPreviewContext";
 
 import { displayText, formatBytes } from "@/sdk/presentation";
 import type { BusySendBehavior } from "@/sdk/uiPrefs";
@@ -14,9 +17,12 @@ import type { BusySendBehavior } from "@/sdk/uiPrefs";
 export interface ComposerAttachment {
   readonly id: string;
   readonly filename: string;
+  readonly mediaType?: string;
   readonly sizeBytes: number;
   readonly status: "staged" | "uploading" | "ready" | "error";
   readonly artifactId?: string;
+  readonly artifact?: ArtifactRef;
+  readonly thumbnailUrl?: string;
   readonly error?: string;
 }
 
@@ -66,6 +72,7 @@ export function PromptComposer({
   const composing = useRef(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const openPreview = useArtifactPreview();
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const [dismissedRecovery, setDismissedRecovery] = useState<string>();
@@ -187,25 +194,67 @@ export function PromptComposer({
         const safeName = displayText(item.filename) || "未命名文件";
         const failed = item.status === "error";
         const uploading = item.status === "uploading";
-        return <li key={item.id} data-status={item.status} className={cn(
-          "flex max-w-full min-w-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs",
+        const visual = getArtifactFileVisual(item.filename, item.mediaType, item.sizeBytes);
+        const FileIcon = visual.Icon;
+        const previewable = Boolean(openPreview && item.status === "ready" && item.artifact && canPreviewArtifactRef(item.artifact));
+        const content = <>
+          {item.thumbnailUrl && !failed ? <span className="relative size-8 shrink-0 overflow-hidden rounded-md border border-hp-border-subtle bg-card">
+            <img src={item.thumbnailUrl} alt={safeName} className="size-full object-cover" />
+            {uploading && <span className="absolute inset-0 flex items-center justify-center bg-hp-canvas/70">
+              <LoaderCircle size={13} className="text-hp-accent motion-safe:animate-spin" aria-hidden="true" />
+            </span>}
+          </span> : <span className={cn(
+            "flex size-6 shrink-0 items-center justify-center rounded-md border border-hp-border-subtle bg-card",
+            failed ? "border-hp-danger/35 text-hp-danger" :
+              uploading ? "text-hp-accent" :
+                visual.category === "spreadsheet" ? "text-hp-success" :
+                  visual.category === "pdf" ? "text-hp-warning" :
+                    "text-hp-accent-text",
+          )} aria-hidden="true">
+            {failed ? <CircleAlert size={13.5} /> :
+              uploading ? <LoaderCircle size={13.5} className="motion-safe:animate-spin" /> :
+                <FileIcon size={13.5} />}
+          </span>}
+          <span className="grid min-w-0 gap-0.5">
+            <span className="max-w-[22ch] min-w-0 truncate font-medium leading-tight" title={safeName}>{safeName}</span>
+            <span className="flex items-center gap-1 text-[11px] leading-tight">
+              <Badge variant="secondary" className="min-h-3.5 px-1 py-0 text-[9.5px] font-semibold">{visual.badge}</Badge>
+              <span className={cn("shrink-0 tabular-nums", failed ? "text-hp-danger" : "text-hp-text-muted")}>
+                {formatBytes(item.sizeBytes)}
+              </span>
+              {uploading && <span className="shrink-0 text-hp-accent-text">上传中…</span>}
+              {item.status === "staged" && <span className="shrink-0 text-hp-text-muted">待上传</span>}
+              {item.status === "ready" && <span className="sr-only">已就绪</span>}
+              {failed && <span className="shrink-0 font-medium" role="status">{item.error ?? "上传失败"}</span>}
+            </span>
+          </span>
+        </>;
+        return <li key={item.id} data-status={item.status} data-file-category={visual.category} className={cn(
+          "flex max-w-full min-w-0 items-center gap-1.5 rounded-xl border px-2 py-1.5 text-xs",
           failed ? "border-hp-danger/45 bg-hp-danger-soft text-hp-danger" :
             uploading ? "border-hp-accent/35 bg-hp-sidebar text-hp-text-secondary" :
               "border-hp-border-subtle bg-hp-sidebar text-foreground",
         )}>
-          {failed ? <CircleAlert size={13} className="shrink-0" aria-hidden="true" /> :
-            uploading ? <LoaderCircle size={13} className="shrink-0 text-hp-accent motion-safe:animate-spin" aria-hidden="true" /> :
-              <FileText size={13} className="shrink-0 text-hp-accent-text" aria-hidden="true" />}
-          <span className="max-w-[22ch] min-w-0 truncate font-medium" title={safeName}>{safeName}</span>
-          <span className={cn("shrink-0 text-[11px] tabular-nums", failed ? "text-hp-danger" : "text-hp-text-muted")}>
-            {formatBytes(item.sizeBytes)}
-          </span>
-          {uploading && <span className="shrink-0 text-[11px] text-hp-accent-text">上传中…</span>}
-          {item.status === "staged" && <span className="shrink-0 text-[11px] text-hp-text-muted">待上传</span>}
-          {item.status === "ready" && <span className="sr-only">已就绪</span>}
-          {failed && <span className="shrink-0 text-[11px] font-medium" role="status">{item.error ?? "上传失败"}</span>}
+          <div
+            role={previewable ? "button" : undefined}
+            tabIndex={previewable ? 0 : undefined}
+            aria-label={previewable ? `预览附件 ${safeName}` : undefined}
+            className={cn(
+              "flex min-w-0 items-center gap-2 rounded-md text-start",
+              previewable && "cursor-pointer transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:shadow-[var(--hp-focus-ring)]",
+            )}
+            onClick={previewable ? () => openPreview!(item.artifact!) : undefined}
+            onKeyDown={previewable ? event => {
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                openPreview!(item.artifact!);
+              }
+            } : undefined}
+          >
+            {content}
+          </div>
           <button type="button" aria-label={`移除附件 ${safeName}`}
-            className="ms-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full text-hp-text-muted hover:bg-hp-surface-active hover:text-foreground max-md:size-6"
+            className="ms-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-full text-hp-text-muted hover:bg-hp-surface-active hover:text-foreground max-md:size-6"
             onClick={() => onRemoveAttachment?.(item.id)}>
             <X size={12} aria-hidden="true" />
           </button>

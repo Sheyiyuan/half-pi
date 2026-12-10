@@ -1,5 +1,6 @@
 import { FaceFeature, MAX_CHAT_ARTIFACT_IDS, validArtifactFilename, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { isSafeLocalBitmap } from "@/components/agent/artifactFileVisuals";
 import type { ComposerAttachment } from "@/components/agent/PromptComposer";
 import { can, errorCode, ready, supports } from "../../sdk/presentation";
 
@@ -17,6 +18,9 @@ const extensionByType: Record<string, string> = {
   "application/pdf": "pdf",
 };
 
+const emptyAttachments: readonly ComposerAttachment[] = [];
+const emptyPendingIds: ReadonlySet<string> = new Set();
+
 let nextAttachmentSeq = 0;
 
 function normalizeFilename(file: File, seq: number): string {
@@ -31,6 +35,13 @@ function uploadErrorLabel(code: string): string {
   if (code === "not_permitted" || code === "forbidden") return "没有上传权限";
   if (code === "invalid_command") return "文件名无效";
   return "上传失败";
+}
+
+function releaseAttachment(item: Pick<ManagedAttachment, "controller" | "thumbnailUrl">): void {
+  item.controller?.abort();
+  if (item.thumbnailUrl && typeof URL.revokeObjectURL === "function") {
+    URL.revokeObjectURL(item.thumbnailUrl);
+  }
 }
 
 export function canAttachFiles(state: FaceSDKState): boolean {
@@ -79,7 +90,10 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
     try {
       const ref = await sdk.artifacts.upload(conversationId, { blob: item.file, filename: item.filename }, controller.signal);
       if (controller.signal.aborted) return undefined;
-      updateItem(conversationId, item.id, { status: "ready", artifactId: ref.artifact_id, error: undefined, controller: undefined });
+      updateItem(conversationId, item.id, {
+        status: "ready", artifactId: ref.artifact_id, artifact: ref, mediaType: ref.media_type,
+        error: undefined, controller: undefined,
+      });
       return ref.artifact_id;
     } catch (error) {
       if (controller.signal.aborted) return undefined;
@@ -92,15 +106,22 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
     }
   }, [sdk, updateItem]);
 
-  // Clear all local attachment buffers and abort active uploads if credentials are cleared.
+  // Clear all local attachment buffers, abort uploads, and revoke ObjectURLs if credentials are cleared.
   useEffect(() => {
     if (state.authenticated) return;
     for (const list of mapRef.current.values()) {
-      for (const item of list) item.controller?.abort();
+      for (const item of list) releaseAttachment(item);
     }
     if (mapRef.current.size) commitMap(new Map());
     setIssues(previous => previous.size ? new Map() : previous);
   }, [commitMap, state.authenticated]);
+
+  // Always revoke any active local thumbnail ObjectURLs and abort uploads on unmount.
+  useEffect(() => () => {
+    for (const list of mapRef.current.values()) {
+      for (const item of list) releaseAttachment(item);
+    }
+  }, []);
 
   const addFiles = useCallback((incoming: readonly File[]) => {
     const current = sdk.getState();
@@ -128,16 +149,25 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
       const itemId = `att-${seq}`;
       const filename = normalizeFilename(rawFile, seq);
       if (!validArtifactFilename(filename)) {
-        created.push({ id: itemId, file: rawFile, filename: filename || "未命名文件", sizeBytes: rawFile.size, status: "error", error: "文件名无效" });
+        created.push({
+          id: itemId, file: rawFile, filename: filename || "未命名文件",
+          mediaType: rawFile.type, sizeBytes: rawFile.size, status: "error", error: "文件名无效",
+        });
         continue;
       }
       if (limit !== undefined && rawFile.size > limit) {
-        created.push({ id: itemId, file: rawFile, filename, sizeBytes: rawFile.size, status: "error", error: "超过大小限制" });
+        created.push({
+          id: itemId, file: rawFile, filename,
+          mediaType: rawFile.type, sizeBytes: rawFile.size, status: "error", error: "超过大小限制",
+        });
         continue;
       }
       const normalized = rawFile.name === filename ? rawFile : new File([rawFile], filename, { type: rawFile.type });
+      const thumbnailUrl = isSafeLocalBitmap(rawFile.type, rawFile.size) && typeof URL.createObjectURL === "function"
+        ? URL.createObjectURL(rawFile) : undefined;
       const entry: ManagedAttachment = {
-        id: itemId, file: normalized, filename, sizeBytes: rawFile.size,
+        id: itemId, file: normalized, filename, mediaType: rawFile.type, sizeBytes: rawFile.size,
+        thumbnailUrl,
         status: draft ? "staged" : "uploading",
       };
       created.push(entry);
@@ -154,7 +184,7 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
     const existing = mapRef.current.get(conversationId);
     if (!existing) return;
     const target = existing.find(item => item.id === itemId);
-    target?.controller?.abort();
+    if (target) releaseAttachment(target);
     const filtered = existing.filter(item => item.id !== itemId);
     const next = new Map(mapRef.current);
     if (filtered.length) next.set(conversationId, filtered);
@@ -198,7 +228,14 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
     const existing = mapRef.current.get(conversationId);
     if (!existing?.length) return;
     const submittedSet = new Set(artifactIds);
-    const remaining = existing.filter(item => !item.artifactId || !submittedSet.has(item.artifactId));
+    const remaining: ManagedAttachment[] = [];
+    for (const item of existing) {
+      if (item.artifactId && submittedSet.has(item.artifactId)) {
+        releaseAttachment(item);
+      } else {
+        remaining.push(item);
+      }
+    }
     const next = new Map(mapRef.current);
     if (remaining.length) next.set(conversationId, remaining);
     else next.delete(conversationId);
@@ -206,8 +243,15 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
     setIssue(conversationId, undefined);
   }, [commitMap, setIssue]);
 
-  const attachments: readonly ComposerAttachment[] = attachAllowed ? (byConversation.get(id) ?? []) : [];
+  const attachments: readonly ComposerAttachment[] = attachAllowed
+    ? (byConversation.get(id) ?? emptyAttachments)
+    : emptyAttachments;
   const attachmentIssue = attachAllowed ? issues.get(id) : undefined;
+  const pendingKey = attachments.flatMap(item => item.artifactId ? [item.artifactId] : []).join("\n");
+  const pendingArtifactIds = useMemo<ReadonlySet<string>>(
+    () => pendingKey ? new Set(pendingKey.split("\n")) : emptyPendingIds,
+    [pendingKey],
+  );
 
   return {
     canAttach: attachAllowed,
@@ -215,6 +259,7 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
     isDraftNew,
     attachments,
     attachmentIssue,
+    pendingArtifactIds,
     getAttachments: (conversationId: string) => mapRef.current.get(conversationId) ?? [],
     addFiles,
     removeAttachment,

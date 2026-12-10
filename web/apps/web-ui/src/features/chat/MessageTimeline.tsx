@@ -1,5 +1,5 @@
 import { Button } from "@/components/ui/button";
-import { ArtifactCard } from "@/components/agent/ArtifactCard";
+import { ArtifactCard, UserAttachmentCard } from "@/components/agent/ArtifactCard";
 import { cn } from "@/lib/utils";
 import { FaceFeature, type Draft, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { ArrowDown, CircleAlert } from "lucide-react";
@@ -99,14 +99,23 @@ interface ToolRowsProps {
   onDetailChange: (open: boolean) => void;
 }
 
-export function MessageTimeline({ state, onError, mobile = false, onRun }: {
-  state: FaceSDKState; onError: (code: string) => void; mobile?: boolean; onRun?: (runId: string) => void;
+export function MessageTimeline({ state, onError, mobile = false, onRun, pendingAttachmentIds }: {
+  state: FaceSDKState;
+  onError: (code: string) => void;
+  mobile?: boolean;
+  onRun?: (runId: string) => void;
+  pendingAttachmentIds?: ReadonlySet<string>;
 }) {
-  return <ConversationTimeline key={state.selection.id} state={state} onError={onError} mobile={mobile} onRun={onRun} />;
+  return <ConversationTimeline key={state.selection.id} state={state} onError={onError} mobile={mobile} onRun={onRun}
+    pendingAttachmentIds={pendingAttachmentIds} />;
 }
 
-function ConversationTimeline({ state, onError, mobile, onRun }: {
-  state: FaceSDKState; onError: (code: string) => void; mobile: boolean; onRun?: (runId: string) => void;
+function ConversationTimeline({ state, onError, mobile, onRun, pendingAttachmentIds }: {
+  state: FaceSDKState;
+  onError: (code: string) => void;
+  mobile: boolean;
+  onRun?: (runId: string) => void;
+  pendingAttachmentIds?: ReadonlySet<string>;
 }) {
   const sdk = useSDK();
   const { id, isDraftNew } = state.selection;
@@ -133,6 +142,10 @@ function ConversationTimeline({ state, onError, mobile, onRun }: {
     view?.conversationId === id && view.announced && view.artifact?.direction === "hand_to_face" &&
       !attachedArtifacts.has(view.artifact.artifact_id)
       ? [view.artifact] : []) : [], [attachedArtifacts, id, showArtifacts, state.artifacts]);
+  const uploadedArtifacts = useMemo(() => showArtifacts ? Object.values(state.artifacts).flatMap(view =>
+    view?.conversationId === id && view.status !== "deleted" && view.artifact?.direction === "face_to_hand" &&
+      !pendingAttachmentIds?.has(view.artifact.artifact_id)
+      ? [view.artifact] : []) : [], [id, pendingAttachmentIds, showArtifacts, state.artifacts]);
   const stream = timeline?.stream;
   const approvals = useMemo(() => isDraftNew || !canRead ? [] : pendingApprovals(state, id), [state, id, isDraftNew, canRead]);
   const status = stream?.cancelling ? "停止确认中…" : stream ? "助手正在回复" :
@@ -142,8 +155,8 @@ function ConversationTimeline({ state, onError, mobile, onRun }: {
   const failureMessage = failure && (displayText(reason?.message ?? "").trim() ||
     errorMessage(reason?.code ?? (timeline?.lastChatStatus === "timed_out" ? "timeout" : "internal_error")));
   const rows = useMemo(() => timelineRows(history, stream, liveTools, announcedArtifacts, approvals, failureMessage, {
-    conversationId: id, showArtifacts,
-  }), [history, stream, liveTools, announcedArtifacts, approvals, failureMessage, id, showArtifacts]);
+    conversationId: id, showArtifacts, uploadedArtifacts,
+  }), [history, stream, liveTools, announcedArtifacts, approvals, failureMessage, id, showArtifacts, uploadedArtifacts]);
   const rowIndexes = useMemo(() => new Map(rows.map((row, index) => [row.key, index])), [rows]);
   const [indexedRows, setIndexedRows] = useState({ rows, history, firstIndex: initialFirstIndex });
   const firstIndex = indexedRows.firstIndex;
@@ -403,13 +416,17 @@ const TimelineItem = memo(function TimelineItem({ row, spacing, connectTool, too
 
 function renderRow(row: TimelineRow, connectTool: boolean, toolProps: ToolRowsProps, focusedApprovals: Set<string>) {
   switch (row.kind) {
-    case "message": return <CommittedMessage message={row.message} />;
+    case "message": return <CommittedMessage message={row.message} attachments={row.attachments} />;
     case "process": return <TurnProcessBlock row={row} toolProps={toolProps} />;
     case "tool": return <ToolCallCard tool={row.tool} messageSeq={row.messageSeq} connectBottom={connectTool} {...toolProps} />;
     case "liveTool": return <ToolCallCard live={row.tool} connectBottom={connectTool} {...toolProps} />;
     case "artifact": return <ArtifactCard artifact={row.artifact} />;
     case "prompt": return <article className={userArticleClass}>
       <span className="sr-only">你</span>
+      {row.attachments && row.attachments.length > 0 &&
+        <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="消息附件">
+          {row.attachments.map(artifact => <UserAttachmentCard key={artifact.artifact_id} artifact={artifact} />)}
+        </div>}
       <div className={userBubbleClass}>
         <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{displayText(row.content)}</p>
       </div>
@@ -436,10 +453,17 @@ function renderRow(row: TimelineRow, connectTool: boolean, toolProps: ToolRowsPr
   }
 }
 
-const CommittedMessage = memo(function CommittedMessage({ message }: { message: Message }) {
+const CommittedMessage = memo(function CommittedMessage({ message, attachments }: {
+  message: Message;
+  attachments?: readonly (Parameters<typeof UserAttachmentCard>[0]["artifact"])[];
+}) {
   if (message.role === "user") {
     return <article className={userArticleClass} data-message-seq={message.seq}>
       <span className="sr-only">你</span>
+      {attachments && attachments.length > 0 &&
+        <div className="flex max-w-full flex-wrap justify-end gap-1.5" aria-label="消息附件">
+          {attachments.map(artifact => <UserAttachmentCard key={artifact.artifact_id} artifact={artifact} />)}
+        </div>}
       <div className={userBubbleClass}>
         <p className="whitespace-pre-wrap wrap-anywhere leading-relaxed">{displayText(message.content)}</p>
       </div>

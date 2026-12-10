@@ -276,3 +276,72 @@ test("就绪事件在工具结果到达前展示当前会话的附件，删除�
   expect(screen.queryByRole("img")).not.toBeInTheDocument();
   expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:artifact-preview");
 });
+
+test("不同文档类型展示差异化类别与类型徽章，用户已发送的上传附件在时间线消息气泡旁展示缩略图与点击预览", async () => {
+  const user = userEvent.setup();
+  const { sdk, patch, fetchBlob } = artifactSDK();
+  const openPreview = vi.fn<(artifact: ArtifactRef) => void>();
+
+  const uploadedPhoto: ArtifactRef = {
+    ...artifact, artifact_id: "art_userphoto", direction: "face_to_hand",
+    filename: "screen.png", title: undefined, hand_id: undefined,
+    media_type: "image/png", previewable: true, created_at: "2026-12-08T10:18:00Z",
+  };
+  const uploadedDoc: ArtifactRef = {
+    ...artifact, artifact_id: "art_usercsv", direction: "face_to_hand",
+    filename: "dataset.csv", title: undefined, hand_id: undefined,
+    media_type: "text/csv", previewable: false, created_at: "2026-12-08T10:18:05Z",
+  };
+  const pendingUnsent: ArtifactRef = {
+    ...artifact, artifact_id: "art_unsent", direction: "face_to_hand",
+    filename: "draft-only.json", title: undefined, hand_id: undefined,
+    media_type: "application/json", previewable: false, created_at: "2026-12-08T10:18:10Z",
+  };
+  const pdfDeliverable: ArtifactRef = {
+    ...artifact, artifact_id: "art_pdf", direction: "hand_to_face",
+    filename: "report.pdf", media_type: "application/pdf", previewable: false,
+  };
+
+  fetchBlob.mockResolvedValue(imageDownload(uploadedPhoto));
+  patch({
+    artifacts: {
+      [uploadedPhoto.artifact_id]: { artifact: uploadedPhoto, conversationId: "conv-1", status: "ready" },
+      [uploadedDoc.artifact_id]: { artifact: uploadedDoc, conversationId: "conv-1", status: "ready" },
+      [pendingUnsent.artifact_id]: { artifact: pendingUnsent, conversationId: "conv-1", status: "ready" },
+      [pdfDeliverable.artifact_id]: { artifact: pdfDeliverable, conversationId: "conv-1", status: "ready", announced: true },
+    },
+    timelines: {
+      "conv-1": {
+        ...emptyTimeline,
+        messages: [
+          { id: 1, seq: 1, role: "user", content: "请核对截图和表格", created_at: phaseNow },
+          { id: 2, seq: 2, role: "assistant", content: "已生成 PDF 报告。", created_at: phaseNow },
+        ],
+      },
+    },
+  });
+
+  render(workbench(sdk, <MessageTimeline state={sdk.getState()} onError={vi.fn()}
+    pendingAttachmentIds={new Set([pendingUnsent.artifact_id])} />, openPreview));
+
+  // Unsent composer attachment stays out of the timeline.
+  expect(screen.queryByText("draft-only.json")).not.toBeInTheDocument();
+
+  // User message displays both the uploaded bitmap thumbnail and the CSV document chip with distinct categories.
+  const photoBtn = await screen.findByRole("button", { name: "预览附件 screen.png" });
+  expect(photoBtn).toHaveAttribute("data-file-category", "bitmap");
+  expect(within(photoBtn).getByRole("img", { name: "screen.png" })).toHaveAttribute("src", "blob:artifact-preview");
+
+  const csvBtn = screen.getByRole("button", { name: "预览附件 dataset.csv" });
+  expect(csvBtn).toHaveAttribute("data-file-category", "spreadsheet");
+  expect(within(csvBtn).getByText("CSV")).toBeVisible();
+
+  // Assistant ArtifactCard displays distinct PDF category & badge.
+  const pdfCard = screen.getByText("report.pdf").closest("article");
+  expect(pdfCard).toHaveAttribute("data-file-category", "pdf");
+  expect(within(pdfCard!).getByText("PDF")).toBeVisible();
+
+  await user.click(photoBtn);
+  await user.click(csvBtn);
+  expect(openPreview.mock.calls).toEqual([[uploadedPhoto], [uploadedDoc]]);
+});

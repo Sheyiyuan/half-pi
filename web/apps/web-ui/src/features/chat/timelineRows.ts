@@ -9,12 +9,12 @@ type ChatStream = NonNullable<Timeline["stream"]>;
 
 type Row = { key: string };
 type CommittedRow = Row & (
-  | { kind: "message"; message: Message }
+  | { kind: "message"; message: Message; attachments?: readonly ArtifactRef[] }
   | { kind: "tool"; tool: Tool; messageSeq?: number }
 );
 type LiveToolRow = Row & { kind: "liveTool"; tool: LiveTool };
 type LeafRow = CommittedRow | LiveToolRow | Row & (
-  | { kind: "prompt"; content: string; requestId?: string }
+  | { kind: "prompt"; content: string; requestId?: string; attachments?: readonly ArtifactRef[] }
   | { kind: "response"; response: ChatStream["responses"][number]; timing?: { startedAt?: number; endedAt?: number } }
   | { kind: "approval"; id: string; first: boolean }
   | { kind: "artifact"; artifact: ArtifactRef }
@@ -41,6 +41,7 @@ export type TimelineRow = LeafRow | ProcessRow;
 export interface TimelineGroupingOptions {
   readonly conversationId?: string;
   readonly showArtifacts?: boolean;
+  readonly uploadedArtifacts?: readonly ArtifactRef[];
 }
 
 export function committedHistory(messages: Timeline["messages"] = [], tools: Timeline["toolHistory"] = []) {
@@ -102,14 +103,23 @@ export function uncommittedToolRows(toolHistory: Timeline["toolHistory"] = [], l
 
 function buildLeafRows(history: ReturnType<typeof committedHistory>, stream: ChatStream | undefined,
   liveTools: LiveToolRow[], artifacts: ArtifactRef[], approvals: readonly Pick<ApprovalRequest, "approval_id">[],
-  failure: string | false | undefined): LeafRow[] {
+  failure: string | false | undefined, uploadedArtifacts: readonly ArtifactRef[] = []): LeafRow[] {
   const { messages, messageOffsets } = history;
   const pending = stream?.request;
   const sameRequest = (message: Message) => Boolean(message.request_id &&
     (message.request_id === stream?.requestId || message.request_id === stream?.chatId));
-  const initialUserCommitted = pending && messages.some(message => message.role === "user" && sameRequest(message) &&
+  const initialUserMessage = pending ? messages.find(message => message.role === "user" && sameRequest(message) &&
     !stream.appliedSteers?.some(steer => steer.messageSeq === message.seq) &&
-    (stream.historyBase === undefined ? message.content === pending.content : message.seq <= stream.historyBase + 1));
+    (stream.historyBase === undefined ? message.content === pending.content : message.seq <= stream.historyBase + 1)) : undefined;
+  const initialUserCommitted = Boolean(initialUserMessage);
+  const uploadsById = new Map(uploadedArtifacts.map(artifact => [artifact.artifact_id, artifact]));
+  const claimedUploads = new Set<string>();
+  const streamUploads = (pending?.artifact_ids ?? []).flatMap(artifactId => {
+    const ref = uploadsById.get(artifactId);
+    if (!ref) return [];
+    claimedUploads.add(artifactId);
+    return [ref];
+  });
   const committedResponses = stream ? messages.filter(message => message.role === "assistant" && sameRequest(message)).length : 0;
   const liveResponses = stream?.responses.filter(response => response.response_index > committedResponses) ?? [];
   const responseRows = (responses: ChatStream["responses"]): LeafRow[] => responses.flatMap(response =>
@@ -129,7 +139,10 @@ function buildLeafRows(history: ReturnType<typeof committedHistory>, stream: Cha
   if (pending && !initialUserCommitted) {
     const firstTurnMessage = messages.find(sameRequest);
     insertAt((firstTurnMessage && messageOffsets.get(firstTurnMessage.seq)) ?? end,
-      [{ kind: "prompt", key: `prompt:${stream?.requestId}`, content: pending.content, requestId: stream?.requestId }]);
+      [{
+        kind: "prompt", key: `prompt:${stream?.requestId}`, content: pending.content, requestId: stream?.requestId,
+        ...(streamUploads.length ? { attachments: streamUploads } : {}),
+      }]);
   }
   let responseCursor = 0;
   const steers = stream?.appliedSteers ?? [];
@@ -150,6 +163,25 @@ function buildLeafRows(history: ReturnType<typeof committedHistory>, stream: Cha
       rows.push(row);
     });
     rows.push(...(insertedRows.get(end) ?? []));
+  }
+  if (uploadedArtifacts.length > 0) {
+    const remaining = uploadedArtifacts
+      .filter(artifact => !claimedUploads.has(artifact.artifact_id))
+      .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
+    let uploadCursor = 0;
+    for (let index = 0; index < rows.length; index++) {
+      const row = rows[index]!;
+      if (row.kind !== "message" || row.message.role !== "user") continue;
+      const direct = initialUserMessage?.seq === row.message.seq ? streamUploads : [];
+      const matched: ArtifactRef[] = [...direct];
+      const msgTime = Date.parse(row.message.created_at);
+      while (remaining[uploadCursor] && Date.parse(remaining[uploadCursor]!.created_at) <= msgTime) {
+        matched.push(remaining[uploadCursor++]!);
+      }
+      if (matched.length > 0) {
+        rows[index] = { ...row, attachments: matched };
+      }
+    }
   }
   if (!steers.length) rows.push(...liveTools);
   rows.push(...responseRows(liveResponses.slice(responseCursor)));
@@ -182,7 +214,7 @@ export function timelineRows(
   liveTools: LiveToolRow[], artifacts: ArtifactRef[], approvals: readonly Pick<ApprovalRequest, "approval_id">[],
   failure: string | false | undefined, options: TimelineGroupingOptions = {},
 ): TimelineRow[] {
-  const leafRows = buildLeafRows(history, stream, liveTools, artifacts, approvals, failure);
+  const leafRows = buildLeafRows(history, stream, liveTools, artifacts, approvals, failure, options.uploadedArtifacts);
   const { conversationId, showArtifacts = Boolean(conversationId) } = options;
   const output: TimelineRow[] = [];
   const requestOrdinals = new Map<string, number>();

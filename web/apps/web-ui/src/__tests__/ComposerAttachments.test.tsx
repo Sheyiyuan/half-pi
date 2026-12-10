@@ -212,3 +212,98 @@ test("拦截超出 maxArtifactBytes、HTTP 413 与超过 16 个文件的限制",
   expect(screen.getByText(/单次最多附加 16 个文件/)).toBeVisible();
   expect(screen.getByRole("button", { name: "添加附件" })).toBeDisabled();
 });
+
+test("输入栏显示位图本地缩略图与差异化文档类型徽章，支持点击打开预览并在移除/发送/卸载时释放 ObjectURL", async () => {
+  const user = userEvent.setup();
+  let urlSeq = 0;
+  const createObjectURL = vi.fn<(blob: Blob) => string>(() => `blob:local-${++urlSeq}`);
+  const revokeObjectURL = vi.fn<(url: string) => void>();
+  vi.stubGlobal("URL", class extends URL {
+    static createObjectURL = createObjectURL;
+    static revokeObjectURL = revokeObjectURL;
+  });
+
+  try {
+    let uploadIndex = 0;
+    const upload = vi.fn<FaceWebSDK["artifacts"]["upload"]>(async (conversationId, file) => {
+      const blob = file instanceof Blob ? file : file.blob;
+      const name = file instanceof Blob ? file.name : file.filename;
+      const mediaType = blob.type || "application/octet-stream";
+      const previewable = ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mediaType);
+      return {
+        ...uploadedRef(++uploadIndex, conversationId, name, blob.size),
+        media_type: mediaType,
+        previewable,
+      };
+    });
+    const fetchBlob = vi.fn<FaceWebSDK["artifacts"]["fetchBlob"]>(async () => ({
+      blob: new Blob(["print('ok')\n"], { type: "application/octet-stream" }),
+      filename: "analyze.py",
+      mediaType: "text/x-python",
+      sha256: "cd".repeat(32),
+    }));
+    const send = vi.fn<FaceWebSDK["chat"]["send"]>(async () => ({ request_id: "sent", status: "succeeded" }));
+    const { sdk } = sdkFixture({
+      ...phaseOnline,
+      capabilities: capabilitiesWithArtifacts(undefined, 4096),
+      timelines: { [phaseConversation.conversation_id]: emptyTimeline },
+      drafts: { [phaseConversation.conversation_id]: { text: "检查图片与脚本" } },
+    });
+
+    const { container, unmount } = render(<App sdk={{
+      ...sdk,
+      artifacts: { ...sdk.artifacts, upload, fetchBlob },
+      chat: { ...sdk.chat, send },
+    }} />);
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(fileInput, [
+      new File([Uint8Array.of(1, 2, 3)], "chart.png", { type: "image/png" }),
+      new File(["print('ok')\n"], "analyze.py", { type: "text/x-python" }),
+      new File(["a,b\n1,2\n"], "metrics.csv", { type: "text/csv" }),
+      new File(["<svg/>"], "danger.svg", { type: "image/svg+xml" }),
+    ]);
+
+    const list = screen.getByRole("list", { name: "已添加附件" });
+    // Safe bitmap gets a local ObjectURL thumbnail; SVG does NOT get an inline <img> thumbnail.
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+    const pngImg = within(list).getByRole("img", { name: "chart.png" });
+    expect(pngImg).toHaveAttribute("src", "blob:local-1");
+    expect(within(list).queryByRole("img", { name: "danger.svg" })).toBeNull();
+
+    // Distinct semantic file-type categories & badges.
+    expect(pngImg.closest("li")).toHaveAttribute("data-file-category", "bitmap");
+    expect(within(list).getByText("PNG")).toBeVisible();
+    expect(within(list).getByText("analyze.py").closest("li")).toHaveAttribute("data-file-category", "code");
+    expect(within(list).getByText("PY")).toBeVisible();
+    expect(within(list).getByText("metrics.csv").closest("li")).toHaveAttribute("data-file-category", "spreadsheet");
+    expect(within(list).getByText("CSV")).toBeVisible();
+    expect(within(list).getByText("danger.svg").closest("li")).toHaveAttribute("data-file-category", "svg");
+    expect(within(list).getByText("SVG")).toBeVisible();
+
+    // Wait for upload to complete, then click ready chip to open ArtifactPreviewPanel.
+    const previewChip = await within(list).findByRole("button", { name: "预览附件 analyze.py" });
+    await user.click(previewChip);
+    expect(await screen.findByLabelText("文件预览")).toBeVisible();
+    await user.keyboard("{Escape}");
+
+    // 1. Removing chart.png immediately revokes blob:local-1.
+    await user.click(screen.getByRole("button", { name: "移除附件 chart.png" }));
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:local-1");
+
+    // 2. Attach photo.jpg -> send -> revokes blob:local-2 on accepted send.
+    await user.upload(fileInput, new File([Uint8Array.of(9, 8)], "photo.jpg", { type: "image/jpeg" }));
+    await within(list).findByRole("button", { name: "预览附件 photo.jpg" });
+    expect(createObjectURL).toHaveBeenCalledTimes(2);
+    await user.click(screen.getByRole("button", { name: "发送" }));
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:local-2");
+
+    // 3. Attach unmount.webp -> unmount -> revokes blob:local-3.
+    await user.upload(fileInput, new File([Uint8Array.of(7, 7)], "unmount.webp", { type: "image/webp" }));
+    expect(createObjectURL).toHaveBeenCalledTimes(3);
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith("blob:local-3");
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
