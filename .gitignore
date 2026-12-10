@@ -46,3 +46,6 @@ node_modules/
 /wiki/dist/
 /web/packages/*/dist/
 /web/apps/*/dist/
+
+# Vite cache
+.vite/

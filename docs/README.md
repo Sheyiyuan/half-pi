@@ -28,7 +28,8 @@
 | [`tool-suite-redesign.md`](tool-suite-redesign.md) | 演进规格：10 原语精简工具套组、先读后写守卫、Codex 风格交互终端与提示词重构（Phase 1–5a 已落地，Phase 5b Hand OS 沙箱待实施） |
 | [`agent-toolkit-benchmark.md`](agent-toolkit-benchmark.md) | 横评调研：Claude Code、Codex CLI、DSH 与 Antigravity 工具包及系统提示词深度对比与 Half-Pi 体检 |
 | [`agent-runtime-reference.md`](agent-runtime-reference.md) | Agent 运行时工程模式、常见故障与 Half-Pi 落地优先级 |
-| [`artifact-transfer-design.md`](artifact-transfer-design.md) | 尚未实现的设计提案：Hand ↔ Mind ↔ Face 文件传输（Artifact 中转）架构、gRPC 分块流、鉴权二进制下载与安全预览规格 |
+| [`artifact-transfer-design.md`](artifact-transfer-design.md) | 演进规格：Hand ↔ Mind ↔ Face 文件传输（Artifact 中转）架构、gRPC 分块流、鉴权二进制下载与安全预览（Phase 1–2 已落地） |
+| [`secret-vault-design.md`](secret-vault-design.md) | 尚未实现的设计提案：Mind 密钥保险箱（Secret Vault）、句柄注入、双向输出脱敏与 Phase 2 HTTP 代理注入架构 |
 
 ## 维护约定
 
