@@ -92,6 +92,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	}
 	turnReasoning := make(map[int]llm.Message)
 	ctx = context.WithValue(ctx, turnReasoningKey{}, turnReasoning)
+	ctx = withTurnVisionCache(ctx)
 	ctx = c.withToolOutputState(ctx)
 	outputState := toolOutputState(ctx)
 	requestID := requestctx.RequestID(ctx)
@@ -538,7 +539,7 @@ func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta
 	tools := toolsToDefs(c.Catalog().Tools())
 	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: c.visibleModelTools(ctx, tools)}
 	historyReports, historyDigest := c.projectHistoricalReports(ctx, req.Messages)
-	if err := projectAttachedArtifacts(ctx, req.Messages); err != nil {
+	if err := c.projectAttachedArtifacts(ctx, req.Messages); err != nil {
 		return nil, modelReportContext{}, err
 	}
 	llm.MaterializeContextBlocks(req.Messages)
@@ -727,6 +728,7 @@ func cloneMessages(source []llm.Message) []llm.Message {
 	for i := range clone {
 		clone[i].ToolCalls = append([]llm.ToolCall(nil), source[i].ToolCalls...)
 		clone[i].ReasoningBlocks = slices.Clone(source[i].ReasoningBlocks)
+		clone[i].Images = slices.Clone(source[i].Images)
 	}
 	return clone
 }
@@ -760,6 +762,7 @@ func validateModelRequest(request *llm.LLMRequest) error {
 	if len(request.Messages) > maxMessages || len(request.Tools) > maxTools {
 		return fmt.Errorf("model request exceeds item limits")
 	}
+	var totalImageBytes int
 	for _, message := range request.Messages {
 		switch message.Role {
 		case llm.RoleSystem, llm.RoleUser, llm.RoleAssistant, llm.RoleTool:
@@ -773,6 +776,20 @@ func validateModelRequest(request *llm.LLMRequest) error {
 		}
 		if message.ContextBlocks != "" || !utf8.ValidString(message.Content) || len(message.Content) > limit {
 			return fmt.Errorf("model request contains invalid message content")
+		}
+		if len(message.Images) > 0 {
+			if message.Role != llm.RoleUser {
+				return fmt.Errorf("model request contains images on non-user message")
+			}
+			for _, img := range message.Images {
+				if !isSupportedVisionMediaType(img.MediaType) || img.Base64Data == "" {
+					return fmt.Errorf("model request contains invalid image attachment")
+				}
+				totalImageBytes += len(img.Base64Data)
+			}
+			if totalImageBytes > maxModelImageBase64Bytes {
+				return fmt.Errorf("model request image payload exceeds %d bytes", maxModelImageBase64Bytes)
+			}
 		}
 		total += len(message.Content) + len(message.ReasoningContent) + len(message.ReasoningSignature)
 		for _, block := range message.ReasoningBlocks {

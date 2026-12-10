@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/modelregistry"
@@ -55,6 +56,16 @@ func (c *Core) modelConfig(ctx context.Context) (compact.RuntimeConfig, string, 
 	c.stateMu.RLock()
 	defer c.stateMu.RUnlock()
 	return c.compactRuntime, c.providerID, c.modelID
+}
+
+func (c *Core) modelSupportsVision(ctx context.Context) bool {
+	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
+		return model.resolution.SupportsVision
+	}
+	c.stateMu.RLock()
+	providerID, modelID := c.providerID, c.modelID
+	c.stateMu.RUnlock()
+	return modelregistry.SupportsVision(protocol.FaceModelView{ID: modelID, Name: modelID, Provider: providerID})
 }
 
 func selectTurnReasoning(messages []llm.Message) {

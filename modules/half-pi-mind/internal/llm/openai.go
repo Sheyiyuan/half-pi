@@ -38,9 +38,19 @@ type openaiStreamOptions struct {
 type openaiMessage struct {
 	ReasoningContent string           `json:"reasoning_content,omitempty"`
 	Role             string           `json:"role"`
-	Content          string           `json:"content"`
+	Content          any              `json:"content"`
 	ToolCallID       string           `json:"tool_call_id,omitempty"`
 	ToolCalls        []openaiToolCall `json:"tool_calls,omitempty"`
+}
+
+type openaiContentPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openaiImageURL `json:"image_url,omitempty"`
+}
+
+type openaiImageURL struct {
+	URL string `json:"url"`
 }
 
 type openaiTool struct {
@@ -335,6 +345,19 @@ func (p *openaiProvider) buildRequestBody(req *LLMRequest) *openaiRequestBody {
 		om := openaiMessage{
 			Role:    string(msg.Role),
 			Content: msg.Content,
+		}
+		if msg.Role == RoleUser && len(msg.Images) > 0 {
+			parts := make([]openaiContentPart, 0, len(msg.Images)+1)
+			if msg.Content != "" {
+				parts = append(parts, openaiContentPart{Type: "text", Text: msg.Content})
+			}
+			for _, img := range msg.Images {
+				parts = append(parts, openaiContentPart{
+					Type:     "image_url",
+					ImageURL: &openaiImageURL{URL: "data:" + img.MediaType + ";base64," + img.Base64Data},
+				})
+			}
+			om.Content = parts
 		}
 		if msg.Role == RoleAssistant && i >= turn {
 			om.ReasoningContent = msg.ReasoningContent

@@ -28,8 +28,14 @@ type geminiPart struct {
 	Thought          bool                    `json:"thought,omitempty"`
 	ThoughtSignature string                  `json:"thoughtSignature,omitempty"`
 	Text             string                  `json:"text,omitempty"`
+	InlineData       *geminiInlineData       `json:"inlineData,omitempty"`
 	FunctionCall     *geminiFunctionCall     `json:"functionCall,omitempty"`
 	FunctionResponse *geminiFunctionResponse `json:"functionResponse,omitempty"`
+}
+
+type geminiInlineData struct {
+	MimeType string `json:"mimeType"`
+	Data     string `json:"data"`
 }
 
 type geminiFunctionCall struct {
@@ -304,7 +310,21 @@ func (p *geminiProvider) buildRequestBody(req *LLMRequest) *geminiRequestBody {
 			})
 
 		default:
-			parts = append(parts, geminiPart{Text: msg.Content})
+			if msg.Role == RoleUser && len(msg.Images) > 0 {
+				if msg.Content != "" {
+					parts = append(parts, geminiPart{Text: msg.Content})
+				}
+				for _, img := range msg.Images {
+					parts = append(parts, geminiPart{
+						InlineData: &geminiInlineData{
+							MimeType: img.MediaType,
+							Data:     img.Base64Data,
+						},
+					})
+				}
+			} else {
+				parts = append(parts, geminiPart{Text: msg.Content})
+			}
 		}
 
 		if len(parts) > 0 {

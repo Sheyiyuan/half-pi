@@ -33,6 +33,7 @@ type Resolved struct {
 	Provider        llm.Provider
 	ContextWindow   int
 	ReasoningEffort string
+	SupportsVision  bool
 }
 
 // Registry 为每次 Chat 读取 SQLite，并保留脚本提供商的有状态 fixture。
@@ -92,7 +93,7 @@ func (r *Registry) Default(ctx context.Context) (protocol.FaceModelView, error) 
 // ResolveModel 解析指定模型的提供商；空 ID 使用工作区默认模型。
 func (r *Registry) ResolveModel(ctx context.Context, modelID string) (Resolved, error) {
 	model, provider, err := r.db.ResolveLLMModel(ctx, modelID)
-	resolved := Resolved{Model: model, ContextWindow: model.ContextWindow}
+	resolved := Resolved{Model: model, ContextWindow: model.ContextWindow, SupportsVision: SupportsVision(model)}
 	if err != nil {
 		return resolved, err
 	}
@@ -109,7 +110,7 @@ func (r *Registry) Resolve(ctx context.Context, sessionID string, requireProvide
 	if err != nil {
 		return Resolved{}, fmt.Errorf("resolve conversation model: %w", err)
 	}
-	resolved := Resolved{Model: model, ContextWindow: model.ContextWindow}
+	resolved := Resolved{Model: model, ContextWindow: model.ContextWindow, SupportsVision: SupportsVision(model)}
 	if settings.ContextWindow > 0 && (model.ContextWindow == 0 || settings.ContextWindow <= model.ContextWindow) {
 		resolved.ContextWindow = settings.ContextWindow
 	}

@@ -39,16 +39,23 @@ type anthropicMessage struct {
 }
 
 type anthropicBlock struct {
-	Thinking  *string        `json:"thinking,omitempty"`
-	Data      string         `json:"data,omitempty"`
-	Signature string         `json:"signature,omitempty"`
-	Type      string         `json:"type"`
-	Text      string         `json:"text,omitempty"`
-	ID        string         `json:"id,omitempty"`
-	Name      string         `json:"name,omitempty"`
-	Input     map[string]any `json:"input,omitempty"`
-	ToolUseID string         `json:"tool_use_id,omitempty"`
-	Content   string         `json:"content,omitempty"`
+	Thinking  *string               `json:"thinking,omitempty"`
+	Data      string                `json:"data,omitempty"`
+	Signature string                `json:"signature,omitempty"`
+	Type      string                `json:"type"`
+	Text      string                `json:"text,omitempty"`
+	Source    *anthropicImageSource `json:"source,omitempty"`
+	ID        string                `json:"id,omitempty"`
+	Name      string                `json:"name,omitempty"`
+	Input     map[string]any        `json:"input,omitempty"`
+	ToolUseID string                `json:"tool_use_id,omitempty"`
+	Content   string                `json:"content,omitempty"`
+}
+
+type anthropicImageSource struct {
+	Type      string `json:"type"`
+	MediaType string `json:"media_type"`
+	Data      string `json:"data"`
 }
 
 type anthropicTool struct {
@@ -414,10 +421,29 @@ func (p *anthropicProvider) buildRequestBody(req *LLMRequest) *anthropicRequestB
 			i--
 
 		default:
-			blocks = append(blocks, anthropicBlock{
-				Type: "text",
-				Text: msg.Content,
-			})
+			if msg.Role == RoleUser && len(msg.Images) > 0 {
+				if msg.Content != "" {
+					blocks = append(blocks, anthropicBlock{
+						Type: "text",
+						Text: msg.Content,
+					})
+				}
+				for _, img := range msg.Images {
+					blocks = append(blocks, anthropicBlock{
+						Type: "image",
+						Source: &anthropicImageSource{
+							Type:      "base64",
+							MediaType: img.MediaType,
+							Data:      img.Base64Data,
+						},
+					})
+				}
+			} else {
+				blocks = append(blocks, anthropicBlock{
+					Type: "text",
+					Text: msg.Content,
+				})
+			}
 		}
 
 		if len(blocks) > 0 {
