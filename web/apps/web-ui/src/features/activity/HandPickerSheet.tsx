@@ -15,6 +15,7 @@ import {
   listProjectWorkspaces,
   resolveActiveWorkspace,
   resolveConversationProjectId,
+  useHiddenDefaultWorkspaces,
   type HandWorkspaceEntry,
   type ProjectWorkspaceEntry,
 } from "./workspaceModel";
@@ -24,8 +25,6 @@ export interface WorkspacePickerSheetProps {
   anchor: HTMLElement | null;
   onClose: () => void;
   draftProjectId?: string;
-  preferredWorkspaceKey?: string;
-  onSelectWorkspaceKey?: (key?: string) => void;
   onSelectDraftProject?: (projectId?: string) => void;
   onOpenProjects?: () => void;
 }
@@ -35,8 +34,6 @@ export function WorkspacePickerSheet({
   anchor,
   onClose,
   draftProjectId,
-  preferredWorkspaceKey,
-  onSelectWorkspaceKey,
   onSelectDraftProject,
   onOpenProjects,
 }: WorkspacePickerSheetProps) {
@@ -63,8 +60,6 @@ export function WorkspacePickerSheet({
         onBrowse={() => setBrowse(true)}
         onOpenProjects={handleOpenProjects}
         draftProjectId={draftProjectId}
-        preferredWorkspaceKey={preferredWorkspaceKey}
-        onSelectWorkspaceKey={onSelectWorkspaceKey}
         onSelectDraftProject={onSelectDraftProject}
       />;
 
@@ -83,7 +78,7 @@ export function WorkspacePickerSheet({
       <div className="fixed inset-0 z-40 bg-transparent" aria-hidden="true" />
     </DialogPortal>
     <DialogContent aria-label={browse ? "设备" : "切换工作区"} container={container} showOverlay={false} onCloseAutoFocus={restoreFocus}
-      className={cn("right-3 top-[58px] left-auto flex w-[min(392px,calc(100%-24px))] flex-col translate-x-0 translate-y-0 p-0", panelClass)}
+      className={cn("right-3 top-[58px] left-auto flex w-[min(412px,calc(100%-24px))] flex-col translate-x-0 translate-y-0 p-0", panelClass)}
       style={bounds ? {
         top: bounds.bottom + 6,
         right: Math.max(12, window.innerWidth - bounds.right),
@@ -101,21 +96,18 @@ function WorkspacePickerView({
   onBrowse,
   onOpenProjects,
   draftProjectId,
-  preferredWorkspaceKey,
-  onSelectWorkspaceKey,
   onSelectDraftProject,
 }: {
   onClose: () => void;
   onBrowse: () => void;
   onOpenProjects?: () => void;
   draftProjectId?: string;
-  preferredWorkspaceKey?: string;
-  onSelectWorkspaceKey?: (key?: string) => void;
   onSelectDraftProject?: (projectId?: string) => void;
 }) {
   const sdk = useSDK();
   const state = useFaceState();
   const selection = useOperation();
+  const { hiddenHandIds } = useHiddenDefaultWorkspaces(state);
   const { id, isDraftNew } = state.selection;
   const conversationId = isDraftNew ? undefined : id;
   const allowed = can(state, "face:hands:read");
@@ -130,23 +122,23 @@ function WorkspacePickerView({
     : undefined;
   const currentProjectId = resolveConversationProjectId(state, draftProjectId);
   const currentWorkspaceDir = conversationId ? state.conversationSettings[conversationId]?.active_workspace_dir || "" : "";
-  const active = resolveActiveWorkspace(state, { draftProjectId, preferredWorkspaceKey });
+  const active = resolveActiveWorkspace(state, { draftProjectId });
   const projectWorkspaces = listProjectWorkspaces(state);
-  const handWorkspaces = listHandWorkspaces(state);
+  const handWorkspaces = listHandWorkspaces(state, { hiddenHandIds });
   const switching = Boolean(conversationId && state.handSelections[conversationId]) || selection.busy;
   const usable = ready(state);
 
   function selectProjectWorkspace(entry: ProjectWorkspaceEntry) {
     if (isDraftNew) {
       onSelectDraftProject?.(entry.projectId);
-      onSelectWorkspaceKey?.(entry.key);
       return;
     }
     if (!conversationId) return;
-    const targetDir = entry.workDir ?? "";
+    const targetHand = entry.targetHandId;
+    const targetDir = entry.targetWorkDir ?? "";
     void selection.run(async () => {
-      if (entry.handId !== currentHand) {
-        await sdk.hands.select(conversationId, entry.handId);
+      if (targetHand !== currentHand && selectHandAllowed && state.hands[targetHand]?.connected === true) {
+        await sdk.hands.select(conversationId, targetHand);
       }
       if (canSyncProject && (currentProjectId !== entry.projectId || currentWorkspaceDir !== targetDir)) {
         await sdk.models.setConversationSettings(conversationId, {
@@ -154,7 +146,6 @@ function WorkspacePickerView({
           active_workspace_dir: targetDir,
         });
       }
-      onSelectWorkspaceKey?.(entry.key);
     }, code => code === "busy"
       ? "对话正在运行，当前工作区已保留。请在回复结束后切换。"
       : errorMessage(code));
@@ -164,7 +155,6 @@ function WorkspacePickerView({
     if (isDraftNew) {
       if (draftProjectId && onSelectDraftProject) {
         onSelectDraftProject(undefined);
-        onSelectWorkspaceKey?.(undefined);
       }
       return;
     }
@@ -179,7 +169,6 @@ function WorkspacePickerView({
           ...(currentWorkspaceDir ? { active_workspace_dir: "" } : {}),
         });
       }
-      onSelectWorkspaceKey?.(undefined);
     }, code => code === "busy"
       ? "对话正在运行，当前工作区已保留。请在回复结束后切换。"
       : errorMessage(code));
@@ -215,43 +204,57 @@ function WorkspacePickerView({
         <h3 className="!mt-0 px-0.5 text-[11px] font-semibold tracking-wide text-hp-text-muted">项目工作区</h3>
         <ul aria-label="项目工作区" className="m-0 grid list-none gap-1.5 p-0">
           {projectWorkspaces.map(entry => {
-            const isCurrent = active.kind === "project" && active.workspaceKey === entry.key;
-            const handSwitchable = entry.handId === currentHand
+            const isCurrent = active.kind === "project" && active.projectId === entry.projectId;
+            const handSwitchable = entry.targetHandId === currentHand
               ? Boolean(canSyncProject || currentProjectId === entry.projectId)
-              : Boolean(selectHandAllowed && entry.online);
+              : Boolean(selectHandAllowed && entry.hasOnlineHand);
             const selectable = !isCurrent && (isDraftNew ? Boolean(onSelectDraftProject) : handSwitchable);
-            const safeHand = displayText(entry.handId);
-            const label = `切换到项目工作区 ${entry.projectName}${entry.workspaceLabel ? ` (${entry.workspaceLabel})` : ""} · ${safeHand}`;
-            return <li key={entry.key} className="min-w-0">
+            const statusText = entry.distinctHandCount > 1
+              ? (entry.onlineHandCount === 0 ? "离线" : `${entry.onlineHandCount}/${entry.distinctHandCount} 在线`)
+              : (entry.hasOnlineHand ? "在线" : "离线");
+            const statusVariant = entry.onlineHandCount === 0
+              ? "warning"
+              : entry.onlineHandCount === entry.distinctHandCount
+                ? "success"
+                : "secondary";
+
+            return <li key={entry.projectId} className="min-w-0">
               <WorkspaceEntryRow
                 selectable={selectable}
                 current={isCurrent}
                 disabled={!usable || switching}
-                ariaLabel={label}
+                ariaLabel={`切换到项目工作区 ${entry.projectName}`}
                 onSelect={() => selectProjectWorkspace(entry)}
               >
                 <FolderGit2 size={15} className={cn("mt-0.5 shrink-0", isCurrent ? "text-hp-accent-text" : "text-hp-text-secondary")} aria-hidden="true" />
-                <span className="grid min-w-0 flex-1 gap-0.5">
+                <span className="grid min-w-0 flex-1 gap-1.5">
                   <span className="flex min-w-0 items-center gap-1.5">
                     <strong className="min-w-0 truncate text-[13px] font-semibold text-foreground">{entry.projectName}</strong>
-                    {entry.workspaceLabel && <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">
-                      {entry.workspaceLabel}
-                    </Badge>}
-                    <Badge variant={entry.online ? "success" : "warning"} className="ms-auto shrink-0">
-                      {entry.online ? "在线" : "离线"}
+                    <Badge variant={statusVariant} className="ms-auto shrink-0">
+                      {statusText}
                     </Badge>
                     {isCurrent && <Check size={14} className="shrink-0 text-hp-accent-text" aria-hidden="true" />}
                   </span>
-                  <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-hp-text-secondary">
-                    <span className="shrink-0 font-medium">{safeHand}</span>
-                    {entry.workDir && <>
-                      <span aria-hidden="true">·</span>
-                      <code className="max-w-full min-w-0 truncate rounded bg-hp-code px-1 py-0.5 text-[11px] text-hp-text-secondary" title={entry.workDir}>
-                        {entry.workDir}
-                      </code>
-                    </>}
-                    {isCurrent && <span className="shrink-0 font-medium text-hp-accent-text">· 当前工作区</span>}
+                  <span className="flex min-w-0 flex-wrap items-center gap-1">
+                    {entry.bindings.map(binding => {
+                      const safeHand = displayText(binding.handId);
+                      return <span key={binding.key}
+                        className="inline-flex max-w-full min-w-0 items-center gap-1 rounded-md border border-hp-border-subtle bg-hp-sidebar px-1.5 py-0.5 text-[11px]">
+                        <span aria-label={binding.online ? "在线" : "离线"}
+                          title={`${safeHand} · ${binding.online ? "在线" : "离线"}`}
+                          className={cn("size-1.5 shrink-0 rounded-full", binding.online ? "bg-hp-success" : "bg-hp-warning")} />
+                        <span className="shrink-0 font-medium text-foreground">{safeHand}</span>
+                        {binding.isDefault && <span className="shrink-0 rounded bg-hp-accent-soft px-1 text-[9.5px] font-semibold text-hp-accent-text">
+                          默认
+                        </span>}
+                        {binding.workDir && <code className="min-w-0 truncate font-mono text-[10.5px] text-hp-text-secondary" title={binding.workDir}>
+                          {binding.workDir}
+                        </code>}
+                        {binding.label && <span className="shrink-0 text-[10px] text-hp-text-muted">[{binding.label}]</span>}
+                      </span>;
+                    })}
                   </span>
+                  {isCurrent && <span className="text-[11px] font-medium text-hp-accent-text">当前工作区</span>}
                 </span>
               </WorkspaceEntryRow>
             </li>;
@@ -267,12 +270,13 @@ function WorkspacePickerView({
           {handWorkspaces.map(entry => {
             const safeHand = displayText(entry.handId);
             const isCurrent = active.kind === "hand" && active.handId === entry.handId;
-            const isProjectUnderlyingHand = active.kind === "project" && active.handId === entry.handId;
+            const isProjectUnderlyingHand = active.kind === "project" &&
+              (entry.handId === currentHand || entry.handId === active.handId);
             const selectable = isDraftNew
               ? Boolean(draftProjectId && onSelectDraftProject)
               : entry.handId !== currentHand
                 ? Boolean(selectHandAllowed && entry.online)
-                : Boolean(isProjectUnderlyingHand && canSyncProject);
+                : Boolean(active.kind === "project" && canSyncProject);
             return <li key={entry.handId} className="min-w-0">
               <WorkspaceEntryRow
                 selectable={!isCurrent && selectable}

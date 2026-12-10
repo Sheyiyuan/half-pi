@@ -1,15 +1,28 @@
 import { FaceFeature, type FaceSDKState } from "@half-pi/face-web-sdk";
+import { useEffect, useMemo } from "react";
 import { can, displayText, supports } from "../../sdk/presentation";
+import { useUIPrefs } from "../../sdk/uiPrefs";
 
-export interface ProjectWorkspaceEntry {
+export interface ProjectWorkspaceBinding {
   readonly key: string;
-  readonly projectId: string;
-  readonly projectName: string;
-  readonly workspaceLabel?: string;
   readonly handId: string;
   readonly workDir?: string;
+  readonly label?: string;
   readonly online: boolean;
-  readonly osArch?: string;
+  readonly isDefault: boolean;
+}
+
+export interface ProjectWorkspaceEntry {
+  readonly projectId: string;
+  readonly projectName: string;
+  readonly description?: string;
+  readonly defaultHandId?: string;
+  readonly bindings: readonly ProjectWorkspaceBinding[];
+  readonly distinctHandCount: number;
+  readonly onlineHandCount: number;
+  readonly hasOnlineHand: boolean;
+  readonly targetHandId: string;
+  readonly targetWorkDir?: string;
 }
 
 export interface HandWorkspaceEntry {
@@ -24,16 +37,43 @@ export interface ActiveWorkspaceSummary {
   readonly kind: "project" | "hand" | "none";
   readonly projectId?: string;
   readonly projectName?: string;
-  readonly workspaceKey?: string;
-  readonly workspaceLabel?: string;
   readonly handId?: string;
   readonly workDir?: string;
   readonly compactDir?: string;
+  readonly distinctHandCount?: number;
   readonly online: boolean;
   readonly primaryLabel: string;
   readonly secondaryHint?: string;
   readonly statusLabel: "在线" | "离线" | "未选择";
   readonly tooltip: string;
+}
+
+const emptyHiddenSet: ReadonlySet<string> = new Set();
+
+export function useHiddenDefaultWorkspaces(state: FaceSDKState) {
+  const { prefs: { hiddenDefaultWorkspaces }, updatePrefs } = useUIPrefs();
+  const canReadHands = can(state, "face:hands:read");
+
+  useEffect(() => {
+    if (!canReadHands || hiddenDefaultWorkspaces.length === 0) return;
+    const remaining = hiddenDefaultWorkspaces.filter(id => state.hands[id]?.connected !== true);
+    if (remaining.length !== hiddenDefaultWorkspaces.length) {
+      updatePrefs({ hiddenDefaultWorkspaces: remaining });
+    }
+  }, [canReadHands, hiddenDefaultWorkspaces, state.hands, updatePrefs]);
+
+  const hiddenHandIds = useMemo(
+    () => (hiddenDefaultWorkspaces.length > 0 ? new Set(hiddenDefaultWorkspaces) : emptyHiddenSet),
+    [hiddenDefaultWorkspaces],
+  );
+
+  function hideDefaultWorkspace(handId: string) {
+    const trimmed = handId.trim();
+    if (!trimmed || state.hands[trimmed]?.connected === true || hiddenHandIds.has(trimmed)) return;
+    updatePrefs({ hiddenDefaultWorkspaces: [...hiddenDefaultWorkspaces, trimmed] });
+  }
+
+  return { hiddenHandIds, hideDefaultWorkspace };
 }
 
 export function compactWorkDir(raw?: string): string | undefined {
@@ -69,61 +109,96 @@ export function listProjectWorkspaces(state: FaceSDKState): ProjectWorkspaceEntr
   if (!supports(state, FaceFeature.Projects) || !can(state, "face:sessions:read")) return [];
   const canReadHands = can(state, "face:hands:read");
   const entries: ProjectWorkspaceEntry[] = [];
+
   for (const project of state.projects) {
     const projectName = displayText(project.name) || displayText(project.id);
-    if (project.workspaces.length > 0) {
-      project.workspaces.forEach((row, index) => {
-        const handId = row.hand_id.trim();
-        if (!handId) return;
-        const hand = canReadHands ? state.hands[handId] : undefined;
-        const workDir = row.work_dir.trim()
-          ? displayText(row.work_dir.trim())
-          : hand?.work_dir ? displayText(hand.work_dir) : undefined;
-        entries.push({
-          key: `${project.id}:${index}:${handId}:${row.work_dir}`,
-          projectId: project.id,
-          projectName,
-          workspaceLabel: row.label ? displayText(row.label) : undefined,
-          handId,
-          workDir,
-          online: hand?.connected === true,
-          osArch: hand ? displayText(`${hand.os} / ${hand.arch}`) : undefined,
-        });
-      });
-    } else if (project.default_hand_id?.trim()) {
-      const handId = project.default_hand_id.trim();
+    const defaultHandId = project.default_hand_id?.trim() || undefined;
+    const bindings: ProjectWorkspaceBinding[] = [];
+    let defaultMarked = false;
+
+    project.workspaces.forEach((row, index) => {
+      const handId = row.hand_id.trim();
+      if (!handId) return;
       const hand = canReadHands ? state.hands[handId] : undefined;
-      entries.push({
-        key: `${project.id}:default:${handId}`,
-        projectId: project.id,
-        projectName,
+      const workDir = row.work_dir.trim()
+        ? displayText(row.work_dir.trim())
+        : hand?.work_dir?.trim() ? displayText(hand.work_dir.trim()) : undefined;
+      const isDefault = Boolean(defaultHandId && handId === defaultHandId && !defaultMarked);
+      if (isDefault) defaultMarked = true;
+      bindings.push({
+        key: `${project.id}:${index}:${handId}:${row.work_dir}`,
         handId,
-        workDir: hand?.work_dir ? displayText(hand.work_dir) : undefined,
+        workDir,
+        label: row.label ? displayText(row.label) : undefined,
         online: hand?.connected === true,
-        osArch: hand ? displayText(`${hand.os} / ${hand.arch}`) : undefined,
+        isDefault,
+      });
+    });
+
+    if (defaultHandId && !bindings.some(item => item.handId === defaultHandId)) {
+      const hand = canReadHands ? state.hands[defaultHandId] : undefined;
+      bindings.unshift({
+        key: `${project.id}:default:${defaultHandId}`,
+        handId: defaultHandId,
+        workDir: hand?.work_dir?.trim() ? displayText(hand.work_dir.trim()) : undefined,
+        online: hand?.connected === true,
+        isDefault: true,
       });
     }
+
+    if (bindings.length === 0) continue;
+
+    const distinctHands = new Set(bindings.map(item => item.handId));
+    const onlineHands = new Set(bindings.filter(item => item.online).map(item => item.handId));
+    const defaultOnlineBinding = defaultHandId
+      ? bindings.find(item => item.handId === defaultHandId && item.online)
+      : undefined;
+    const firstOnlineBinding = bindings.find(item => item.online);
+    const defaultAnyBinding = defaultHandId
+      ? bindings.find(item => item.handId === defaultHandId)
+      : undefined;
+    const target = defaultOnlineBinding ?? firstOnlineBinding ?? defaultAnyBinding ?? bindings[0]!;
+
+    entries.push({
+      projectId: project.id,
+      projectName,
+      description: project.description ? displayText(project.description) : undefined,
+      defaultHandId,
+      bindings,
+      distinctHandCount: distinctHands.size,
+      onlineHandCount: onlineHands.size,
+      hasOnlineHand: onlineHands.size > 0,
+      targetHandId: target.handId,
+      targetWorkDir: target.workDir,
+    });
   }
+
   return entries;
 }
 
-export function listHandWorkspaces(state: FaceSDKState): HandWorkspaceEntry[] {
+export function listHandWorkspaces(
+  state: FaceSDKState,
+  options: { hiddenHandIds?: ReadonlySet<string> } = {},
+): HandWorkspaceEntry[] {
   if (!can(state, "face:hands:read")) return [];
-  const conversationId = state.selection.isDraftNew ? undefined : state.selection.id;
-  const selected = can(state, "face:sessions:read")
-    ? state.conversations.find(item => item.conversation_id === conversationId)?.active_hand
-    : undefined;
   const ids = new Set<string>();
   for (const [id, hand] of Object.entries(state.hands)) {
     if (hand) ids.add(id);
   }
-  if (selected) ids.add(selected);
+  if (can(state, "face:sessions:read")) {
+    for (const conversation of state.conversations) {
+      if (conversation.active_hand) ids.add(conversation.active_hand);
+    }
+  }
   if (can(state, "face:tasks:read")) {
     for (const task of Object.values(state.tasks)) {
       if (task?.hand_id) ids.add(task.hand_id);
     }
   }
+
+  const hidden = options.hiddenHandIds;
   return [...ids]
+    .filter(handId => state.hands[handId]?.connected === true || !hidden?.has(handId))
     .sort((a, b) => Number(Boolean(state.hands[b]?.connected)) - Number(Boolean(state.hands[a]?.connected)) || a.localeCompare(b))
     .map(handId => {
       const hand = state.hands[handId];
@@ -140,7 +215,7 @@ export function listHandWorkspaces(state: FaceSDKState): HandWorkspaceEntry[] {
 
 export function resolveActiveWorkspace(
   state: FaceSDKState,
-  options: { draftProjectId?: string; preferredWorkspaceKey?: string } = {},
+  options: { draftProjectId?: string } = {},
 ): ActiveWorkspaceSummary {
   const { id, isDraftNew } = state.selection;
   const canReadSessions = can(state, "face:sessions:read");
@@ -153,37 +228,40 @@ export function resolveActiveWorkspace(
   const projectWorkspaces = listProjectWorkspaces(state);
 
   if (projectId) {
-    const candidates = projectWorkspaces.filter(item => item.projectId === projectId);
-    const project = state.projects.find(item => item.id === projectId);
-    const activeWorkspaceDir = !isDraftNew ? state.conversationSettings[id]?.active_workspace_dir || undefined : undefined;
-    let matched: ProjectWorkspaceEntry | undefined;
-    if (activeHand) {
-      matched = candidates.find(item => item.handId === activeHand && item.key === options.preferredWorkspaceKey)
-        ?? (activeWorkspaceDir ? candidates.find(item => item.handId === activeHand && item.workDir === activeWorkspaceDir) : undefined)
-        ?? candidates.find(item => item.handId === activeHand);
-    } else if (isDraftNew) {
-      matched = candidates.find(item => item.key === options.preferredWorkspaceKey)
-        ?? (project?.default_hand_id ? candidates.find(item => item.handId === project.default_hand_id) : undefined)
-        ?? candidates[0];
-    }
-    if (matched) {
-      const compactDir = compactWorkDir(matched.workDir);
-      const statusLabel = matched.online ? "在线" : "离线";
-      const safeHand = displayText(matched.handId);
+    const projectEntry = projectWorkspaces.find(item => item.projectId === projectId);
+    if (projectEntry && (!activeHand || projectEntry.bindings.some(item => item.handId === activeHand))) {
+      const activeWorkspaceDir = !isDraftNew ? state.conversationSettings[id]?.active_workspace_dir || undefined : undefined;
+      const matchedBinding = activeHand
+        ? (activeWorkspaceDir
+          ? projectEntry.bindings.find(item => item.handId === activeHand && item.workDir === activeWorkspaceDir)
+          : undefined) ?? projectEntry.bindings.find(item => item.handId === activeHand)
+        : undefined;
+      const effectiveHand = matchedBinding?.handId ?? projectEntry.targetHandId;
+      const effectiveDir = matchedBinding?.workDir ?? projectEntry.targetWorkDir;
+      const compactDir = compactWorkDir(effectiveDir);
+      const online = activeHand ? state.hands[activeHand]?.connected === true : projectEntry.hasOnlineHand;
+      const statusLabel = online ? "在线" : "离线";
+      const safeHand = displayText(effectiveHand);
+      const baseHint = compactDir ?? safeHand;
+      const secondaryHint = projectEntry.distinctHandCount > 1
+        ? `${baseHint} · ${projectEntry.distinctHandCount} 设备`
+        : baseHint;
+      const bindingsTooltip = projectEntry.bindings
+        .map(b => `${displayText(b.handId)}${b.workDir ? `:${b.workDir}` : ""}`)
+        .join(", ");
       return {
         kind: "project",
-        projectId: matched.projectId,
-        projectName: matched.projectName,
-        workspaceKey: matched.key,
-        workspaceLabel: matched.workspaceLabel,
-        handId: matched.handId,
-        workDir: matched.workDir,
+        projectId: projectEntry.projectId,
+        projectName: projectEntry.projectName,
+        handId: effectiveHand,
+        workDir: effectiveDir,
         compactDir,
-        online: matched.online,
-        primaryLabel: matched.projectName,
-        secondaryHint: compactDir ?? safeHand,
+        distinctHandCount: projectEntry.distinctHandCount,
+        online,
+        primaryLabel: projectEntry.projectName,
+        secondaryHint,
         statusLabel,
-        tooltip: `切换工作区 · ${matched.projectName} (${safeHand}${matched.workDir ? ` · ${matched.workDir}` : ""} · ${statusLabel})`,
+        tooltip: `切换工作区 · ${projectEntry.projectName} (${bindingsTooltip} · ${statusLabel})`,
       };
     }
   }

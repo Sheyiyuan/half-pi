@@ -198,16 +198,25 @@ test("工作区入口可打开完整设备能力和工作目录投影，并支�
   expect(screen.getByRole("dialog", { name: "切换工作区" })).toBeVisible();
 });
 
-test("统一工作区面板分组展示项目工作区与设备默认工作区，支持联动切换项目/Hand 并跳转项目管理", async () => {
+test("统一工作区面板将多设备项目聚合为单张项目卡片，点击激活默认/首个在线设备并支持跳转项目管理", async () => {
   const user = userEvent.setup();
-  const deployProject: FaceProject = {
+  const multiHandProject: FaceProject = {
     id: "ops-project",
     name: "容器集群",
     workspaces: [
-      { hand_id: "docker-hand", work_dir: "/srv/deploy", label: "生产" },
       { hand_id: "offline-hand", work_dir: "/srv/staging", label: "预发" },
+      { hand_id: "docker-hand", work_dir: "/srv/deploy", label: "生产" },
     ],
-    default_hand_id: "docker-hand",
+    // Even if default_hand_id is offline, clicking the single project card falls back to the first online bound Hand.
+    default_hand_id: "offline-hand",
+    created_at: phaseNow,
+    updated_at: phaseNow,
+  };
+  const allOfflineProject: FaceProject = {
+    id: "archived-project",
+    name: "归档项目",
+    workspaces: [{ hand_id: "offline-hand", work_dir: "/srv/archive" }],
+    default_hand_id: "offline-hand",
     created_at: phaseNow,
     updated_at: phaseNow,
   };
@@ -218,7 +227,7 @@ test("统一工作区面板分组展示项目工作区与设备默认工作区�
       [FaceFeature.HandSelection, FaceFeature.Projects, FaceFeature.Models],
     ),
     modelCatalog,
-    projects: [projectFixture, deployProject],
+    projects: [projectFixture, multiHandProject, allOfflineProject],
     hands: {
       "hand-a": { hand_id: "hand-a", connected: true, hostname: "A", os: "linux", arch: "amd64", work_dir: "/home/dev/default-a" },
       "docker-hand": { hand_id: "docker-hand", connected: true, hostname: "D", os: "linux", arch: "arm64", work_dir: "/workspace" },
@@ -240,26 +249,32 @@ test("统一工作区面板分组展示项目工作区与设备默认工作区�
   const projectList = within(picker).getByRole("list", { name: "项目工作区" });
   const handList = within(picker).getByRole("list", { name: "设备默认工作区" });
 
-  // Both groups render with bound directory paths and online/offline statuses.
-  expect(within(projectList).getByText("/work/release")).toBeVisible();
-  expect(within(projectList).getByText("/srv/deploy")).toBeVisible();
-  expect(within(projectList).getByText("/srv/staging")).toBeVisible();
-  expect(within(projectList).getByText("离线")).toBeVisible();
+  // Exactly ONE card per project (3 projects -> 3 listitems, NOT 4 split cards!).
+  expect(within(projectList).getAllByRole("listitem")).toHaveLength(3);
+
+  const multiCard = within(projectList).getByRole("button", { name: "切换到项目工作区 容器集群" });
+  expect(within(multiCard).getByText("1/2 在线")).toBeVisible();
+  expect(within(multiCard).getByText("offline-hand")).toBeVisible();
+  expect(within(multiCard).getByText("/srv/staging")).toBeVisible();
+  expect(within(multiCard).getByText("默认")).toBeVisible();
+  expect(within(multiCard).getByText("docker-hand")).toBeVisible();
+  expect(within(multiCard).getByText("/srv/deploy")).toBeVisible();
+
   expect(within(handList).getByText("/workspace")).toBeVisible();
   expect(within(handList).getByText("linux / arm64")).toBeVisible();
 
-  // Offline project workspace cannot be selected when switching Hand is required.
-  expect(within(projectList).queryByRole("button", { name: /切换到项目工作区 容器集群.*offline-hand/ })).toBeNull();
+  // Project whose bound Hands are all offline cannot be selected when switching Hand is required.
+  expect(within(projectList).queryByRole("button", { name: "切换到项目工作区 归档项目" })).toBeNull();
 
-  // Selecting an online project workspace switches Hand AND updates conversation project_id + active_workspace_dir.
-  await user.click(within(projectList).getByRole("button", { name: "切换到项目工作区 容器集群 (生产) · docker-hand" }));
+  // Clicking the single multi-Hand project card activates first online bound Hand (docker-hand) + sets project_id & active_workspace_dir.
+  await user.click(multiCard);
   expect(sdk.hands.select).toHaveBeenCalledWith("conv-1", "docker-hand");
   expect(setConversationSettings).toHaveBeenCalledWith("conv-1", {
     project_id: "ops-project",
     active_workspace_dir: "/srv/deploy",
   });
   expect(pill).toHaveTextContent("容器集群");
-  expect(pill).toHaveTextContent("/srv/deploy");
+  expect(pill).toHaveTextContent("/srv/deploy · 2 设备");
 
   // Selecting docker-hand's standalone default workspace detaches project_id and active_workspace_dir without redundant hand.select.
   await user.click(within(handList).getByRole("button", { name: "切换到 docker-hand" }));
@@ -271,11 +286,21 @@ test("统一工作区面板分组展示项目工作区与设备默认工作区�
   expect(pill).toHaveTextContent("docker-hand");
   expect(pill).toHaveTextContent("/workspace");
 
-  // Footer button jumps straight to Settings -> 项目管理 and restores focus to header workspace pill on Escape.
-  await user.click(within(picker).getByRole("button", { name: "管理项目与工作区" }));
-  expect(screen.getByRole("tab", { name: "项目管理", selected: true })).toBeVisible();
-  await user.keyboard("{Escape}");
-  expect(pill).toHaveFocus();
+  // Footer button jumps straight to Settings -> 项目管理, where removing offline-hand also hides it from the picker.
+  window.localStorage.clear();
+  try {
+    await user.click(within(picker).getByRole("button", { name: "管理项目与工作区" }));
+    expect(screen.getByRole("tab", { name: "项目管理", selected: true })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "移除默认工作区 offline-hand" }));
+    await user.keyboard("{Escape}");
+    expect(pill).toHaveFocus();
+
+    await user.click(pill);
+    const reopenedHandList = within(screen.getByRole("dialog", { name: "切换工作区" })).getByRole("list", { name: "设备默认工作区" });
+    expect(within(reopenedHandList).queryByText("offline-hand")).toBeNull();
+  } finally {
+    window.localStorage.clear();
+  }
 });
 
 test("新对话草稿支持从切换工作区面板绑定项目工作区并在发送时携带 projectId", async () => {
@@ -302,7 +327,7 @@ test("新对话草稿支持从切换工作区面板绑定项目工作区并在�
 
   await user.click(pill);
   const picker = screen.getByRole("dialog", { name: "切换工作区" });
-  await user.click(within(picker).getByRole("button", { name: "切换到项目工作区 发布项目 (主目录) · hand-a" }));
+  await user.click(within(picker).getByRole("button", { name: "切换到项目工作区 发布项目" }));
   expect(pill).toHaveTextContent("发布项目");
   expect(pill).toHaveTextContent("/work/release");
   await user.keyboard("{Escape}");

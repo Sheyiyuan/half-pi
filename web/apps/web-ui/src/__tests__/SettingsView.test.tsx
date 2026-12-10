@@ -197,3 +197,52 @@ test("keeps security and projects read-only when permissions are missing and sho
   await user.click(screen.getByRole("tab", { name: "模型与提供商" }));
   expect(screen.getByText(/未提供模型目录/)).toBeVisible();
 });
+
+test("lists auto-created Hand default workspaces as immutable while online, allows removing offline ones, and auto-restores on reconnect", async () => {
+  window.localStorage.clear();
+  try {
+    const { user, patch } = setup("projects", {
+      capabilities: access(["face:chat", "face:sessions:read", "face:sessions:write", "face:hands:read"], features),
+      hands: {
+        "docker-hand": { hand_id: "docker-hand", connected: true, hostname: "DockerHost", os: "linux", arch: "amd64", work_dir: "/workspace" },
+        "stale-hand": { hand_id: "stale-hand", connected: false, hostname: "OldBox", os: "darwin", arch: "arm64", work_dir: "/Users/dev/app" },
+      },
+    });
+
+    const section = within(screen.getByRole("region", { name: "设备默认工作区（自动创建）" }));
+    const list = section.getByRole("list", { name: "设备默认工作区列表" });
+
+    // Online Hand default workspace is immutable and cannot be removed.
+    const onlineRow = within(section.getByText("docker-hand").closest("li")!);
+    expect(onlineRow.getByText("在线")).toBeVisible();
+    expect(onlineRow.getByText("设备默认 · 不可修改")).toBeVisible();
+    expect(onlineRow.getByText("/workspace")).toBeVisible();
+    expect(onlineRow.getByText("linux / amd64")).toBeVisible();
+    expect(onlineRow.getByText("设备在线，不可移除")).toBeVisible();
+    expect(onlineRow.queryByRole("button", { name: /编辑/ })).toBeNull();
+    expect(onlineRow.queryByRole("button", { name: /移除/ })).toBeNull();
+
+    // Offline Hand default workspace has no Edit button, but offers "移除" persisted to UI prefs.
+    const offlineRow = within(section.getByText("stale-hand").closest("li")!);
+    expect(offlineRow.getByText("离线")).toBeVisible();
+    expect(offlineRow.getByText("设备默认 · 不可修改")).toBeVisible();
+    expect(offlineRow.getByText("/Users/dev/app")).toBeVisible();
+    expect(offlineRow.queryByRole("button", { name: /编辑/ })).toBeNull();
+
+    await user.click(offlineRow.getByRole("button", { name: "移除默认工作区 stale-hand" }));
+    expect(within(list).queryByText("stale-hand")).toBeNull();
+    expect(JSON.parse(window.localStorage.getItem("half-pi.ui.prefs.v1")!).hiddenDefaultWorkspaces).toEqual(["stale-hand"]);
+
+    // When stale-hand reconnects, it automatically reappears and is cleared from hiddenDefaultWorkspaces.
+    act(() => patch({
+      hands: {
+        "docker-hand": { hand_id: "docker-hand", connected: true, hostname: "DockerHost", os: "linux", arch: "amd64", work_dir: "/workspace" },
+        "stale-hand": { hand_id: "stale-hand", connected: true, hostname: "OldBox", os: "darwin", arch: "arm64", work_dir: "/Users/dev/app" },
+      },
+    }));
+    expect(within(list).getByText("stale-hand")).toBeVisible();
+    expect(JSON.parse(window.localStorage.getItem("half-pi.ui.prefs.v1")!).hiddenDefaultWorkspaces ?? []).toEqual([]);
+  } finally {
+    window.localStorage.clear();
+  }
+});

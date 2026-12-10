@@ -29,7 +29,6 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const [settingsDialog, setSettingsDialog] = useState<{ section: SettingsSection; editModelId?: string }>();
   const [projectFilter, setProjectFilter] = useState("all");
   const [draftProject, setDraftProject] = useState<{ draftId: string; projectId: string }>();
-  const [preferredWorkspaces, setPreferredWorkspaces] = useState<Readonly<Record<string, string>>>({});
   const [sidebar, setSidebar] = useState(true);
   const [activity, setActivity] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<{ artifact: ArtifactRef; selectionId: string; generation: number }>();
@@ -158,17 +157,6 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
     setSettingsDialog({ section, editModelId });
   }
 
-  const preferredWorkspaceKey = preferredWorkspaces[id];
-  function setPreferredWorkspaceKey(key?: string) {
-    setPreferredWorkspaces(previous => {
-      if (!key && !(id in previous)) return previous;
-      const next = { ...previous };
-      if (key) next[id] = key;
-      else delete next[id];
-      return next;
-    });
-  }
-
   const nav = <ConversationNav mobile={mobile} scroll={listScroll} onOpen={open} onNew={startDraft} onError={setIssue}
     onSettings={mobile ? undefined : () => openSettings()} projectFilter={activeProjectFilter} onProjectFilter={setProjectFilter} />;
   return <ArtifactPreviewContext.Provider value={canPreview ? openPreview : null}><WorkbenchDock {...viewport}
@@ -190,7 +178,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
             else setActivity(true);
           }}
           handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor}
-          draftProjectId={draftProjectId} preferredWorkspaceKey={preferredWorkspaceKey}
+          draftProjectId={draftProjectId}
           onOpenSettings={openSettings} />}
         <StatusBanners issue={issue} dismissIssue={() => setIssue(undefined)} />
         {inChat ? <MessageTimeline key={id} state={state} onError={setIssue} mobile={mobile}
@@ -217,8 +205,6 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
       anchor={handAnchor}
       onClose={() => setHandAnchor(null)}
       draftProjectId={draftProjectId}
-      preferredWorkspaceKey={preferredWorkspaceKey}
-      onSelectWorkspaceKey={setPreferredWorkspaceKey}
       onSelectDraftProject={isDraftNew && projectsEnabled
         ? projectId => setDraftProject(projectId ? { draftId: id, projectId } : undefined)
         : undefined}

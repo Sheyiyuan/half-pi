@@ -11,10 +11,9 @@ import { can, displayText, pendingApprovals, projectNameById, ready, securityMod
 
 export function WorkspaceHeader({
   mobile, sidebar, activity, onBack, onSidebar, onActivity, onHands, handPickerOpen = false,
-  draftProjectId, preferredWorkspaceKey, onOpenSettings,
+  draftProjectId, onOpenSettings,
 }: {
   draftProjectId?: string;
-  preferredWorkspaceKey?: string;
   onOpenSettings: (section: "projects" | "security") => void;
   mobile: boolean; sidebar: boolean; activity: boolean;
   onBack: () => void; onSidebar: () => void; onActivity: () => void; onHands: (element: HTMLButtonElement) => void; handPickerOpen?: boolean;
@@ -29,7 +28,7 @@ export function WorkspaceHeader({
   const hasHands = can(state, "face:hands:read");
   const projectId = resolveConversationProjectId(state, draftProjectId);
   const projectName = projectNameById(state, projectId);
-  const workspace = resolveActiveWorkspace(state, { draftProjectId, preferredWorkspaceKey });
+  const workspace = resolveActiveWorkspace(state, { draftProjectId });
   const count = pendingApprovals(state, id).length;
   const editing = canRename && renaming;
   const mode = isDraftNew ? state.projects.find(item => item.id === projectId)?.default_mode || state.workspaceSettings?.default_mode
