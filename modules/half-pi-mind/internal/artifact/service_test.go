@@ -220,8 +220,21 @@ func TestArtifactMIMEWhitelist(t *testing.T) {
 		{"masked.jpg", "\x89PNG\r\n\x1a\n", "application/octet-stream"},
 		{"masked.html", "\x89PNG\r\n\x1a\n", "application/octet-stream"},
 		{"data.csv", "a,b\n1,2\n", "text/csv"},
+		{"data.tsv", "a\tb\n1\t2\n", "text/tab-separated-values"},
 		{"masked.csv", "<html><script>alert(1)</script>", "application/octet-stream"},
 		{"report.pdf", "%PDF-1.7", "application/pdf"},
+		{"doc.typ", "#set page(paper: \"a4\")\n= 标题\n", "text/plain"},
+		{"main.rs", "fn main() { println!(\"hi\"); }\n", "text/plain"},
+		{"Makefile", "all:\n\tgo test ./...\n", "text/plain"},
+		{"config.json", "{\"ok\":true}\n", "text/plain"},
+		{"page.html", "plain text with html extension\n", "application/octet-stream"},
+		{"icon.svg", "plain text with svg extension\n", "application/octet-stream"},
+		{"app.js", "console.log('hi');\n", "application/octet-stream"},
+		{"mod.mjs", "export const x = 1;\n", "application/octet-stream"},
+		{"binary.typ", "hello\x00world", "application/octet-stream"},
+		{"ctrl.txt", "hello\x01world", "application/octet-stream"},
+		{"invalid_utf8.typ", "hello \xff\xfe", "application/octet-stream"},
+		{"truncated_utf8_512.typ", strings.Repeat("a", 510) + "中"[:2], "text/plain"},
 	} {
 		t.Run(item.name, func(t *testing.T) {
 			if actual := detectMediaType(item.name, []byte(item.sample)); actual != item.want {
