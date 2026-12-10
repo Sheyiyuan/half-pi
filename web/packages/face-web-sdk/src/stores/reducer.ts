@@ -42,8 +42,13 @@ export function canReadArtifacts(state: State): boolean {
   return hasScope(state, "face:sessions:read") && state.capabilities?.features.includes(FaceFeature.Artifacts) === true;
 }
 
+export function canUploadArtifacts(state: State): boolean {
+  return hasScope(state, "face:chat") && hasScope(state, "face:sessions:write") &&
+    state.capabilities?.features.includes(FaceFeature.Artifacts) === true;
+}
+
 function updateArtifacts(state: State, entries: readonly (readonly [string, ArtifactView])[]): State {
-  if (!canReadArtifacts(state) || !entries.length) return state;
+  if ((!canReadArtifacts(state) && !canUploadArtifacts(state)) || !entries.length) return state;
   const artifacts = Object.assign(dict<ArtifactView>(), state.artifacts);
   for (const [id, entry] of entries) {
     const prior = artifacts[id];
@@ -173,8 +178,10 @@ function applyCapabilities(state: State, capabilities: FaceCapabilitiesResult, s
     next.toolOutputPages = dict();
   }
   const artifacts = canReadArtifacts(next);
-  if (!artifacts) {
+  if (!artifacts && !canUploadArtifacts(next)) {
     next.artifacts = dict();
+  }
+  if (!artifacts) {
     next.taskResults = updateDict(next.taskResults, blocks => blocks.filter(block => block.kind !== "artifact"));
   }
   if (summaryOnly || !artifacts) {

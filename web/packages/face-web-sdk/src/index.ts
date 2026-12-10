@@ -3,16 +3,16 @@ import type { FaceSDKExtension } from "./extensions/registry.js";
 import type { ChatActions } from "./stores/chat.js";
 import type { DomainActions, ModelsActions as EngineModelsActions, ProjectsActions, SettingsActions } from "./stores/actions.js";
 import type { FaceSDKState } from "./stores/state.js";
-import type { ArtifactsActions as EngineArtifactsActions } from "./stores/artifacts.js";
+import type { ArtifactsActions as EngineArtifactsActions, ArtifactUploadFile } from "./stores/artifacts.js";
 import type { ConnectCredentials } from "./transport/transport.js";
 import type { SessionInfo } from "./engine/session.js";
 
 export type * from "./protocol/wire.js";
 export type { CommandType, CommandPayload, Operation, ResultOperation, ResultData, DomainEvent, DomainEventType, ServerMessageType, ServerMessage, ServerPayload } from "./protocol/validators.js";
-export { FaceCommand, FaceFeature, FaceSecurityMode } from "./protocol/wire.js";
+export { FaceCommand, FaceFeature, FaceSecurityMode, MAX_CHAT_ARTIFACT_IDS } from "./protocol/wire.js";
 export { commandPath, validateCommand, validateResultData, validateServerMessage, serverMessageTypes } from "./protocol/validators.js";
 export { sanitizeControlChars } from "./protocol/schema.js";
-export { isArtifactPreviewMediaType, parseArtifactRef } from "./protocol/artifacts.js";
+export { isArtifactPreviewMediaType, parseArtifactRef, validArtifactFilename, validChatArtifactIDs } from "./protocol/artifacts.js";
 export { DirectMindTransport } from "./transport/direct.js";
 export type { DirectMindTransportOptions } from "./transport/direct.js";
 export { TransportError, FaceCommandError, SDKError } from "./transport/transport.js";
@@ -22,7 +22,7 @@ export type { ExtensionRuntimeContext, FaceCapabilities, FaceSDKExtension } from
 export type { ArtifactView, FaceSDKState, ChatStream, Draft, Notice, Diagnostic } from "./stores/state.js";
 export type { FaceSettingsUpdate, WorkWatchOptions } from "./stores/actions.js";
 export type { ChatOptions } from "./stores/chat.js";
-export type { FaceWebSDKOptions, SessionInfo };
+export type { ArtifactUploadFile, FaceWebSDKOptions, SessionInfo };
 export { MIND_ALWAYS_ON_FEATURES, WEB_OPT_IN_FEATURES } from "./engine/capabilities.js";
 
 export type ConversationActions = DomainActions["conversations"];
@@ -35,7 +35,7 @@ export type ModelsActions = Pick<EngineModelsActions, "refresh" | "upsertProvide
 export type ProjectActions = Pick<ProjectsActions, "refresh" | "upsert" | "delete">;
 export type WorkspaceSettingsActions = Pick<SettingsActions, "refresh" | "update">;
 export type ReportActions = DomainActions["reports"];
-export type ArtifactsActions = Pick<EngineArtifactsActions, "list" | "get" | "delete" | "fetchBlob" | "download">;
+export type ArtifactsActions = Pick<EngineArtifactsActions, "list" | "get" | "delete" | "fetchBlob" | "download" | "upload">;
 export type { ChatActions } from "./stores/chat.js";
 
 export interface FaceWebSDK {
@@ -77,7 +77,7 @@ export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
     settings: { refresh: engine.settings.refresh, update: engine.settings.update },
     artifacts: {
       list: artifacts.list, get: artifacts.get, delete: artifacts.delete,
-      fetchBlob: artifacts.fetchBlob, download: artifacts.download,
+      fetchBlob: artifacts.fetchBlob, download: artifacts.download, upload: artifacts.upload,
     },
     chat: { send: chats.send, steer: chats.steer, cancel: chats.cancel, updateDraft: chats.updateDraft, saveScrollAnchor: chats.saveScrollAnchor },
     approvals: domains.approvals, hands: domains.hands, executions: domains.executions, work: domains.work, reports: domains.reports,

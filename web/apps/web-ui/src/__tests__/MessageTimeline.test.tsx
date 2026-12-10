@@ -227,32 +227,136 @@ test("切换对话时保存可见消息及偏移，返回时恢复原位置", ()
   expect(list.props!.initialTopMostItemIndex).toEqual({ index: 1, align: "start", offset: 14 });
 });
 
-test("对话轮次间留出分隔间距，连续工具步骤紧凑分组且不偏移主列中轴", () => {
+test("多步执行过程流式期间默认展开，最终回复完成后自动折叠并保留手动展开与轮次间距", async () => {
+  const user = userEvent.setup();
   const secondTool = { ...earlierTool, ordinal: 2, tool: "exec_command" } as const;
-  const { sdk } = sdkFixture({ ...phaseOnline, capabilities: access(), timelines: {
+  const { sdk, patch } = sdkFixture({ ...phaseOnline, capabilities: access(), timelines: {
     [id]: {
       ...emptyTimeline,
       messages: [
-        { ...message(1, "user", "首轮问题"), created_at: "2026-12-07T10:18:00Z" },
-        { ...message(2, "assistant", "首轮回复"), created_at: "2026-12-07T10:20:00Z" },
-        { ...message(3, "user", "次轮问题"), created_at: "2026-12-07T10:21:00Z" },
+        { ...message(1, "user", "首轮问题"), request_id: "req-turn-1", created_at: "2026-12-07T10:18:00Z" },
       ],
-      toolHistory: [earlierTool, secondTool],
+      liveTools: [
+        { requestId: "req-turn-1", tool: "list_hands", progress: [], gap: false },
+        { requestId: "req-turn-1", tool: "exec_command", progress: [], gap: false },
+      ],
+      stream: {
+        requestId: "req-turn-1", phase: "streaming", httpAccepted: true, cancelling: false, lastSeq: 1, gap: false,
+        responses: [{ response_index: 1, thinking: "先检查设备列表", content: "准备执行命令", complete: true }],
+      },
     },
   } });
   const { pane } = renderTimeline(sdk);
   expect(list.props!.className).not.toContain("ms-6");
 
+  // Streaming turn without final completed reply: process block is expanded by default.
+  const activeToggle = screen.getByRole("button", { name: /正在执行 · 4 步（2 次工具调用）/ });
+  expect(activeToggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByRole("button", { name: /list_hands/ })).toBeVisible();
+  expect(screen.getByRole("button", { name: /exec_command/ })).toBeVisible();
+
+  // Commit the turn's final assistant reply + a second plain Q&A turn.
+  act(() => patch({
+    timelines: {
+      [id]: {
+        ...emptyTimeline,
+        messages: [
+          { ...message(1, "user", "首轮问题"), request_id: "req-turn-1", created_at: "2026-12-07T10:18:00Z" },
+          { ...message(2, "assistant", "中间说明"), request_id: "req-turn-1", reasoning_content: "先检查设备", created_at: "2026-12-07T10:19:30Z" },
+          { ...message(3, "assistant", "首轮最终回复"), request_id: "req-turn-1", created_at: "2026-12-07T10:20:00Z" },
+          { ...message(4, "user", "次轮纯文本问题"), request_id: "req-turn-2", created_at: "2026-12-07T10:21:00Z" },
+          { ...message(5, "assistant", "次轮纯文本回复"), request_id: "req-turn-2", reasoning_content: "单步推理", created_at: "2026-12-07T10:22:00Z" },
+        ],
+        toolHistory: [
+          { ...earlierTool, request_id: "req-turn-1" },
+          { ...secondTool, request_id: "req-turn-1" },
+        ],
+      },
+    },
+  }));
+
+  // Turn 1 auto-collapses its 4 intermediate steps while keeping the final reply visible outside.
+  const collapsedToggle = screen.getByRole("button", { name: "执行过程 · 4 步（2 次工具调用）" });
+  expect(collapsedToggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: /list_hands/ })).not.toBeInTheDocument();
+  expect(screen.getByText("首轮最终回复")).toBeVisible();
+
+  // Turn 2 is plain Q&A (0 tools, 1 thinking + reply) -> no second TurnProcessBlock wrapper.
+  expect(screen.getAllByRole("region", { name: "执行过程" })).toHaveLength(1);
+  expect(screen.getByText("次轮纯文本回复")).toBeVisible();
+  expect(screen.getByRole("button", { name: "思考过程" })).toHaveAttribute("aria-expanded", "false");
+
+  // Turn-aware spacing & right-aligned user bubble without shifting timeline center axis.
   const firstUser = pane.querySelector('[data-message-seq="1"]')!.closest("[data-timeline-row]")!;
-  const secondUser = pane.querySelector('[data-message-seq="3"]')!.closest("[data-timeline-row]")!;
+  const secondUser = pane.querySelector('[data-message-seq="4"]')!.closest("[data-timeline-row]")!;
   expect(firstUser).toHaveClass("pt-3", "pb-4");
   expect(secondUser).toHaveClass("pt-5");
   expect(pane.querySelector('[data-message-seq="1"]')).toHaveClass("ms-auto");
 
-  const firstToolRow = screen.getByRole("button", { name: /list_hands/ }).closest("[data-timeline-row]")!;
-  const secondToolRow = screen.getByRole("button", { name: /exec_command/ }).closest("[data-timeline-row]")!;
-  expect(firstToolRow).toHaveClass("pb-1.5");
-  expect(secondToolRow).toHaveClass("pb-3");
-  expect(firstToolRow.querySelector("span.w-px")).not.toBeNull();
-  expect(secondToolRow.querySelector("span.w-px")).toBeNull();
+  // Manual click opens the collapsed TurnProcessBlock and shows consecutive tool connector stem.
+  await user.click(collapsedToggle);
+  expect(collapsedToggle).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("中间说明")).toBeVisible();
+  const firstToolBtn = screen.getByRole("button", { name: /list_hands/ });
+  const secondToolBtn = screen.getByRole("button", { name: /exec_command/ });
+  expect(firstToolBtn.parentElement?.querySelector("span.w-px")).not.toBeNull();
+  expect(secondToolBtn.parentElement?.querySelector("span.w-px")).toBeNull();
+});
+
+test("执行过程折叠时待处理审批与交付文件卡始终保持在折叠区外可见且不重复渲染", async () => {
+  const user = userEvent.setup();
+  const publishedFile = {
+    artifact_id: "art_report1", conversation_id: id, direction: "hand_to_face" as const,
+    filename: "summary.csv", media_type: "text/csv", size_bytes: 512,
+    sha256: "ab".repeat(32), previewable: false,
+    created_at: phaseNow, expires_at: "2099-12-09T10:19:00Z",
+  };
+  const blockContent = JSON.stringify(publishedFile);
+  const publishTool = {
+    ...earlierTool, request_id: "req-pub", tool: "publish_file",
+    result: {
+      stdout: "", stdout_bytes: 0, stderr_bytes: 0, output_bytes: 0,
+      digest: "sha256:" + publishedFile.sha256, truncated: false, warnings: [],
+      blocks: [{ kind: "artifact" as const, content: blockContent, bytes: blockContent.length }],
+    },
+  };
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: access(["face:sessions:read", "face:approve"], [FaceFeature.Artifacts]),
+    approvals: {
+      "app-1": {
+        conversationId: id, submitting: false,
+        request: {
+          approval_id: "app-1", conversation_id: id, request_id: "req-pub",
+          tool: "exec_command", reason: "需要确认部署脚本", args_digest: "sha256:app", expires_at: "2099-01-01T00:00:00Z",
+        },
+      },
+    },
+    timelines: {
+      [id]: {
+        ...emptyTimeline,
+        messages: [
+          { ...message(1, "user", "导出报表"), created_at: "2026-12-07T10:18:00Z" },
+          { ...message(2, "assistant", "报表已生成并附上。"), created_at: "2026-12-07T10:20:00Z" },
+        ],
+        toolHistory: [publishTool],
+      },
+    },
+  });
+  renderTimeline(sdk);
+
+  const toggle = screen.getByRole("button", { name: "执行过程 · 1 步（1 次工具调用）" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("button", { name: /publish_file/ })).not.toBeInTheDocument();
+
+  // Both the published ArtifactCard and the pending ApprovalCard remain visible while collapsed.
+  expect(screen.getByText("summary.csv")).toBeVisible();
+  expect(screen.getAllByRole("button", { name: "下载" })).toHaveLength(1);
+  expect(screen.getByRole("region", { name: "待处理审批" })).toBeVisible();
+  expect(screen.getByText("需要确认部署脚本")).toBeVisible();
+
+  // Expanding the process trace does not duplicate the ArtifactCard.
+  await user.click(toggle);
+  expect(screen.getByRole("button", { name: /publish_file/ })).toBeVisible();
+  expect(screen.getAllByRole("button", { name: "下载" })).toHaveLength(1);
 });

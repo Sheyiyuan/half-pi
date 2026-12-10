@@ -1,7 +1,59 @@
-import { isArtifactPreviewMediaType, validArtifactFilename, validArtifactSHA256 } from "../protocol/artifacts.js";
+import { isArtifactPreviewMediaType, parseArtifactRef, validArtifactFilename, validArtifactSHA256 } from "../protocol/artifacts.js";
+import type { ArtifactRef } from "../protocol/wire.js";
 import { TransportError, type ArtifactBlob } from "./transport.js";
 
 const binaryType = "application/octet-stream";
+const maxMetadataBytes = 16 * 1024;
+
+export async function readUploadedArtifact(
+  response: Response, conversationId: string, expectedBytes: number, signal: AbortSignal,
+): Promise<ArtifactRef> {
+  const invalid = () => new TransportError("invalid_response", response.status);
+  const reader = response.body?.getReader();
+  const cancel = () => { void reader?.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    if (signal.aborted) throw new TransportError("disconnected");
+    const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    if (mediaType !== "application/json" || !reader) throw invalid();
+    const length = response.headers.get("Content-Length");
+    if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxMetadataBytes)) throw invalid();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    for (;;) {
+      const part = await reader.read();
+      if (signal.aborted) throw new TransportError("disconnected");
+      if (part.done) break;
+      bytes += part.value.byteLength;
+      if (bytes > maxMetadataBytes) throw invalid();
+      chunks.push(part.value);
+    }
+    const combined = new Uint8Array(bytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    let raw: string;
+    try {
+      raw = new TextDecoder("utf-8", { fatal: true }).decode(combined);
+    } catch {
+      throw invalid();
+    }
+    const ref = parseArtifactRef(raw);
+    if (!ref || ref.conversation_id !== conversationId || ref.direction !== "face_to_hand" || ref.size_bytes !== expectedBytes) {
+      throw invalid();
+    }
+    return ref;
+  } catch (error) {
+    cancel();
+    if (error instanceof TransportError) throw error;
+    throw new TransportError(signal.aborted ? "disconnected" : "upstream_unavailable");
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader?.releaseLock();
+  }
+}
 
 export async function readArtifact(response: Response, maxBytes: number, signal: AbortSignal): Promise<ArtifactBlob> {
   const invalid = () => new TransportError("invalid_response", response.status);

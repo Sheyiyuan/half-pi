@@ -1,4 +1,5 @@
 import type { ApprovalRequest, ArtifactRef, FaceSDKState } from "@half-pi/face-web-sdk";
+import { resultArtifacts } from "../tools/ResultBlocks";
 
 export type Timeline = NonNullable<FaceSDKState["timelines"][string]>;
 type Message = Timeline["messages"][number];
@@ -12,13 +13,35 @@ type CommittedRow = Row & (
   | { kind: "tool"; tool: Tool; messageSeq?: number }
 );
 type LiveToolRow = Row & { kind: "liveTool"; tool: LiveTool };
-export type TimelineRow = CommittedRow | LiveToolRow | Row & (
-  | { kind: "prompt"; content: string }
+type LeafRow = CommittedRow | LiveToolRow | Row & (
+  | { kind: "prompt"; content: string; requestId?: string }
   | { kind: "response"; response: ChatStream["responses"][number]; timing?: { startedAt?: number; endedAt?: number } }
   | { kind: "approval"; id: string; first: boolean }
   | { kind: "artifact"; artifact: ArtifactRef }
   | { kind: "status" | "failure"; text: string }
 );
+
+export type ProcessStep =
+  | { key: string; kind: "thinking"; content: string; streaming: boolean; startedAt?: number; endedAt?: number; messageSeq?: number }
+  | { key: string; kind: "tool"; tool: Tool; messageSeq?: number }
+  | { key: string; kind: "liveTool"; tool: LiveTool }
+  | { key: string; kind: "narration"; content: string; messageSeq?: number };
+
+export type ProcessRow = Row & {
+  kind: "process";
+  steps: readonly ProcessStep[];
+  toolCount: number;
+  failedToolCount: number;
+  complete: boolean;
+  messageSeqs: readonly number[];
+};
+
+export type TimelineRow = LeafRow | ProcessRow;
+
+export interface TimelineGroupingOptions {
+  readonly conversationId?: string;
+  readonly showArtifacts?: boolean;
+}
 
 export function committedHistory(messages: Timeline["messages"] = [], tools: Timeline["toolHistory"] = []) {
   // Start counting tool ordinals only after the issuing user message and stop at history gaps.
@@ -77,9 +100,9 @@ export function uncommittedToolRows(toolHistory: Timeline["toolHistory"] = [], l
   });
 }
 
-export function timelineRows(history: ReturnType<typeof committedHistory>, stream: ChatStream | undefined,
+function buildLeafRows(history: ReturnType<typeof committedHistory>, stream: ChatStream | undefined,
   liveTools: LiveToolRow[], artifacts: ArtifactRef[], approvals: readonly Pick<ApprovalRequest, "approval_id">[],
-  failure: string | false | undefined): TimelineRow[] {
+  failure: string | false | undefined): LeafRow[] {
   const { messages, messageOffsets } = history;
   const pending = stream?.request;
   const sameRequest = (message: Message) => Boolean(message.request_id &&
@@ -89,14 +112,14 @@ export function timelineRows(history: ReturnType<typeof committedHistory>, strea
     (stream.historyBase === undefined ? message.content === pending.content : message.seq <= stream.historyBase + 1));
   const committedResponses = stream ? messages.filter(message => message.role === "assistant" && sameRequest(message)).length : 0;
   const liveResponses = stream?.responses.filter(response => response.response_index > committedResponses) ?? [];
-  const responseRows = (responses: ChatStream["responses"]) => responses.flatMap(response =>
+  const responseRows = (responses: ChatStream["responses"]): LeafRow[] => responses.flatMap(response =>
     response.thinking || response.content
       ? [{ kind: "response" as const, key: `response:${stream?.requestId}:${response.response_index}`,
         response, timing: stream?.thinkingTiming?.[response.response_index] }]
       : []);
 
-  const insertedRows = new Map<number, TimelineRow[]>();
-  function insertAt(offset: number, rows: TimelineRow[]) {
+  const insertedRows = new Map<number, LeafRow[]>();
+  function insertAt(offset: number, rows: LeafRow[]) {
     const current = insertedRows.get(offset);
     if (current) current.push(...rows);
     else insertedRows.set(offset, rows);
@@ -106,7 +129,7 @@ export function timelineRows(history: ReturnType<typeof committedHistory>, strea
   if (pending && !initialUserCommitted) {
     const firstTurnMessage = messages.find(sameRequest);
     insertAt((firstTurnMessage && messageOffsets.get(firstTurnMessage.seq)) ?? end,
-      [{ kind: "prompt", key: `prompt:${stream?.requestId}`, content: pending.content }]);
+      [{ kind: "prompt", key: `prompt:${stream?.requestId}`, content: pending.content, requestId: stream?.requestId }]);
   }
   let responseCursor = 0;
   const steers = stream?.appliedSteers ?? [];
@@ -119,7 +142,7 @@ export function timelineRows(history: ReturnType<typeof committedHistory>, strea
       ...responseRows(liveResponses.slice(start, responseCursor)), ...(index === 0 ? liveTools : []),
     ]);
   }
-  const rows: TimelineRow[] = insertedRows.size ? [] : history.rows.slice();
+  const rows: LeafRow[] = insertedRows.size ? [] : history.rows.slice();
   if (insertedRows.size) {
     history.rows.forEach((row, index) => {
       const inserted = insertedRows.get(index);
@@ -140,4 +163,191 @@ export function timelineRows(history: ReturnType<typeof committedHistory>, strea
   }
   if (failure) rows.push({ kind: "failure", key: "failure", text: failure });
   return rows;
+}
+
+type TurnBodyRow = Extract<LeafRow, { kind: "message" | "tool" | "liveTool" | "response" }>;
+
+function isUserLeaf(row: LeafRow): row is Extract<LeafRow, { kind: "prompt" }> | (Extract<LeafRow, { kind: "message" }> & { message: Message & { role: "user" } }) {
+  return row.kind === "prompt" || (row.kind === "message" && row.message.role === "user");
+}
+
+function userTurnIdentity(row: LeafRow): { anchorKey: string; requestId?: string } {
+  if (row.kind === "prompt") return { anchorKey: row.key, requestId: row.requestId };
+  if (row.kind === "message") return { anchorKey: row.key, requestId: row.message.request_id };
+  return { anchorKey: row.key };
+}
+
+export function timelineRows(
+  history: ReturnType<typeof committedHistory>, stream: ChatStream | undefined,
+  liveTools: LiveToolRow[], artifacts: ArtifactRef[], approvals: readonly Pick<ApprovalRequest, "approval_id">[],
+  failure: string | false | undefined, options: TimelineGroupingOptions = {},
+): TimelineRow[] {
+  const leafRows = buildLeafRows(history, stream, liveTools, artifacts, approvals, failure);
+  const { conversationId, showArtifacts = Boolean(conversationId) } = options;
+  const output: TimelineRow[] = [];
+  const requestOrdinals = new Map<string, number>();
+  let segment: LeafRow[] = [];
+  let currentAnchor: { anchorKey: string; requestId?: string } | undefined;
+
+  function flushSegment(isFinalSegment: boolean) {
+    if (!segment.length) return;
+    const isActiveTurn = Boolean(stream) && isFinalSegment;
+    const turnItems: TurnBodyRow[] = [];
+    const standaloneArtifacts: Extract<LeafRow, { kind: "artifact" }>[] = [];
+    const outsideTail: Extract<LeafRow, { kind: "approval" | "status" | "failure" }>[] = [];
+
+    for (const item of segment) {
+      if (item.kind === "tool" || item.kind === "liveTool" || item.kind === "response" || item.kind === "message") {
+        turnItems.push(item);
+      } else if (item.kind === "artifact") {
+        standaloneArtifacts.push(item);
+      } else if (item.kind === "approval" || item.kind === "status" || item.kind === "failure") {
+        outsideTail.push(item);
+      }
+    }
+
+    const toolCount = turnItems.filter(item => item.kind === "tool" || item.kind === "liveTool").length;
+    // Plain Q&A (zero tools and at most one assistant reply, optionally with its single thinking block) stays unwrapped.
+    if (toolCount === 0 && turnItems.length <= 1) {
+      output.push(...turnItems, ...standaloneArtifacts, ...outsideTail);
+      segment = [];
+      return;
+    }
+
+    const hasRunningTool = turnItems.some(item =>
+      (item.kind === "tool" && !item.tool.complete) || (item.kind === "liveTool" && !item.tool.completed));
+    const last = turnItems.at(-1);
+    let preFinalItems = turnItems;
+    let finalThinkingStep: ProcessStep | undefined;
+    let finalReplyRow: TurnBodyRow | undefined;
+
+    if (!hasRunningTool && last?.kind === "message" && last.message.role === "assistant" && last.message.content.trim() !== "") {
+      preFinalItems = turnItems.slice(0, -1);
+      if (last.message.reasoning_content?.trim()) {
+        finalThinkingStep = {
+          key: `${last.key}:thinking`, kind: "thinking",
+          content: last.message.reasoning_content, streaming: false, messageSeq: last.message.seq,
+        };
+      }
+      finalReplyRow = last.message.reasoning_content
+        ? { kind: "message", key: last.key, message: { ...last.message, reasoning_content: undefined } }
+        : last;
+    } else if (!hasRunningTool && last?.kind === "response" && last.response.content.trim() !== "") {
+      preFinalItems = turnItems.slice(0, -1);
+      if (last.response.thinking) {
+        finalThinkingStep = {
+          key: `${last.key}:thinking`, kind: "thinking",
+          content: last.response.thinking, streaming: false,
+          startedAt: last.timing?.startedAt, endedAt: last.timing?.endedAt,
+        };
+      }
+      finalReplyRow = last.response.thinking
+        ? { kind: "response", key: last.key, response: { ...last.response, thinking: undefined } }
+        : last;
+    }
+
+    const steps: ProcessStep[] = [];
+    const messageSeqs: number[] = [];
+    const seenArtifacts = new Set<string>();
+    const surfacedArtifacts: ArtifactRef[] = [];
+    let failedToolCount = 0;
+    let inferredRequestId = currentAnchor?.requestId;
+
+    function recordArtifact(ref: ArtifactRef) {
+      if (seenArtifacts.has(ref.artifact_id)) return;
+      seenArtifacts.add(ref.artifact_id);
+      surfacedArtifacts.push(ref);
+    }
+
+    for (const item of preFinalItems) {
+      switch (item.kind) {
+        case "tool":
+          inferredRequestId ??= item.tool.request_id;
+          if (item.messageSeq !== undefined) messageSeqs.push(item.messageSeq);
+          if (item.tool.complete && item.tool.success === false) failedToolCount += 1;
+          if (showArtifacts && conversationId) {
+            for (const ref of resultArtifacts(item.tool.result?.blocks, conversationId)) recordArtifact(ref);
+          }
+          steps.push({ key: item.key, kind: "tool", tool: item.tool, messageSeq: item.messageSeq });
+          break;
+        case "liveTool":
+          inferredRequestId ??= item.tool.requestId;
+          if (item.tool.completed?.success === false) failedToolCount += 1;
+          if (showArtifacts && conversationId) {
+            for (const ref of resultArtifacts(item.tool.completed?.result?.blocks, conversationId)) recordArtifact(ref);
+          }
+          steps.push({ key: item.key, kind: "liveTool", tool: item.tool });
+          break;
+        case "message":
+          inferredRequestId ??= item.message.request_id;
+          messageSeqs.push(item.message.seq);
+          if (item.message.reasoning_content?.trim()) {
+            steps.push({
+              key: `${item.key}:thinking`, kind: "thinking",
+              content: item.message.reasoning_content, streaming: false, messageSeq: item.message.seq,
+            });
+          }
+          if (item.message.content.trim()) {
+            steps.push({ key: item.key, kind: "narration", content: item.message.content, messageSeq: item.message.seq });
+          }
+          break;
+        case "response":
+          inferredRequestId ??= stream?.requestId;
+          if (item.response.thinking) {
+            steps.push({
+              key: `${item.key}:thinking`, kind: "thinking", content: item.response.thinking,
+              streaming: !item.response.content && !item.response.complete,
+              startedAt: item.timing?.startedAt, endedAt: item.timing?.endedAt,
+            });
+          }
+          if (item.response.content.trim()) {
+            steps.push({ key: item.key, kind: "narration", content: item.response.content });
+          }
+          break;
+      }
+    }
+    if (finalThinkingStep) steps.push(finalThinkingStep);
+    for (const row of standaloneArtifacts) recordArtifact(row.artifact);
+
+    if (steps.length > 0) {
+      let processKey: string;
+      if (inferredRequestId) {
+        const ordinal = requestOrdinals.get(inferredRequestId) ?? 0;
+        requestOrdinals.set(inferredRequestId, ordinal + 1);
+        processKey = `process:req:${inferredRequestId}:${ordinal}`;
+      } else if (currentAnchor) {
+        processKey = `process:${currentAnchor.anchorKey}`;
+      } else {
+        processKey = `process:${steps[0]!.key}`;
+      }
+      const complete = finalReplyRow !== undefined && !isActiveTurn;
+      output.push({
+        kind: "process", key: processKey, steps, toolCount, failedToolCount, complete,
+        messageSeqs: [...new Set(messageSeqs)],
+      });
+    } else if (standaloneArtifacts.length === 0 && finalReplyRow) {
+      output.push(finalReplyRow, ...outsideTail);
+      segment = [];
+      return;
+    }
+
+    for (const artifact of surfacedArtifacts) {
+      output.push({ kind: "artifact", key: `artifact:${artifact.artifact_id}`, artifact });
+    }
+    if (finalReplyRow) output.push(finalReplyRow);
+    output.push(...outsideTail);
+    segment = [];
+  }
+
+  for (const row of leafRows) {
+    if (isUserLeaf(row)) {
+      flushSegment(false);
+      output.push(row);
+      currentAnchor = userTurnIdentity(row);
+    } else {
+      segment.push(row);
+    }
+  }
+  flushSegment(true);
+  return output;
 }

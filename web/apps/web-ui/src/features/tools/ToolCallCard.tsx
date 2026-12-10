@@ -17,13 +17,14 @@ type Timeline = NonNullable<FaceSDKState["timelines"][string]>;
 type History = Timeline["toolHistory"][number];
 type Live = Timeline["liveTools"][number];
 
-export function ToolCallCard({ conversationId, tool, live, mobile = false, messageSeq, connectBottom, scrollContainer, onRun, onDetailChange }: {
+export function ToolCallCard({ conversationId, tool, live, mobile = false, messageSeq, connectBottom, hideArtifacts = false, scrollContainer, onRun, onDetailChange }: {
   conversationId: string;
   tool?: History;
   live?: Live;
   mobile?: boolean;
   messageSeq?: number;
   connectBottom?: boolean;
+  hideArtifacts?: boolean;
   scrollContainer?: RefObject<HTMLDivElement | null>;
   onDetailChange?: (open: boolean) => void;
   onRun?: (runId: string) => void;
@@ -56,7 +57,7 @@ export function ToolCallCard({ conversationId, tool, live, mobile = false, messa
   const truncated = result?.truncated ?? tool?.truncated ?? live?.completed?.truncated;
   const blocks = !summary && supports(state, FaceFeature.ToolResultBlocks)
     ? result?.blocks?.filter(block => block.kind !== "artifact") : undefined;
-  const artifacts = supports(state, FaceFeature.Artifacts) && can(state, "face:sessions:read")
+  const artifacts = !hideArtifacts && supports(state, FaceFeature.Artifacts) && can(state, "face:sessions:read")
     ? resultArtifacts(result?.blocks, conversationId) : [];
   const outputText = !summary && expanded
     ? [result?.stdout || blocks?.map(block => block.content).join("\n"), result?.stderr].filter(Boolean).join("\n") : "";

@@ -1,8 +1,15 @@
 import type { Engine } from "../engine/sdk.js";
-import { parseArtifactRef, validArtifactID } from "../protocol/artifacts.js";
+import { utf8Bytes } from "../protocol/schema.js";
+import { parseArtifactRef, validArtifactFilename, validArtifactID, validArtifactRef } from "../protocol/artifacts.js";
 import { FaceFeature, type ArtifactRef } from "../protocol/wire.js";
 import { SDKError, TransportError, type MindTransport } from "../transport/transport.js";
+import { hasScope } from "./reducer.js";
 import type { ArtifactView } from "./state.js";
+
+export type ArtifactUploadFile = (Blob & { readonly name: string }) | {
+  readonly blob: Blob;
+  readonly filename: string;
+};
 
 const defaultMaxBytes = 50 * 1024 * 1024;
 const maxSupportedBytes = 256 * 1024 * 1024;
@@ -98,6 +105,42 @@ export class ArtifactsActions {
     } finally {
       link.remove();
       URL.revokeObjectURL(url);
+    }
+  };
+
+  readonly upload = async (conversationId: string, file: ArtifactUploadFile, signal?: AbortSignal): Promise<ArtifactRef> => {
+    const generation = this.engine.ready("face:chat", FaceFeature.Artifacts);
+    const state = this.engine.state();
+    if (!hasScope(state, "face:sessions:write")) throw new SDKError("not_permitted");
+    const blob = file instanceof Blob ? file : file?.blob;
+    const filename = (file instanceof Blob ? file.name : file?.filename) ?? "";
+    if (!conversationId.trim() || utf8Bytes(conversationId) > 512 || /[\u0000-\u001f\u007f-\u009f]/.test(conversationId) ||
+      (state.selection.isDraftNew && conversationId === state.selection.id) ||
+      !(blob instanceof Blob) || !validArtifactFilename(filename)) {
+      throw new SDKError("invalid_command");
+    }
+    if (!this.transport.uploadArtifact) throw new SDKError("feature_unavailable");
+    if (signal?.aborted) throw new TransportError("disconnected");
+    const advertised = state.capabilities?.limits.max_artifact_bytes;
+    const maxBytes = Math.min(advertised ?? defaultMaxBytes, maxSupportedBytes);
+    if (blob.size > maxBytes) throw new TransportError("artifact_too_large", 413);
+    const active = this.controller.signal;
+    const transferSignal = signal ? AbortSignal.any([signal, active]) : active;
+    try {
+      const artifact = await this.transport.uploadArtifact(conversationId, blob, filename, transferSignal);
+      this.engine.checkGeneration(generation);
+      if (transferSignal.aborted) throw new TransportError("disconnected");
+      if (!validArtifactRef(artifact) || artifact.conversation_id !== conversationId ||
+        artifact.direction !== "face_to_hand" || artifact.size_bytes !== blob.size) {
+        throw new TransportError("invalid_response", 201);
+      }
+      this.engine.dispatch({ type: "artifacts", entries: [artifactEntry(artifact)] });
+      return artifact;
+    } catch (error) {
+      if (this.engine.generation() === generation && error instanceof TransportError && error.code === "unauthorized") {
+        this.invalidateCredentials();
+      }
+      throw error;
     }
   };
 

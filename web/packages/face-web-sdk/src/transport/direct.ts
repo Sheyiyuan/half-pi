@@ -1,7 +1,8 @@
-import { nonempty, object } from "../protocol/schema.js";
-import { validArtifactID } from "../protocol/artifacts.js";
+import { nonempty, object, utf8Bytes } from "../protocol/schema.js";
+import { validArtifactFilename, validArtifactID } from "../protocol/artifacts.js";
+import type { ArtifactRef } from "../protocol/wire.js";
 import { commandPath, type CommandPayload, type CommandType } from "../protocol/validators.js";
-import { readArtifact } from "./artifact.js";
+import { readArtifact, readUploadedArtifact } from "./artifact.js";
 import { SDKError, TransportError, type ArtifactBlob, type ConnectCredentials, type EventStreamListener, type FaceSession, type MindTransport } from "./transport.js";
 
 const registeredSchema = object({ session_id: nonempty, client_id: nonempty, server_id: nonempty });
@@ -102,6 +103,17 @@ export class DirectMindTransport implements MindTransport {
     return abortable(this.getArtifact(link, artifactId, maxBytes, signal), signal);
   }
 
+  uploadArtifact(conversationId: string, blob: Blob, filename: string, callerSignal?: AbortSignal): Promise<ArtifactRef> {
+    if (!conversationId.trim() || utf8Bytes(conversationId) > 512 || /[\u0000-\u001f\u007f-\u009f]/.test(conversationId) ||
+      !validArtifactFilename(filename)) {
+      return Promise.reject(new SDKError("invalid_command"));
+    }
+    const link = this.#connection;
+    if (!link?.sessionId) return Promise.reject(new TransportError("disconnected"));
+    const signal = callerSignal ? AbortSignal.any([callerSignal, link.controller.signal]) : link.controller.signal;
+    return abortable(this.postArtifact(link, conversationId, blob, filename, signal), signal);
+  }
+
   private async getArtifact(link: Connection, artifactId: string, maxBytes: number, signal: AbortSignal): Promise<ArtifactBlob> {
     if (signal.aborted) throw new TransportError("disconnected");
     const response = await this.fetch("/api/v1/artifacts/" + encodeURIComponent(artifactId), { method: "GET", signal });
@@ -114,6 +126,25 @@ export class DirectMindTransport implements MindTransport {
     if (response.status === 410) throw new TransportError("artifact_gone", 410);
     if (response.status !== 200) throw new TransportError("http_error", response.status);
     return readArtifact(response, maxBytes, signal);
+  }
+
+  private async postArtifact(
+    link: Connection, conversationId: string, blob: Blob, filename: string, signal: AbortSignal,
+  ): Promise<ArtifactRef> {
+    if (signal.aborted) throw new TransportError("disconnected");
+    const body = new FormData();
+    body.set("conversation_id", conversationId);
+    body.set("file", blob, filename);
+    const response = await this.fetch("/api/v1/artifacts", { method: "POST", body, signal }, true);
+    if (this.#connection !== link) {
+      void response.body?.cancel().catch(() => {});
+      throw new TransportError("disconnected");
+    }
+    if (response.status === 401) throw this.endLink(link, "unauthorized", 401);
+    if (response.status === 404) throw new TransportError("artifact_not_found", 404);
+    if (response.status === 413) throw new TransportError("artifact_too_large", 413);
+    if (response.status !== 201 && response.status !== 200) throw new TransportError("http_error", response.status);
+    return readUploadedArtifact(response, conversationId, blob.size, signal);
   }
 
   private async read(link: Connection, registered: (session: FaceSession) => void): Promise<void> {
@@ -194,14 +225,16 @@ export class DirectMindTransport implements MindTransport {
     return error;
   }
 
-  private async fetch(path: string, init: RequestInit): Promise<Response> {
+  private async fetch(path: string, init: RequestInit, keepBody = init.method === "GET"): Promise<Response> {
     if (!this.#credentials) throw new TransportError("unauthorized");
     try {
       const response = await this.request(this.#credentials.serverUrl + path, {
         ...init, cache: "no-store", credentials: "omit", redirect: "error",
         headers: { ...init.headers, Authorization: `Bearer ${this.#credentials.token}` },
       });
-      if (response.status !== 200 || init.method !== "GET") void response.body?.cancel().catch(() => {});
+      if (!keepBody || (response.status !== 200 && response.status !== 201)) {
+        void response.body?.cancel().catch(() => {});
+      }
       return response;
     } catch {
       throw new TransportError(init.signal?.aborted ? "disconnected" : "upstream_unavailable");

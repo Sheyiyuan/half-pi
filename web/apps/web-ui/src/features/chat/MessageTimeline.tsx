@@ -6,6 +6,7 @@ import { ArrowDown, CircleAlert } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Virtuoso, type Components, type ListRange, type VirtuosoHandle } from "react-virtuoso";
 import { ThinkingBlock } from "./ThinkingBlock";
+import { TurnProcessBlock } from "./TurnProcessBlock";
 import { UserMessageRail, type UserMessageJump } from "./UserMessageRail";
 import { committedHistory, timelineRows, uncommittedToolRows, type Timeline, type TimelineRow } from "./timelineRows";
 import { BrandLogo } from "../../components/BrandLogo";
@@ -46,9 +47,11 @@ function rowSpacing(row: TimelineRow, prev: TimelineRow | undefined, next: Timel
   const top = !prev ? "pt-3" : user && !isUserRow(prev) ? "pt-5" : "";
   const bottom = user
     ? (isUserRow(next) ? "pb-2" : "pb-4")
-    : isToolRow(row)
-      ? (isToolRow(next) ? "pb-1.5" : "pb-3")
-      : isToolRow(next) ? "pb-2.5" : "pb-3";
+    : row.kind === "process"
+      ? (next && !isUserRow(next) ? "pb-2.5" : "pb-3")
+      : isToolRow(row)
+        ? (isToolRow(next) ? "pb-1.5" : "pb-3")
+        : isToolRow(next) ? "pb-2.5" : "pb-3";
   return cn("chat-width", top, bottom);
 }
 
@@ -127,7 +130,8 @@ function ConversationTimeline({ state, onError, mobile, onRun }: {
     return ids;
   }, [id, liveTools, showArtifacts, toolHistory]);
   const announcedArtifacts = useMemo(() => showArtifacts ? Object.values(state.artifacts).flatMap(view =>
-    view?.conversationId === id && view.announced && view.artifact && !attachedArtifacts.has(view.artifact.artifact_id)
+    view?.conversationId === id && view.announced && view.artifact?.direction === "hand_to_face" &&
+      !attachedArtifacts.has(view.artifact.artifact_id)
       ? [view.artifact] : []) : [], [attachedArtifacts, id, showArtifacts, state.artifacts]);
   const stream = timeline?.stream;
   const approvals = useMemo(() => isDraftNew || !canRead ? [] : pendingApprovals(state, id), [state, id, isDraftNew, canRead]);
@@ -137,21 +141,25 @@ function ConversationTimeline({ state, onError, mobile, onRun }: {
   const reason = timeline?.lastChatFailure;
   const failureMessage = failure && (displayText(reason?.message ?? "").trim() ||
     errorMessage(reason?.code ?? (timeline?.lastChatStatus === "timed_out" ? "timeout" : "internal_error")));
-  const rows = useMemo(() => timelineRows(history, stream, liveTools, announcedArtifacts, approvals, failureMessage),
-    [history, stream, liveTools, announcedArtifacts, approvals, failureMessage]);
+  const rows = useMemo(() => timelineRows(history, stream, liveTools, announcedArtifacts, approvals, failureMessage, {
+    conversationId: id, showArtifacts,
+  }), [history, stream, liveTools, announcedArtifacts, approvals, failureMessage, id, showArtifacts]);
   const rowIndexes = useMemo(() => new Map(rows.map((row, index) => [row.key, index])), [rows]);
-  const [indexedHistory, setIndexedHistory] = useState({ history, firstIndex: initialFirstIndex });
-  const firstIndex = indexedHistory.firstIndex;
-  if (indexedHistory.history !== history) {
-    const oldFirst = indexedHistory.history.rows[0]?.key;
-    const prefixSize = oldFirst ? Math.max(0, history.rows.findIndex(row => row.key === oldFirst)) : 0;
+  const [indexedRows, setIndexedRows] = useState({ rows, history, firstIndex: initialFirstIndex });
+  const firstIndex = indexedRows.firstIndex;
+  if (indexedRows.history !== history) {
+    const oldFirst = indexedRows.rows[0]?.key;
+    const prefixSize = oldFirst ? Math.max(0, rows.findIndex(row => row.key === oldFirst)) : 0;
     // This adjustment is published together with data so Virtuoso keeps its measurements on a prepend.
-    setIndexedHistory({ history, firstIndex: firstIndex - prefixSize });
+    setIndexedRows({ rows, history, firstIndex: firstIndex - prefixSize });
+  } else if (indexedRows.rows !== rows) {
+    setIndexedRows({ rows, history, firstIndex });
   }
 
   const saved = useRef(state.drafts[id]?.scrollAnchor).current;
   const savedIndex = saved && (rowIndexes.get(messageKey(saved.messageSeq)) ??
-    rows.findIndex(row => row.kind === "tool" && row.messageSeq === saved.messageSeq));
+    rows.findIndex(row => (row.kind === "tool" && row.messageSeq === saved.messageSeq) ||
+      (row.kind === "process" && row.messageSeqs.includes(saved.messageSeq))));
   const anchorIndex = savedIndex !== undefined && savedIndex >= 0 ? savedIndex : undefined;
   const pendingAnchor = useRef(anchorIndex === undefined ? saved : undefined);
   const remembered = useRef(saved);
@@ -396,6 +404,7 @@ const TimelineItem = memo(function TimelineItem({ row, spacing, connectTool, too
 function renderRow(row: TimelineRow, connectTool: boolean, toolProps: ToolRowsProps, focusedApprovals: Set<string>) {
   switch (row.kind) {
     case "message": return <CommittedMessage message={row.message} />;
+    case "process": return <TurnProcessBlock row={row} toolProps={toolProps} />;
     case "tool": return <ToolCallCard tool={row.tool} messageSeq={row.messageSeq} connectBottom={connectTool} {...toolProps} />;
     case "liveTool": return <ToolCallCard live={row.tool} connectBottom={connectTool} {...toolProps} />;
     case "artifact": return <ArtifactCard artifact={row.artifact} />;

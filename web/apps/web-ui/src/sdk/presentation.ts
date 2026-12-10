@@ -38,6 +38,9 @@ const errors = new Map([
   ["chat_outcome_unconfirmed", "发送结果待确认。重连后将自动查询回执。"],
   ["chat_receipt_interrupted", "上一次对话已中断。请检查历史和草稿，再决定是否发送。"],
   ["invalid_command", "提交内容无效或超过 Mind 的限制。"],
+  ["artifact_too_large", "文件超过 Mind 允许的大小或存储配额上限。"],
+  ["artifact_not_found", "无法访问所选附件，请移除后重新上传。"],
+  ["artifact_gone", "附件已过期或已删除，请移除后重新上传。"],
   ["internal_error", "Mind 处理请求时发生错误。"],
   ["timeout", "等待 Mind 完成对话超时。"],
   ["context_limit", "对话超过了模型的上下文限制。"],
@@ -94,6 +97,14 @@ export function cacheHitPercent(cacheReadTokens: number, inputTokens: number): n
 export function projectNameById(state: Pick<FaceSDKState, "projects">, id?: string): string | undefined {
   const project = state.projects.find(item => item.id === id);
   return project && displayText(project.name);
+}
+
+const byteSizeFormat = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: 1 });
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${byteSizeFormat.format(bytes / 1024)} KiB`;
+  return `${byteSizeFormat.format(bytes / 1024 ** 2)} MiB`;
 }
 
 export function usageContextWindow(state: FaceSDKState, id: string): number {

@@ -9,6 +9,7 @@ import type { ActivityTarget } from "../features/activity/activityModel";
 import { HandsView } from "../features/activity/HandsView";
 import { ChatComposer } from "../features/chat/ChatComposer";
 import { ComposerModelControls } from "../features/chat/ComposerModelControls";
+import { useComposerAttachments } from "../features/chat/useComposerAttachments";
 import { SettingsView, type SettingsSection } from "../features/settings/SettingsView";
 import { MessageTimeline } from "../features/chat/MessageTimeline";
 import { StatusBanners } from "../features/chat/StatusBanners";
@@ -201,6 +202,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
 type ComposerSettings = Pick<FaceConversationSettingsResult, "model_id" | "reasoning_effort" | "context_window">;
 type QueuedMessage = {
   text: string;
+  artifactIds?: readonly string[];
   mode: "followup" | "interrupt";
   requestId: string;
   phase: "waiting" | "ready" | "paused";
@@ -231,7 +233,14 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
   const saving = useRef(new Set<string>());
   const [submitting, setSubmitting] = useState<ReadonlySet<string>>(new Set());
   const sending = useRef(new Set<string>());
-  const submitted = useRef<{ id: string; initialDraft: boolean; requestId?: string; nextIdentical?: string } | null>(null);
+  const submitted = useRef<{
+    id: string; initialDraft: boolean; requestId?: string; nextIdentical?: string;
+    artifactIds?: readonly string[]; clearedArtifacts?: boolean;
+  } | null>(null);
+  const {
+    canAttach, attachments, attachmentIssue, getAttachments,
+    addFiles, removeAttachment, moveConversationAttachments, uploadPendingForConversation, clearSubmittedArtifacts,
+  } = useComposerAttachments(sdk, state);
   const usable = ready(state);
   const hasChat = can(state, "face:chat");
   const canStop = usable && stream?.phase === "streaming";
@@ -243,11 +252,16 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
     const request = stream?.request;
     const local = submitted.current;
     if (!request || !local || (local.id !== id && !local.initialDraft)) return;
-    if (local.requestId === request.request_id) return;
     local.id = id;
-    local.requestId = request.request_id;
-    if (sdk.getState().drafts[id]?.text === request.content) sdk.chat.updateDraft("", id);
-  }, [id, sdk, stream?.request]);
+    if (local.requestId !== request.request_id) {
+      local.requestId = request.request_id;
+      if (sdk.getState().drafts[id]?.text === request.content) sdk.chat.updateDraft("", id);
+    }
+    if (stream?.phase === "streaming" && local.artifactIds?.length && !local.clearedArtifacts) {
+      local.clearedArtifacts = true;
+      clearSubmittedArtifacts(id, local.artifactIds);
+    }
+  }, [clearSubmittedArtifacts, id, sdk, stream?.phase, stream?.request]);
 
   useLayoutEffect(() => {
     setDraftSettings(undefined);
@@ -308,30 +322,81 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
   }
 
   async function send(message?: QueuedMessage) {
-    if (sending.current.has(id) || saving.current.has(id)) return;
-    sending.current.add(id);
-    const local = { id, initialDraft: isDraftNew, nextIdentical: undefined as string | undefined };
+    const originId = id;
+    if (sending.current.has(originId) || saving.current.has(originId)) return;
+    const currentItems = message ? [] : getAttachments(originId);
+    if (currentItems.some(item => item.status === "uploading" || item.status === "error")) return;
+    sending.current.add(originId);
+    const pendingDraftSettings = draftSettings;
+    const local = {
+      id: originId, initialDraft: isDraftNew,
+      nextIdentical: undefined as string | undefined,
+      artifactIds: undefined as readonly string[] | undefined,
+      clearedArtifacts: false,
+    };
     submitted.current = local;
     setSubmitting(new Set(sending.current));
     try {
-      await execute(() => {
-        if (isDraftNew && draftProjectId) {
-          return sdk.chat.send(sdk.getState().drafts[id]?.text, { projectId: draftProjectId, settings: draftSettings });
+      await execute(async () => {
+        if (!message && isDraftNew && currentItems.length > 0) {
+          const draftText = sdk.getState().drafts[originId]?.text ?? "";
+          const created = await sdk.conversations.create({ ...(draftProjectId ? { projectId: draftProjectId } : {}) });
+          const targetId = created.conversation_id;
+          sending.current.add(targetId);
+          local.id = targetId;
+          local.initialDraft = false;
+          moveConversationAttachments(originId, targetId);
+          await sdk.conversations.select(targetId);
+          sdk.chat.updateDraft(draftText, targetId);
+          const uploadedIds = await uploadPendingForConversation(targetId);
+          if (!uploadedIds) return;
+          local.artifactIds = uploadedIds;
+          const result = await sdk.chat.send(draftText, {
+            ...(pendingDraftSettings ? { settings: pendingDraftSettings } : {}),
+            artifactIds: uploadedIds,
+          });
+          if (!local.clearedArtifacts && result.status === "succeeded") {
+            local.clearedArtifacts = true;
+            clearSubmittedArtifacts(targetId, uploadedIds);
+          }
+          return result;
         }
-        if (isDraftNew && draftSettings) return sdk.chat.send(undefined, { settings: draftSettings });
+        if (!message && currentItems.length > 0) {
+          const uploadedIds = await uploadPendingForConversation(originId);
+          if (!uploadedIds) return;
+          local.artifactIds = uploadedIds;
+          const result = await sdk.chat.send(
+            isDraftNew && draftProjectId ? sdk.getState().drafts[originId]?.text : undefined,
+            {
+              ...(isDraftNew && draftProjectId ? { projectId: draftProjectId } : {}),
+              ...(isDraftNew && pendingDraftSettings ? { settings: pendingDraftSettings } : {}),
+              artifactIds: uploadedIds,
+            },
+          );
+          if (!local.clearedArtifacts && result.status === "succeeded") {
+            local.clearedArtifacts = true;
+            clearSubmittedArtifacts(local.id, uploadedIds);
+          }
+          return result;
+        }
+        if (isDraftNew && draftProjectId) {
+          return sdk.chat.send(sdk.getState().drafts[originId]?.text, { projectId: draftProjectId, settings: pendingDraftSettings });
+        }
+        if (isDraftNew && pendingDraftSettings) return sdk.chat.send(undefined, { settings: pendingDraftSettings });
         if (!message) return sdk.chat.send();
         // SDK send(text) stages text in its draft. Preserve any newer text the user typed.
-        const { text } = message;
-        const prior = sdk.getState().drafts[id]?.text ?? "";
+        const { text, artifactIds } = message;
+        const prior = sdk.getState().drafts[originId]?.text ?? "";
         local.nextIdentical = prior === text ? prior : undefined;
-        const result = sdk.chat.send(text);
-        if (prior !== text && sdk.getState().drafts[id]?.text === text) sdk.chat.updateDraft(prior, id);
+        local.artifactIds = artifactIds;
+        const result = artifactIds?.length ? sdk.chat.send(text, { artifactIds }) : sdk.chat.send(text);
+        if (prior !== text && sdk.getState().drafts[originId]?.text === text) sdk.chat.updateDraft(prior, originId);
         return result.catch(error => {
           // A preflight rejection never dispatched the queued text. Retain it for editing.
           const current = sdk.getState();
           if (error instanceof SDKError && ["operation_pending", "invalid_command", "not_ready", "not_permitted"].includes(error.code) &&
-            current.connectionGeneration === state.connectionGeneration && !currentQueues.current.has(id)) {
-            setQueue(id, { ...message, phase: "paused" });
+            current.connectionGeneration === state.connectionGeneration && !currentQueues.current.has(originId)) {
+            setQueue(originId, { ...message, phase: "paused" });
           }
           throw error;
         });
@@ -342,7 +407,8 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
         sdk.chat.updateDraft(local.nextIdentical, local.id);
       }
       if (submitted.current === local && !current.timelines[local.id]?.stream) submitted.current = null;
-      sending.current.delete(id);
+      sending.current.delete(originId);
+      sending.current.delete(local.id);
       setSubmitting(new Set(sending.current));
     }
   }
@@ -356,7 +422,10 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
       if (!message || message.phase === "paused") await send();
       return;
     }
-    const effectiveBehavior = busySendBehavior === "steer" && !supports(current, FaceFeature.ChatSteer) ? "followup" : busySendBehavior;
+    const currentItems = getAttachments(id);
+    if (currentItems.some(item => item.status === "uploading" || item.status === "error")) return;
+    const effectiveBehavior = busySendBehavior === "steer" && (!supports(current, FaceFeature.ChatSteer) || currentItems.length > 0)
+      ? "followup" : busySendBehavior;
     if (effectiveBehavior === "block" || currentQueues.current.has(id) ||
       (effectiveBehavior !== "followup" && (active.phase !== "streaming" || active.cancelling))) return;
     const text = current.drafts[id]?.text.trim();
@@ -384,8 +453,13 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
       }
       return;
     }
-    const message: QueuedMessage = { text, mode: effectiveBehavior, requestId: active.requestId, phase: "waiting" };
+    const queuedArtifactIds = currentItems.flatMap(item => item.artifactId ? [item.artifactId] : []);
+    const message: QueuedMessage = {
+      text, ...(queuedArtifactIds.length ? { artifactIds: queuedArtifactIds } : {}),
+      mode: effectiveBehavior, requestId: active.requestId, phase: "waiting",
+    };
     setQueue(id, message);
+    if (queuedArtifactIds.length) clearSubmittedArtifacts(id, queuedArtifactIds);
     sdk.chat.updateDraft("", id);
     if (effectiveBehavior === "interrupt") await execute(async () => {
       try {
@@ -415,6 +489,8 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
   return <ChatComposer key={id} conversationId={id} isDraft={isDraftNew} mobile={mobile} visible={visible} text={draft?.text ?? ""}
     recoveryText={draft?.recoveryText && displayText(draft.recoveryText)} canChat={canChat}
     readOnlyNotice={readOnlyNotice} available={usable}
+    canAttach={canAttach} attachments={attachments} attachmentIssue={attachmentIssue}
+    onAddFiles={addFiles} onRemoveAttachment={itemId => removeAttachment(itemId, id)}
     sending={preparing || savingSettings} active={Boolean(stream)}
     queuedText={queued?.text} queuedMode={queued?.mode} queuePaused={queued?.phase === "paused"}
     busySendBehavior={busySendBehavior} steerSupported={supports(state, FaceFeature.ChatSteer)}

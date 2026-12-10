@@ -6,6 +6,7 @@ export const MAX_CHAT_STREAM_CHUNKS = 2048;
 export const MAX_REASONING_BYTES = 128 * 1024;
 export const MAX_THINKING_STREAM_BYTES = 512 * 1024;
 export const MAX_THINKING_STREAM_CHUNKS = 4096;
+export const MAX_CHAT_ARTIFACT_IDS = 16;
 
 export const FaceFeature = {
   Models: 'models.v1',
@@ -101,6 +102,7 @@ export const FaceChat = object({
   content: str,
   path_references: optional(array(FacePathReference)),
   skill_references: optional(array(FaceSkillReference)),
+  artifact_ids: optional(array(str)),
   delegation: optional(FaceDelegationAuthorization),
 });
 export type FaceChat = Infer<typeof FaceChat>;

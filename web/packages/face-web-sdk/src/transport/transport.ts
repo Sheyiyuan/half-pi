@@ -1,4 +1,4 @@
-import type { FaceErrorCode, FaceResult } from "../protocol/wire.js";
+import type { ArtifactRef, FaceErrorCode, FaceResult } from "../protocol/wire.js";
 import type { CommandPayload, CommandType } from "../protocol/validators.js";
 
 export interface ConnectCredentials {
@@ -33,6 +33,7 @@ export interface MindTransport {
   // Resolves only after the command POST returns HTTP 202.
   send<K extends CommandType>(type: K, payload: CommandPayload<K>, signal: AbortSignal): Promise<void>;
   fetchArtifact?(artifactId: string, maxBytes: number, signal?: AbortSignal): Promise<ArtifactBlob>;
+  uploadArtifact?(conversationId: string, blob: Blob, filename: string, signal?: AbortSignal): Promise<ArtifactRef>;
 }
 
 export type TransportErrorCode =

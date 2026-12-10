@@ -1,0 +1,214 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { FaceFeature, TransportError, type ArtifactRef, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import { expect, test, vi } from "vitest";
+import { App } from "../App";
+import { access, deferred, emptyTimeline, phaseConversation, phaseNow, phaseOnline, sdkFixture } from "./fixture";
+
+function uploadedRef(index: number, conversationId = phaseConversation.conversation_id, filename = `file-${index}.txt`, size = 5): ArtifactRef {
+  return {
+    artifact_id: `art_up${index}`,
+    conversation_id: conversationId,
+    direction: "face_to_hand",
+    filename,
+    media_type: "text/plain",
+    size_bytes: size,
+    sha256: "cd".repeat(32),
+    previewable: false,
+    created_at: phaseNow,
+    expires_at: "2099-12-09T10:19:00Z",
+  };
+}
+
+function capabilitiesWithArtifacts(scopes?: Parameters<typeof access>[0], maxArtifactBytes = 1024) {
+  const base = access(scopes, [FaceFeature.Artifacts]);
+  return { ...base, limits: { ...base.limits, max_artifact_bytes: maxArtifactBytes } };
+}
+
+test("附件按钮受 artifacts.v1 与会话写权限门控", () => {
+  const withoutFeature = sdkFixture({ ...phaseOnline, capabilities: access() });
+  const { unmount } = render(<App sdk={withoutFeature.sdk} />);
+  expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+  unmount();
+
+  const withoutWriteScope = sdkFixture({
+    ...phaseOnline,
+    capabilities: capabilitiesWithArtifacts(["face:chat", "face:sessions:read"]),
+  });
+  render(<App sdk={withoutWriteScope.sdk} />);
+  expect(screen.queryByRole("button", { name: "添加附件" })).toBeNull();
+});
+
+test("已有对话支持选文件、拖拽高亮与剪贴板粘贴，发送携带 artifact_ids 并在接纳后清空", async () => {
+  const user = userEvent.setup();
+  let count = 0;
+  const uploadGate = deferred<ArtifactRef>();
+  const upload = vi.fn<FaceWebSDK["artifacts"]["upload"]>((conversationId, file) => {
+    const index = ++count;
+    const blob = file instanceof Blob ? file : file.blob;
+    const name = file instanceof Blob ? file.name : file.filename;
+    if (index === 1) return uploadGate.promise;
+    return Promise.resolve(uploadedRef(index, conversationId, name, blob.size));
+  });
+  const send = vi.fn<FaceWebSDK["chat"]["send"]>(async () => ({ request_id: "sent", status: "succeeded" }));
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: capabilitiesWithArtifacts(),
+    timelines: { [phaseConversation.conversation_id]: emptyTimeline },
+  });
+
+  const { container } = render(<App sdk={{
+    ...sdk,
+    artifacts: { ...sdk.artifacts, upload },
+    chat: { ...sdk.chat, send },
+  }} />);
+
+  expect(screen.getByRole("button", { name: "添加附件" })).toBeEnabled();
+  const input = screen.getByRole("textbox", { name: "消息" });
+  await user.type(input, "请分析这些文件");
+
+  // 1. File picker -> shows uploading chip and blocks Send until upload resolves.
+  const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const picked = new File(["hello"], "report.csv", { type: "text/csv" });
+  await user.upload(fileInput, picked);
+  const list = screen.getByRole("list", { name: "已添加附件" });
+  expect(within(list).getByText("report.csv")).toBeVisible();
+  expect(within(list).getByText("上传中…")).toBeVisible();
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+
+  await act(async () => uploadGate.resolve(uploadedRef(1, phaseConversation.conversation_id, "report.csv", 5)));
+  expect(within(list).queryByText("上传中…")).toBeNull();
+  expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+
+  // 2. Drag-and-drop -> shows drop highlight on dragEnter and uploads dropped file.
+  const form = screen.getByRole("form", { name: "消息输入区" });
+  const dropped = new File(["data"], "notes.md", { type: "text/markdown" });
+  fireEvent.dragEnter(form, { dataTransfer: { types: ["Files"], files: [dropped] } });
+  expect(form).toHaveAttribute("data-dropping", "true");
+  fireEvent.drop(form, { dataTransfer: { types: ["Files"], files: [dropped] } });
+  expect(form).not.toHaveAttribute("data-dropping");
+  expect(await within(list).findByText("notes.md")).toBeVisible();
+
+  // 3. Clipboard paste of an unnamed screenshot -> synthesizes paste-*.png and allows removal.
+  const screenshot = new File([Uint8Array.of(1, 2, 3)], "", { type: "image/png" });
+  fireEvent.paste(input, {
+    clipboardData: {
+      files: [screenshot],
+      items: [{ kind: "file", getAsFile: () => screenshot }],
+      getData: () => "",
+    },
+  });
+  const pastedName = await within(list).findByText(/^paste-\d+\.png$/);
+  expect(pastedName).toBeVisible();
+
+  // Remove the dropped file before sending.
+  await user.click(screen.getByRole("button", { name: "移除附件 notes.md" }));
+  expect(within(list).queryByText("notes.md")).toBeNull();
+
+  // 4. Send forwards remaining artifact_ids in order and clears chips once accepted.
+  await user.click(screen.getByRole("button", { name: "发送" }));
+  expect(send).toHaveBeenCalledExactlyOnceWith(undefined, { artifactIds: ["art_up1", "art_up3"] });
+  expect(screen.queryByRole("list", { name: "已添加附件" })).toBeNull();
+});
+
+test("新对话草稿暂存附件，发送时先创建会话再上传文件并附带 artifact_ids", async () => {
+  const user = userEvent.setup();
+  const events: string[] = [];
+  const create = vi.fn<FaceWebSDK["conversations"]["create"]>(async () => {
+    events.push("create");
+    return { ...phaseConversation, conversation_id: "conv-created", name: "新建会话" };
+  });
+  const upload = vi.fn<FaceWebSDK["artifacts"]["upload"]>(async (conversationId, file) => {
+    const name = file instanceof Blob ? file.name : file.filename;
+    events.push(`upload:${conversationId}:${name}`);
+    return uploadedRef(1, conversationId, name, 4);
+  });
+  const send = vi.fn<FaceWebSDK["chat"]["send"]>(async (text, options) => {
+    events.push(`send:${text}:${options?.artifactIds?.join(",")}`);
+    return { request_id: "sent", status: "succeeded" };
+  });
+
+  const { sdk, patch } = sdkFixture({
+    ...phaseOnline,
+    capabilities: capabilitiesWithArtifacts(),
+    selection: { id: "draft-initial", isDraftNew: true },
+    conversations: [],
+    drafts: { "draft-initial": { text: "" } },
+  });
+
+  const { container } = render(<App sdk={{
+    ...sdk,
+    conversations: {
+      ...sdk.conversations,
+      create: async options => {
+        const created = await create(options);
+        patch({ conversations: [created] });
+        return created;
+      },
+    },
+    artifacts: { ...sdk.artifacts, upload },
+    chat: { ...sdk.chat, send },
+  }} />);
+
+  const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+  await user.upload(fileInput, new File(["plan"], "spec.txt", { type: "text/plain" }));
+  expect(upload).not.toHaveBeenCalled();
+  expect(screen.getByText("待上传")).toBeVisible();
+
+  await user.type(screen.getByRole("textbox", { name: "消息" }), "结合附件给出方案");
+  await user.click(screen.getByRole("button", { name: "发送" }));
+
+  expect(events).toEqual([
+    "create",
+    "upload:conv-created:spec.txt",
+    "send:结合附件给出方案:art_up1",
+  ]);
+  expect(screen.queryByRole("list", { name: "已添加附件" })).toBeNull();
+});
+
+test("拦截超出 maxArtifactBytes、HTTP 413 与超过 16 个文件的限制", async () => {
+  const user = userEvent.setup();
+  let next = 0;
+  const upload = vi.fn<FaceWebSDK["artifacts"]["upload"]>(async (conversationId, file) => {
+    const name = file instanceof Blob ? file.name : file.filename;
+    if (name === "quota.bin") throw new TransportError("artifact_too_large", 413);
+    return uploadedRef(++next, conversationId, name, 2);
+  });
+  const send = vi.fn<FaceWebSDK["chat"]["send"]>(async () => ({ request_id: "sent", status: "succeeded" }));
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: capabilitiesWithArtifacts(undefined, 8),
+    timelines: { [phaseConversation.conversation_id]: emptyTimeline },
+    drafts: { [phaseConversation.conversation_id]: { text: "测试限制" } },
+  });
+
+  const { container } = render(<App sdk={{
+    ...sdk,
+    artifacts: { ...sdk.artifacts, upload },
+    chat: { ...sdk.chat, send },
+  }} />);
+
+  const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+
+  // Client-side maxArtifactBytes check prevents upload and disables Send until removed.
+  await user.upload(fileInput, new File(["0123456789"], "huge.bin"));
+  expect(upload).not.toHaveBeenCalled();
+  expect(screen.getByText("超过大小限制")).toBeVisible();
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "移除附件 huge.bin" }));
+  expect(screen.getByRole("button", { name: "发送" })).toBeEnabled();
+
+  // Server HTTP 413 surfaces error on the chip and keeps Send disabled until removed.
+  await user.upload(fileInput, new File(["ok"], "quota.bin"));
+  expect(await screen.findByText("超过大小限制")).toBeVisible();
+  expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "移除附件 quota.bin" }));
+
+  // 16-file cap ignores overflow and warns clearly.
+  const batch = Array.from({ length: 18 }, (_, index) => new File(["ok"], `item-${index + 1}.txt`));
+  await user.upload(fileInput, batch);
+  const list = screen.getByRole("list", { name: "已添加附件" });
+  expect(within(list).getAllByRole("listitem")).toHaveLength(16);
+  expect(screen.getByText(/单次最多附加 16 个文件/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "添加附件" })).toBeDisabled();
+});

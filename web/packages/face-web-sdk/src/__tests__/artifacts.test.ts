@@ -36,6 +36,7 @@ function mind(options: { artifacts?: boolean; limit?: number } = {}) {
     });
   }
   const downloads = vi.fn<typeof fetch>();
+  const uploads = vi.fn<typeof fetch>();
   let feed: ReturnType<typeof eventFeed> | undefined;
   let eventsSignal: AbortSignal | null | undefined;
   let session = 0;
@@ -48,6 +49,7 @@ function mind(options: { artifacts?: boolean; limit?: number } = {}) {
       await domain.openEvents({ onEvent: events.frame, onError: () => {} });
       return events.response;
     }
+    if (path === "/api/v1/artifacts") return uploads(url, init);
     if (path.startsWith("/api/v1/artifacts/")) return downloads(url, init);
     const command = ("face." + path.slice("/api/v1/".length).replaceAll("/", ".")) as CommandType;
     await domain.send(command, JSON.parse(String(init?.body)));
@@ -59,7 +61,7 @@ function mind(options: { artifacts?: boolean; limit?: number } = {}) {
     reconnectMinMs: 1, reconnectMaxMs: 8,
   });
   clients.push(sdk);
-  return { sdk, domain, downloads, eventsSignal: () => eventsSignal, drop: () => feed?.end() };
+  return { sdk, domain, downloads, uploads, eventsSignal: () => eventsSignal, drop: () => feed?.end() };
 }
 
 function artifactBlock(value: unknown = artifact) {
@@ -445,5 +447,132 @@ describe("artifact binary downloads", () => {
     expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:artifact-test");
     expect(anchor.remove).toHaveBeenCalledOnce();
     expect(actions).toEqual(["click", "revoke"]);
+  });
+});
+
+describe("artifact uploads and chat attachments", () => {
+  const uploaded: ArtifactRef = {
+    ...artifact, artifact_id: "art_upload01", direction: "face_to_hand",
+    hand_id: undefined, run_id: undefined, title: undefined, size_bytes: 5,
+  };
+
+  function uploadResponse(value: unknown = uploaded, status = 201) {
+    return new Response(JSON.stringify(value), {
+      status, headers: { "Content-Type": "application/json; charset=utf-8" },
+    });
+  }
+
+  it("validates face.chat artifact_ids format, uniqueness and 16-item cap", () => {
+    const chat = { request_id: "req", conversation_id: "conv", content: "Inspect file" };
+    const maxIds = Array.from({ length: 16 }, (_, index) => `art_file${index}`);
+    expect(validateCommand("face.chat", chat)).toBe(true);
+    expect(validateCommand("face.chat", { ...chat, artifact_ids: maxIds })).toBe(true);
+    expect(validateCommand("face.chat", { ...chat, artifact_ids: [...maxIds, "art_extra"] })).toBe(false);
+    expect(validateCommand("face.chat", { ...chat, artifact_ids: ["art_dup", "art_dup"] })).toBe(false);
+    expect(validateCommand("face.chat", { ...chat, artifact_ids: ["art_../bad"] })).toBe(false);
+  });
+
+  it("uploads multipart form data with Bearer auth, validates 201 ArtifactRef and records state", async () => {
+    const { sdk, domain, uploads } = mind();
+    domain.scopes = ["face:chat", "face:sessions:write"];
+    uploads.mockResolvedValue(uploadResponse());
+    await sdk.connect(credentials);
+
+    const file = new File(["hello"], "图表.png", { type: "image/png" });
+    const ref = await sdk.artifacts.upload("conv", file);
+    expect(ref).toEqual(uploaded);
+    expect(uploads).toHaveBeenCalledOnce();
+    const [requestUrl, init] = uploads.mock.calls[0]!;
+    expect(String(requestUrl)).toBe(`${credentials.serverUrl}/api/v1/artifacts`);
+    expect(new URL(String(requestUrl)).search).toBe("");
+    expect(init).toMatchObject({
+      method: "POST", headers: { Authorization: authorization },
+      cache: "no-store", credentials: "omit", redirect: "error", signal: expect.any(AbortSignal),
+    });
+    const form = init?.body as FormData;
+    expect(form).toBeInstanceOf(FormData);
+    expect(form.get("conversation_id")).toBe("conv");
+    const sentFile = form.get("file") as File;
+    expect(sentFile.name).toBe("图表.png");
+    expect(await sentFile.text()).toBe("hello");
+    expect(sdk.getState().artifacts[uploaded.artifact_id]).toEqual({
+      artifact: uploaded, conversationId: "conv", status: "ready",
+    });
+  });
+
+  it("rejects invalid filenames, draft conversation IDs, missing scopes/features and oversized files before upload", async () => {
+    const { sdk, uploads } = mind();
+    await sdk.connect(credentials);
+    const draftId = sdk.conversations.startNewDraft();
+    await expect(sdk.artifacts.upload(draftId, new File(["a"], "ok.txt"))).rejects.toMatchObject({ code: "invalid_command" });
+    for (const badName of ["", "  ", ".", "..", "../a.txt", "a/b.txt", "a\\b.txt", "C:a.txt", "bad\u0000.txt"]) {
+      await expect(sdk.artifacts.upload("conv", { blob: new Blob(["a"]), filename: badName })).rejects.toMatchObject({ code: "invalid_command" });
+    }
+    const oversized = new File([new Uint8Array(maxArtifactBytes + 1)], "large.bin");
+    await expect(sdk.artifacts.upload("conv", oversized)).rejects.toMatchObject({ code: "artifact_too_large" });
+    expect(uploads).not.toHaveBeenCalled();
+
+    const readOnly = mind();
+    readOnly.domain.scopes = ["face:chat", "face:sessions:read"];
+    await readOnly.sdk.connect(credentials);
+    await expect(readOnly.sdk.artifacts.upload("conv", new File(["a"], "ok.txt"))).rejects.toMatchObject({ code: "not_permitted" });
+
+    const legacy = mind({ artifacts: false });
+    await legacy.sdk.connect(credentials);
+    await expect(legacy.sdk.artifacts.upload("conv", new File(["a"], "ok.txt"))).rejects.toMatchObject({ code: "feature_unavailable" });
+  });
+
+  it("handles HTTP 401 credential invalidation, HTTP 413 size rejections and malformed responses", async () => {
+    const { sdk, uploads, eventsSignal } = mind();
+    uploads.mockResolvedValueOnce(new Response("quota exceeded", { status: 413 }))
+      .mockResolvedValueOnce(uploadResponse({ ...uploaded, direction: "hand_to_face" }))
+      .mockResolvedValueOnce(uploadResponse({ ...uploaded, conversation_id: "other" }))
+      .mockResolvedValueOnce(uploadResponse({ ...uploaded, size_bytes: 9 }))
+      .mockResolvedValueOnce(new Response("unauthorized", { status: 401 }));
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    sdk.chat.updateDraft("keep until 401");
+
+    const file = new File(["hello"], "notes.txt");
+    await expect(sdk.artifacts.upload("conv", file)).rejects.toMatchObject({ code: "artifact_too_large", status: 413 });
+    expect(sdk.getState().authenticated).toBe(true);
+    await expect(sdk.artifacts.upload("conv", file)).rejects.toMatchObject({ code: "invalid_response" });
+    await expect(sdk.artifacts.upload("conv", file)).rejects.toMatchObject({ code: "invalid_response" });
+    await expect(sdk.artifacts.upload("conv", file)).rejects.toMatchObject({ code: "invalid_response" });
+
+    await expect(sdk.artifacts.upload("conv", file)).rejects.toMatchObject({ code: "unauthorized", status: 401 });
+    expect(eventsSignal()?.aborted).toBe(true);
+    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "unauthorized" }, drafts: {}, artifacts: {} });
+  });
+
+  it("forwards non-empty artifactIds on face.chat and validates limits and feature negotiation", async () => {
+    const { sdk, domain } = mind();
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+
+    const many = Array.from({ length: 17 }, (_, index) => `art_f${index}`);
+    await expect(sdk.chat.send("Too many", { artifactIds: many })).rejects.toMatchObject({ code: "invalid_command" });
+    await expect(sdk.chat.send("Duplicate", { artifactIds: ["art_1", "art_1"] })).rejects.toMatchObject({ code: "invalid_command" });
+    await expect(sdk.chat.send("Malformed", { artifactIds: ["bad"] })).rejects.toMatchObject({ code: "invalid_command" });
+
+    const withAttachments = sdk.chat.send("Analyze files", { artifactIds: ["art_a1", "art_b2"] });
+    await vi.waitFor(() => expect(sdk.getState().timelines.conv?.stream?.httpAccepted).toBe(true));
+    expect(domain.last("face.chat").payload).toMatchObject({
+      conversation_id: "conv", content: "Analyze files", artifact_ids: ["art_a1", "art_b2"],
+    });
+    domain.result(domain.last("face.chat"), undefined, { chat_id: "chat-id" });
+    await withAttachments;
+
+    const withoutAttachments = sdk.chat.send("Plain message", { artifactIds: [] });
+    await vi.waitFor(() => expect(sdk.getState().timelines.conv?.stream?.httpAccepted).toBe(true));
+    expect(domain.last("face.chat").payload.content).toBe("Plain message");
+    expect(domain.last("face.chat").payload).not.toHaveProperty("artifact_ids");
+    domain.result(domain.last("face.chat"), undefined, { chat_id: "chat-id" });
+    await withoutAttachments;
+
+    const legacy = mind({ artifacts: false });
+    await legacy.sdk.connect(credentials);
+    await legacy.sdk.conversations.select("conv");
+    await expect(legacy.sdk.chat.send("Unsupported", { artifactIds: ["art_a1"] })).rejects.toMatchObject({ code: "feature_unavailable" });
   });
 });

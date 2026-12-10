@@ -1,5 +1,5 @@
 import { str, utf8Bytes } from "./schema.js";
-import { ArtifactRef } from "./wire.js";
+import { ArtifactRef, MAX_CHAT_ARTIFACT_IDS } from "./wire.js";
 
 const bitmapTypes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
 const control = /[\u0000-\u001f\u007f-\u009f]/;
@@ -11,6 +11,10 @@ export function isArtifactPreviewMediaType(value: string): boolean {
 
 export function validArtifactID(value: string): boolean {
   return value.startsWith("art_") && value.length > 4 && value.length <= 128 && !/[^A-Za-z0-9]/.test(value.slice(4));
+}
+
+export function validChatArtifactIDs(ids: readonly string[]): boolean {
+  return ids.length <= MAX_CHAT_ARTIFACT_IDS && new Set(ids).size === ids.length && ids.every(validArtifactID);
 }
 
 export function validArtifactSHA256(value: string): boolean {

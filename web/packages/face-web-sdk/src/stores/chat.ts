@@ -1,4 +1,5 @@
 import type { Engine } from "../engine/sdk.js";
+import { validChatArtifactIDs } from "../protocol/artifacts.js";
 import { utf8Bytes } from "../protocol/schema.js";
 import type { DomainEvent } from "../protocol/validators.js";
 import {
@@ -10,6 +11,7 @@ import { hasScope, matchesChat, mergeMessages, summaryMessage } from "./reducer.
 import { emptyDraft, put, type ChatStream, type Draft } from "./state.js";
 
 export type ChatOptions = Pick<FaceChat, "path_references" | "skill_references" | "delegation"> & {
+  readonly artifactIds?: readonly string[];
   readonly activeHandId?: string;
   readonly projectId?: string;
   readonly settings?: {
@@ -48,9 +50,13 @@ export class ChatActions {
     if (!content.trim() || utf8Bytes(content) > (state.capabilities?.limits.max_chat_content_bytes ?? 256 * 1024)) {
       throw new SDKError("invalid_command");
     }
+    if (options.artifactIds !== undefined && (!Array.isArray(options.artifactIds) || !validChatArtifactIDs(options.artifactIds))) {
+      throw new SDKError("invalid_command");
+    }
     let generation: number;
     try {
       generation = this.engine.ready("face:chat");
+      if (options.artifactIds?.length && !this.engine.hasFeature(F.Artifacts)) throw new SDKError("feature_unavailable");
     } catch (error) {
       if (this.engine.state().authenticated) this.engine.notice(errorCode(error), id);
       throw error;
@@ -59,7 +65,7 @@ export class ChatActions {
 
     const requestId = this.engine.id();
     // Freeze the submitted values separately from the next draft the user may type.
-    const { path_references, skill_references, delegation, activeHandId, projectId, settings } =
+    const { path_references, skill_references, delegation, artifactIds, activeHandId, projectId, settings } =
       JSON.parse(JSON.stringify(options)) as ChatOptions;
     this.preparing.add(id);
     try {
@@ -90,6 +96,7 @@ export class ChatActions {
       this.engine.checkGeneration(generation);
       const request: FaceChat = {
         request_id: requestId, conversation_id: id, content, path_references, skill_references, delegation,
+        ...(artifactIds?.length ? { artifact_ids: [...artifactIds] } : {}),
       };
       this.setStream(id, {
         requestId, request, historyBase: this.engine.state().timelines[id]?.messages.at(-1)?.seq ?? 0, phase: "submitting", httpAccepted: false, cancelling: false, responses: [], lastSeq: 0, gap: false,

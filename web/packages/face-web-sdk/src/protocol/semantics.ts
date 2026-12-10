@@ -1,5 +1,5 @@
 import { utf8Bytes, type Infer } from "./schema.js";
-import { parseArtifactRef, validArtifactID, validArtifactRef } from "./artifacts.js";
+import { parseArtifactRef, validArtifactID, validArtifactRef, validChatArtifactIDs } from "./artifacts.js";
 import * as p from "./wire.js";
 import type { CommandType, DomainEvent, ResultOperation } from "./validators.js";
 
@@ -332,6 +332,7 @@ function validProject(v: p.FaceProject): boolean {
 
 type CommandChecks = { [K in CommandType]?: (data: Infer<(typeof p.commandSchemas)[K]>) => boolean };
 const commandChecks: CommandChecks = {
+  "face.chat": v => !v.artifact_ids || validChatArtifactIDs(v.artifact_ids),
   "face.artifact.list": v => hasID(v.request_id, 512) && hasID(v.conversation_id, 512) &&
     (!v.cursor || hasID(v.cursor, 512)) && (v.limit ?? 0) <= 128,
   "face.artifact.get": validArtifactQuery,
