@@ -1,29 +1,32 @@
 # 插件架构与运行时设计
 
-> 状态：插件 runtime 提案（2026-07-22），尚未实现；所依赖的 lifecycle、ToolRuntime、安全 Reviewer、审计/outbox 和 SessionGroup Skill 前置契约已经实现。
+> 状态：插件 runtime 提案（2026-07-22，2026-12-09 对齐精简工具重构收敛定位），尚未实现；所依赖的 lifecycle、ToolRuntime、安全 Reviewer、审计/outbox 和 SessionGroup Skill 前置契约已经实现。
 >
-> 本文定义 Half-Pi 插件的信任分层、运行时选型、capability、scope、manifest、Goja 宿主 API、process/WASM 边界、失败语义和实施顺序。插件依赖的统一生命周期、安全审查、审计和 ToolRuntime 前置工作，以归档规格 [`lifecycle-hooks-and-security-audit.md`](archive/lifecycle-hooks-and-security-audit.md) 为权威来源。
+> 本文定义 Half-Pi 插件的信任分层、运行时选型、capability、scope、manifest、Goja 宿主 API、process/WASM 边界、失败语义和实施顺序。插件依赖的统一生命周期、安全审查、审计和 ToolRuntime 前置工作，以归档规格 [`lifecycle-hooks-and-security-audit.md`](archive/lifecycle-hooks-and-security-audit.md) 为权威来源；工具边界与静态工具表约束以 [`tool-suite-redesign.md`](tool-suite-redesign.md) 为准。
 
 相关文档：
 
 - [`lifecycle-hooks-and-security-audit.md`](archive/lifecycle-hooks-and-security-audit.md)：插件开放前必须完成的生命周期、安全、审计和隔离基础；
+- [`tool-suite-redesign.md`](tool-suite-redesign.md)：极简 10 原语静态工具表、Skill + CLI 胶水原则与 Prompt Cache 约束（决定插件不再作为通用“对外工具扩展平台”）；
 - [`face-protocol.md`](face-protocol.md)：Face identity、scope、conversation ownership 和审批投影；
 - [`remote-execution-closed-loop.md`](archive/remote-execution-closed-loop.md)：插件工具涉及远程执行时必须复用的 RemoteRun 与 Hand 最终守门；
 - [`mind-management-cli.md`](archive/mind-management-cli.md)：未来插件安装、启用、禁用和授权应复用的本地管理与审计边界。
 
 ## 1. 摘要
 
+Half-Pi 已确立「**极简静态工具表 + 对外胶水交给 Skill/CLI**」原则（见 [`tool-suite-redesign.md`](tool-suite-redesign.md)），外部 API、Git/CI、数据转换等不再膨胀为模型工具，而是通过 Skill 文档指导模型在 Hand 沙箱内用 Shell/CLI 完成。因此，插件系统的核心价值不在于“给模型塞更多工具”，而在于**可插拔地消费或介入 Mind 生命周期边界**（审计外发、脱敏、合规拦截、事件联动）。
+
 Half-Pi 不应把插件实现绑定到某一种语言，也不应把“能嵌入脚本”误认为“已经具备插件安全架构”。插件先消费稳定的 Lifecycle wire contract，再由不同 runtime adapter 承载执行。
 
 本文建议：
 
-1. 首版使用 `goja + JavaScript`，服务用户自己编写或明确安装并信任的轻量插件；
+1. **优先轻量异步消费（Outbox Observer / Webhook）**，再考虑进程内脚本：仅当需要**同步拦截（Guard）或正文改写（Transformer）**且不想重编 Mind 时，才启用首版 `goja + JavaScript`（服务用户自己编写或明确安装并信任的轻量插件）；
 2. Goja 不是安全沙箱，不承载来源未知的公共市场插件；
 3. 需要原生 SDK 或任意语言时使用受信子进程，主要获得故障隔离而非完整权限隔离；
 4. 需要运行来源不完全可信的纯计算插件时，在协议稳定后优先评估 `wazero`；
 5. 核心 Guard、AIReviewerGuard、Approval Broker、Auditor 和 Hand 本地策略保持内置 Go 实现；
 6. 所有运行时共享相同的 capability、scope、数据视图、Hook 结果和失败语义；
-7. 插件开放顺序固定为 redacted Observer、restrictive Guard、Transformer，最后才是 action 和 tool registration。
+7. 插件开放顺序固定为 redacted Observer（含 `lifecycle_outbox` 消费）、restrictive Guard、Transformer，再是 `action.enqueue`；`tool.register` 降级为可选/延后能力，且不得在会话中途动态修改顶层静态工具表（只能绑定于 `SessionGroup`/未来 `Role` 初始化的 `Catalog.Derive`，或作为 Hand 侧扩展工具经 `use_hand` 按需调用）。
 
 当前代码库还没有插件 runtime、manifest loader 或 Goja/WASM 依赖。本文只定义目标架构，不把提案描述为已实现能力。
 
@@ -86,7 +89,7 @@ plugin.storage
 - read 和 transform 分开授权；
 - tool metadata 和 args 分开授权；
 - `tool.guard` 只能收紧，不能覆盖系统 deny；
-- `tool.register` 注册的工具自动进入 ToolRuntime；
+- `tool.register` 注册的工具必须自动进入 `ToolRuntime`，且**禁止在会话进行中热插拔修改顶层静态工具 Schema**（保护 Prompt Cache）；只允许随 `SessionGroup` / 未来 `Role` 会话初始化静态派生进 `Catalog.Derive`，或由 Hand 侧注册为扩展工具并经 `use_hand` 按需调用；外部集成优先走 Skill + CLI；
 - `action.enqueue` 只能创建新 command，不能在 Hook 内重入执行；
 - `plugin.storage` 只提供按 plugin ID 和 SessionGroup 隔离、有大小上限的 KV，不提供数据库句柄；
 - capability 按 SessionGroup 和 principal policy 进一步过滤。
@@ -366,13 +369,14 @@ WASM 适合 Guard、Transformer、解析器和小型纯计算工具。需要浏�
 插件部分建议按以下顺序实现：
 
 1. [已完成] lifecycle 插件就绪验收和首版 wire fixture；
-2. 完成 manifest、capability、scope、安装审计和 plugin health 模型；
-3. 实现 Goja Observer，只开放 `lifecycle.observe.redacted` 和日志；
-4. 验证 worker 串行化、timeout、interrupt、panic、队列、熔断和热重载；
-5. 开放 restrictive Guard 和少量 Transformer，并根据 phase 接入 buffered streaming；
-6. 增加 namespaced KV 和 `action.enqueue`；
-7. 最后开放 `tool.register`，所有插件工具强制进入 ToolRuntime；
-8. wire API 稳定后，根据真实插件需求决定先实现 process adapter 还是 WASM adapter。
+2. 优先落地轻量异步 `lifecycle_outbox` Observer（如 Webhook / 外部审计导出 consumer），零侵入盘活已有 outbox 基础设施；
+3. 若需同步 Hook：完成 manifest、capability、scope、安装审计和 plugin health 模型；
+4. 实现 Goja Observer，只开放 `lifecycle.observe.redacted` 和日志；
+5. 验证 worker 串行化、timeout、interrupt、panic、队列、熔断和热重载；
+6. 开放 restrictive Guard 和少量 Transformer（如脱敏 `secret-redactor`），并根据 phase 接入 buffered streaming；
+7. 增加 namespaced KV 和 `action.enqueue`；
+8. （可选/延后）若确有需求再开放 `tool.register`，严格绑定静态 `Catalog.Derive` 或 Hand 扩展通道，所有插件工具强制进入 `ToolRuntime`；
+9. wire API 稳定后，根据真实插件需求决定先实现 process adapter 还是 WASM adapter。
 
 如果首批插件主要是用户自己写的审计、格式化和工作流脚本，Goja 优先。如果首批目标是安装公共市场中的未知插件，则应把 WASM 原型前置，不能先用 Goja 承诺不可信插件隔离。
 

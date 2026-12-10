@@ -23,5 +23,11 @@
 | [`lifecycle-hooks-and-security-audit.md`](lifecycle-hooks-and-security-audit.md) | 统一 Lifecycle、ToolRuntime、隔离 Reviewer、安全审计和插件前置契约已经落地 |
 | [`context-compaction.md`](context-compaction.md) | 会话级手动/自动 Compact、存储、Actor 编排和 Face 协议已经落地 |
 | [`role-design.md`](role-design.md) | 早期 Role 综合设计提案，现已拆分为 [`../role-product.md`](../role-product.md) 与 [`../role-architecture.md`](../role-architecture.md) |
+| [`super-agent-roadmap.md`](super-agent-roadmap.md) | Super-agent A–E 阶段总路线图，五个阶段均已落地验收 |
+| [`super-agent-phase-a.md`](super-agent-phase-a.md) | Super-agent A 阶段（恢复基础、历史投影/分页、Chat 回执、Hand 任务目录锁与原子提交）已经落地 |
+| [`super-agent-phase-b.md`](super-agent-phase-b.md) | Super-agent B 阶段（任务终态报告、后台对账、Face 报告查询、审批过期/中断报告）已经落地 |
+| [`super-agent-phase-c.md`](super-agent-phase-c.md) | Super-agent C 阶段（统一会话工具目录、绑定设备执行、大输出预算/分页召回、报告上下文）已经落地 |
+| [`super-agent-phase-d.md`](super-agent-phase-d.md) | Super-agent D 阶段（单设备只读委派、调度恢复、跨 Hand 只读 Work、接管/取消与显式审批）已经落地 |
+| [`super-agent-phase-e.md`](super-agent-phase-e.md) | Super-agent E 阶段（任务失败规则报告、显式授权自动分析与 `report-follow` 入口）已经落地 |
 
 归档文档中的阶段性限制和未来时态应按其历史时间点理解；当前能力声明以活动文档和仓库代码为准。Windows ConPTY、macOS PTY 等尚未完成的发布环境验收继续由 [`AGENTS.md`](../../AGENTS.md) 跟踪，不会使已完成的实施规格重新成为活动文档。
