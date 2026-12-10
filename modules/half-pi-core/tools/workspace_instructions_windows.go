@@ -4,6 +4,6 @@ package tools
 
 import "os"
 
-func openWorkspaceInstructions(root *os.Root) (*os.File, error) {
-	return root.Open(workspaceInstructionsName)
+func openWorkspaceFile(root *os.Root, name string) (*os.File, error) {
+	return root.Open(name)
 }

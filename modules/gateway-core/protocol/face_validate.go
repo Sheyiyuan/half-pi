@@ -25,6 +25,7 @@ func IsFaceCommandType(typ string) bool {
 		TypeFaceConversationList, TypeFaceConversationCreate,
 		TypeFaceConversationSnapshot, TypeFaceConversationRename, TypeFaceConversationMessages, TypeFaceConversationToolHistory,
 		TypeFaceReportList, TypeFaceToolOutputRead, TypeFaceToolOutputList,
+		TypeFaceArtifactList, TypeFaceArtifactGet, TypeFaceArtifactDelete,
 		TypeFaceDelegationList, TypeFaceDelegationGet, TypeFaceDelegationCancel, TypeFaceRuleAnalysisSet,
 		TypeFaceWorkCreate, TypeFaceWorkGet, TypeFaceWorkTakeover, TypeFaceWorkResume, TypeFaceWorkCancel, TypeFaceWorkList,
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
@@ -72,6 +73,9 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		}
 		if err == nil {
 			err = validateFaceChatReferences(v)
+		}
+		if err == nil {
+			err = ValidateFaceChatArtifactIDs(v.ArtifactIDs)
 		}
 		if err == nil && v.Delegation != nil {
 			if !validFaceReportID(v.RequestID, MaxFaceReportIDBytes) {
@@ -202,6 +206,18 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = validateFaceReportList(v)
+		}
+	case TypeFaceArtifactList:
+		var v FaceArtifactList
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceArtifactList(v)
+		}
+	case TypeFaceArtifactGet, TypeFaceArtifactDelete:
+		var v FaceArtifactGet
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = validateFaceArtifactQuery(v)
 		}
 	case TypeFaceDelegationList:
 		var v FaceDelegationList
@@ -869,6 +885,24 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		if err == nil {
 			err = validateFaceReportListResult(v)
 		}
+	case FaceOperationArtifactList:
+		var v FaceArtifactListResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceArtifactListResult(v)
+		}
+	case FaceOperationArtifactGet:
+		var v FaceArtifactGetResult
+		err = decodeFacePayload(data, &v)
+		if err == nil {
+			err = validateFaceArtifactGetResult(v)
+		}
+	case FaceOperationArtifactDelete:
+		var v FaceArtifactDeleteResult
+		err = decodeFacePayload(data, &v)
+		if err == nil && (!ValidArtifactID(v.ArtifactID) || v.Status != ArtifactDeleted) {
+			err = fmt.Errorf("invalid artifact deletion result")
+		}
 	case FaceOperationDelegationList:
 		var v FaceDelegationListResult
 		err = decodeFacePayload(data, &v)
@@ -1127,6 +1161,10 @@ func validateFaceCapabilities(v FaceCapabilitiesResult) error {
 		}
 	}
 	limits := v.Limits
+	_, artifacts := seen[FaceFeatureArtifacts]
+	if artifacts && limits.MaxArtifactBytes <= 0 || !artifacts && limits.MaxArtifactBytes != 0 {
+		return fmt.Errorf("max_artifact_bytes must be positive when artifacts.v1 is enabled and absent otherwise")
+	}
 	streamBytes, streamChunks := MaxFaceChatStreamBytes, MaxFaceChatStreamChunks
 	if _, thinking := seen[FaceFeatureChatThinking]; thinking {
 		streamBytes += MaxFaceThinkingStreamBytes
@@ -1870,6 +1908,15 @@ func validateFaceEvent(v FaceEvent) error {
 			return fmt.Errorf("data: %w", err)
 		}
 		return validateFaceReportChanged(data)
+	case FaceEventArtifactReady:
+		var data FaceArtifactReadyEventData
+		if err := decodeFacePayload(v.Data, &data); err != nil {
+			return fmt.Errorf("data: %w", err)
+		}
+		if data.ConversationID != v.ConversationID {
+			return fmt.Errorf("data.conversation_id must match conversation_id")
+		}
+		return validateArtifactRef(data)
 	case FaceEventDelegationChanged:
 		var data FaceDelegationChangedEventData
 		if err := decodeFacePayload(v.Data, &data); err != nil {
@@ -2057,19 +2104,12 @@ func validateToolResultBlocks(blocks []ToolResultBlock) error {
 		return fmt.Errorf("result blocks exceeds %d items", MaxFaceResultBlocks)
 	}
 	for _, block := range blocks {
-		if block.Kind != ToolResultBlockDiff && block.Kind != ToolResultBlockFileList || block.Bytes < len(block.Content) || block.Bytes > MaxFaceToolOutputBytes ||
-			len(block.Title) > 1024 || !utf8.ValidString(block.Title) || !utf8.ValidString(block.Content) {
-			return fmt.Errorf("invalid result block")
+		if err := validateToolResultBlockMetadata(block); err != nil {
+			return err
 		}
-		if block.Bytes > len(block.Content) && !block.Truncated {
-			return fmt.Errorf("result block truncation metadata is invalid")
-		}
-		for _, warning := range block.Warnings {
-			if warning == "" || len(warning) > 1024 || !utf8.ValidString(warning) {
-				return fmt.Errorf("invalid result block warning")
-			}
-		}
-		if block.Kind == ToolResultBlockFileList {
+		switch block.Kind {
+		case ToolResultBlockDiff:
+		case ToolResultBlockFileList:
 			var entries []PathCandidate
 			if err := decodeFacePayload(json.RawMessage(block.Content), &entries); err != nil || entries == nil || len(entries) > 200 {
 				return fmt.Errorf("invalid file list block")
@@ -2077,6 +2117,35 @@ func validateToolResultBlocks(blocks []ToolResultBlock) error {
 			if err := validatePathCompleteResult(PathCompleteResult{HandID: "projection", Candidates: entries}); err != nil {
 				return fmt.Errorf("invalid file list block: %w", err)
 			}
+		case ToolResultBlockArtifact:
+			if block.Truncated {
+				return fmt.Errorf("artifact block cannot be truncated")
+			}
+			var ref ArtifactRef
+			if err := decodeFacePayload(json.RawMessage(block.Content), &ref); err != nil {
+				return fmt.Errorf("invalid artifact block: %w", err)
+			}
+			if err := validateArtifactRef(ref); err != nil {
+				return fmt.Errorf("invalid artifact block: %w", err)
+			}
+		default:
+			return fmt.Errorf("invalid result block kind")
+		}
+	}
+	return nil
+}
+
+func validateToolResultBlockMetadata(block ToolResultBlock) error {
+	if block.Bytes < len(block.Content) || block.Bytes > MaxFaceToolOutputBytes ||
+		len(block.Title) > 1024 || !utf8.ValidString(block.Title) || !utf8.ValidString(block.Content) {
+		return fmt.Errorf("invalid result block")
+	}
+	if block.Bytes > len(block.Content) && !block.Truncated {
+		return fmt.Errorf("result block truncation metadata is invalid")
+	}
+	for _, warning := range block.Warnings {
+		if warning == "" || len(warning) > 1024 || !utf8.ValidString(warning) {
+			return fmt.Errorf("invalid result block warning")
 		}
 	}
 	return nil
@@ -2108,7 +2177,7 @@ func validateFaceEventCorrelation(v FaceEvent) error {
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
 	case FaceEventApprovalRequested, FaceEventApprovalResolved:
 		return requireFields(v.ConversationID, "conversation_id")
-	case FaceEventRemoteRunChanged, FaceEventTaskChanged, FaceEventConversationChanged, FaceEventReportChanged, FaceEventDelegationChanged:
+	case FaceEventRemoteRunChanged, FaceEventTaskChanged, FaceEventConversationChanged, FaceEventReportChanged, FaceEventDelegationChanged, FaceEventArtifactReady:
 		return requireFields(v.ConversationID, "conversation_id")
 	case FaceEventCompactRequested, FaceEventCompactStarted, FaceEventCompactCompleted, FaceEventCompactFailed:
 		return requireFields(v.ConversationID, "conversation_id", v.RequestID, "request_id")
@@ -2157,7 +2226,7 @@ func validateApprovalRequest(v ApprovalRequest) error {
 
 func validFaceErrorCode(code FaceErrorCode) bool {
 	switch code {
-	case FaceErrorToolOutputNotFound, FaceErrorDelegationNotFound:
+	case FaceErrorToolOutputNotFound, FaceErrorDelegationNotFound, FaceErrorArtifactNotFound:
 		return true
 	case FaceErrorInvalidRequest, FaceErrorUnauthorized, FaceErrorForbidden,
 		FaceErrorConversationNotFound, FaceErrorConflict, FaceErrorRequestConflict, FaceErrorRequestInProgress,
@@ -2192,7 +2261,7 @@ func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
 	case FaceFeatureProjects, FaceFeatureSettings, FaceFeatureChatUsage, FaceFeatureChatSteer, FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
-		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports,
+		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports, FaceFeatureArtifacts,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
 		FaceFeatureRuleReports, FaceFeatureRuleAnalysis, FaceFeatureWork, FaceFeatureWorkControl, FaceFeatureWorkCancel:
 		return true
@@ -2236,7 +2305,7 @@ func validFaceEventType(typ FaceEventType) bool {
 		FaceEventChatCompleted, FaceEventChatFailed, FaceEventChatCancelled,
 		FaceEventApprovalRequested, FaceEventApprovalResolved, FaceEventRemoteRunChanged,
 		FaceEventHandConnected, FaceEventHandDisconnected, FaceEventConversationChanged,
-		FaceEventTaskChanged, FaceEventReportChanged, FaceEventDelegationChanged, FaceEventCompactRequested, FaceEventCompactStarted,
+		FaceEventTaskChanged, FaceEventReportChanged, FaceEventDelegationChanged, FaceEventArtifactReady, FaceEventCompactRequested, FaceEventCompactStarted,
 		FaceEventCompactCompleted, FaceEventCompactFailed:
 		return true
 	default:
@@ -2268,7 +2337,7 @@ func validFaceOperation(operation FaceOperation) bool {
 		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,
 		FaceOperationDelegationList, FaceOperationDelegationGet, FaceOperationDelegationCancel, FaceOperationRuleAnalysisSet,
 		FaceOperationWorkCreate, FaceOperationWorkGet, FaceOperationWorkTakeover, FaceOperationWorkResume, FaceOperationWorkCancel, FaceOperationWorkList,
-		FaceOperationToolOutputRead, FaceOperationToolOutputList,
+		FaceOperationToolOutputRead, FaceOperationToolOutputList, FaceOperationArtifactList, FaceOperationArtifactGet, FaceOperationArtifactDelete,
 		FaceOperationConversationCompact, FaceOperationCompactStatus:
 		return true
 	default:

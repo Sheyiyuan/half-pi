@@ -122,6 +122,25 @@ func TestTLSHandStreamPreservesApprovalAndTaskLog(t *testing.T) {
 
 func startTestServer(t *testing.T, attach AttachFunc) (string, *tls.Config) {
 	t.Helper()
+	serverTLS, clientTLS := testTLSConfigs(t)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(serverTLS, attach)
+	stopped := make(chan error, 1)
+	go func() { stopped <- server.Serve(listener) }()
+	t.Cleanup(func() {
+		server.Stop()
+		if err := <-stopped; err != nil && !errors.Is(err, net.ErrClosed) {
+			t.Errorf("gRPC server: %v", err)
+		}
+	})
+	return listener.Addr().String(), clientTLS
+}
+
+func testTLSConfigs(t *testing.T) (*tls.Config, *tls.Config) {
+	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -143,18 +162,6 @@ func startTestServer(t *testing.T, attach AttachFunc) (string, *tls.Config) {
 	}
 	roots := x509.NewCertPool()
 	roots.AddCert(cert)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	server := NewServer(&tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}}, attach)
-	stopped := make(chan error, 1)
-	go func() { stopped <- server.Serve(listener) }()
-	t.Cleanup(func() {
-		server.Stop()
-		if err := <-stopped; err != nil && !errors.Is(err, net.ErrClosed) {
-			t.Errorf("gRPC server: %v", err)
-		}
-	})
-	return listener.Addr().String(), &tls.Config{RootCAs: roots, ServerName: "mind.test"}
+	return &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: private}}},
+		&tls.Config{RootCAs: roots, ServerName: "mind.test"}
 }

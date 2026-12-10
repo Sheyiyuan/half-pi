@@ -97,6 +97,9 @@ func checkIsolatedReviewRequest(tokens int) func(*llm.LLMRequest) error {
 			"ambiguous_intent",
 			"external_side_effect",
 			"sensitive_argument",
+			"For publish_file",
+			"report.pdf, chart.png, or output.csv",
+			".env files, .pem keys, id_rsa, credentials, /etc/shadow",
 		} {
 			if !strings.Contains(request.System, required) {
 				return fmt.Errorf("review system prompt missing %q", required)

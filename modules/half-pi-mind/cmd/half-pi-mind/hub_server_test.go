@@ -16,6 +16,9 @@ import (
 	"testing"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/facehttp"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
@@ -26,7 +29,7 @@ import (
 
 func TestStartHubServerUsesDynamicPortAndWritesReady(t *testing.T) {
 	tlsConfig, _ := testGatewayTLS(t)
-	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, hub.New(), tlsConfig)
+	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, hub.New(), tlsConfig, hubArtifactServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +75,7 @@ func TestStartHubServerReturnsBindFailureSynchronously(t *testing.T) {
 	}
 	portNumber, _ := strconv.Atoi(port)
 	tlsConfig, _ := testGatewayTLS(t)
-	_, err = startHubServer(config.ServerConfig{Host: "127.0.0.1", Port: portNumber}, hub.New(), tlsConfig)
+	_, err = startHubServer(config.ServerConfig{Host: "127.0.0.1", Port: portNumber}, hub.New(), tlsConfig, hubArtifactServices{})
 	if err == nil || !strings.Contains(err.Error(), "listen Face HTTPS endpoint") {
 		t.Fatalf("startHubServer error = %v", err)
 	}
@@ -93,7 +96,7 @@ func TestStandardGatewayEndpoints(t *testing.T) {
 			faceCommand <- env
 		}
 	})
-	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, h, tlsConfig)
+	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, h, tlsConfig, hubArtifactServices{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,9 +141,20 @@ func TestStandardGatewayEndpoints(t *testing.T) {
 	if !roots.AppendCertsFromPEM(cert) {
 		t.Fatal("missing test trust anchor")
 	}
-	hand, err := handgrpc.Dial(ctx, strings.TrimPrefix(server.handURL, "grpcs://"), &tls.Config{RootCAs: roots}, handgrpc.Credentials{
+	handAddress := strings.TrimPrefix(server.handURL, "grpcs://")
+	handTLS := &tls.Config{RootCAs: roots}
+	handCredentials := handgrpc.Credentials{
 		Label: "device", Token: token, ApplicationKey: appKey, Info: protocol.HandInfo{OS: "linux", Arch: "amd64", Hostname: "device"},
-	})
+	}
+	wrongKey := handCredentials
+	wrongKey.ApplicationKey = strings.Repeat("3", 32)
+	if rejected, err := handgrpc.Dial(ctx, handAddress, handTLS, wrongKey); rejected != nil || status.Code(err) != codes.Unauthenticated {
+		if rejected != nil {
+			_ = rejected.Close()
+		}
+		t.Fatalf("Hand authentication with an incorrect application key: %v", err)
+	}
+	hand, err := handgrpc.Dial(ctx, handAddress, handTLS, handCredentials)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +165,22 @@ func TestStandardGatewayEndpoints(t *testing.T) {
 			t.Fatal("Hand was not promoted")
 		}
 		time.Sleep(time.Millisecond)
+	}
+	if duplicate, err := handgrpc.Dial(ctx, handAddress, handTLS, handCredentials); duplicate != nil || status.Code(err) != codes.AlreadyExists {
+		if duplicate != nil {
+			_ = duplicate.Close()
+		}
+		t.Fatalf("duplicate Hand connection: %v", err)
+	}
+	info, err := protocol.NewEnvelope("", protocol.TypeHandInfoReq, protocol.HandInfoReq{ID: "still-connected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.SendToTypeContext(ctx, hub.PeerHand, handCredentials.Label, *info); err != nil {
+		t.Fatal(err)
+	}
+	if received, err := hand.Read(); err != nil || received.Type != info.Type || received.SessionID != hand.SessionID() {
+		t.Fatalf("existing Hand connection after duplicate registration: %+v, %v", received, err)
 	}
 	h.RemoveByType(hub.PeerHand, "device")
 	if _, err := hand.Read(); err == nil {
@@ -164,7 +194,7 @@ func TestStandardGatewayEndpoints(t *testing.T) {
 
 func TestGatewayReadyRequiresBothVerifiedEndpoints(t *testing.T) {
 	tlsConfig, caFile := testGatewayTLS(t)
-	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, hub.New(), tlsConfig)
+	server, err := startHubServer(config.ServerConfig{Host: "127.0.0.1"}, hub.New(), tlsConfig, hubArtifactServices{})
 	if err != nil {
 		t.Fatal(err)
 	}

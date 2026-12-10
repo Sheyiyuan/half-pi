@@ -1,7 +1,9 @@
 package hub_test
 
 import (
+	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -320,5 +322,168 @@ func TestServerSendFailureAfterStampClosesConnection(t *testing.T) {
 	client.Conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if _, _, err := client.Conn.ReadMessage(); err == nil {
 		t.Fatal("connection remained readable after stamped send failure")
+	}
+}
+
+func TestFaceTransportSharesCredentialAcrossSessions(t *testing.T) {
+	h := authenticatedHub()
+	t.Cleanup(h.Close)
+	connected := make(chan *hub.Peer, 2)
+	h.OnConnect(func(peer *hub.Peer) { connected <- peer })
+	commands := make(chan protocol.Envelope, 2)
+	h.OnMessage(func(_ *hub.Peer, env protocol.Envelope) { commands <- env })
+	face := hub.PeerKey{Type: hub.PeerFace, Label: "shared"}
+	first, second := newTestTransport(t), newTestTransport(t)
+	firstDone, secondDone := make(chan error, 1), make(chan error, 1)
+	go func() { firstDone <- h.ServeTransport(t.Context(), face, token, "", nil, first) }()
+	go func() { secondDone <- h.ServeTransport(t.Context(), face, token, "", nil, second) }()
+	firstID, secondID := receiveTransportValue(t, first.ready), receiveTransportValue(t, second.ready)
+	if firstID == "" || secondID == "" || firstID == secondID {
+		t.Fatalf("invalid transport session IDs %q and %q", firstID, secondID)
+	}
+	peers := make(map[string]*hub.Peer)
+	for range 2 {
+		peer := receiveTransportValue(t, connected)
+		if peer.ID != face.Label || peer.Key() != face || peer.PrincipalID != face.Label {
+			t.Fatalf("peer identity = %+v (principal %q)", peer.Key(), peer.PrincipalID)
+		}
+		peers[peer.SessionID()] = peer
+	}
+	if h.Count() != 2 || len(h.Peers()) != 1 || len(h.PeersByType(hub.PeerFace)) != 2 {
+		t.Fatalf("registry returned %d connections and %v identities", h.Count(), h.Peers())
+	}
+	for _, sessionID := range []string{firstID, secondID} {
+		if !h.AuthorizeTransport(face, token, "", sessionID) || !h.AuthorizeTransport(face, token, key, sessionID) {
+			t.Fatalf("session %q rejected valid credentials", sessionID)
+		}
+		if h.AuthorizeTransport(face, token, token, sessionID) || h.AuthorizeTransport(face, key, "", sessionID) {
+			t.Fatalf("session %q accepted invalid credentials", sessionID)
+		}
+	}
+	if err := h.SendToType(face.Type, face.Label, protocol.Envelope{Type: protocol.TypePong}); err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []*testTransport{first, second} {
+		if env := receiveTransportValue(t, stream.outgoing); env.Type != protocol.TypePong {
+			t.Fatalf("label fanout = %+v", env)
+		}
+	}
+	if err := h.SendPeerContext(t.Context(), peers[secondID], protocol.Envelope{MsgID: "second-only"}); err != nil {
+		t.Fatal(err)
+	}
+	if env := receiveTransportValue(t, second.outgoing); env.MsgID != "second-only" || len(first.outgoing) != 0 {
+		t.Fatalf("targeted event = %+v, first queue length = %d", env, len(first.outgoing))
+	}
+	first.incoming <- protocol.Envelope{Type: protocol.TypePing, MsgID: firstID}
+	second.incoming <- protocol.Envelope{Type: protocol.TypePing, MsgID: secondID}
+	for range 2 {
+		env := receiveTransportValue(t, commands)
+		if env.SessionID != env.MsgID || peers[env.SessionID] == nil || env.From != face.Label || env.To != h.ID {
+			t.Fatalf("command routed incorrectly: %+v", env)
+		}
+	}
+	h.RemoveByType(face.Type, face.Label)
+	if err := receiveTransportValue(t, firstDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := receiveTransportValue(t, secondDone); err != nil {
+		t.Fatal(err)
+	}
+	if h.Count() != 0 || h.AuthorizeTransport(face, token, "", firstID) || h.AuthorizeTransport(face, token, "", secondID) {
+		t.Fatal("removed label retained an authorized connection")
+	}
+}
+
+func TestHandTransportRequiresBothSecretsAndExclusiveConnection(t *testing.T) {
+	h := authenticatedHub()
+	t.Cleanup(h.Close)
+	connected := make(chan *hub.Peer, 1)
+	h.OnConnect(func(peer *hub.Peer) { connected <- peer })
+	hand := hub.PeerKey{Type: hub.PeerHand, Label: "device"}
+	info := credentials(hand.Label, hand.Type).Info
+	attempt := func(token, key string) error {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		return h.ServeTransport(ctx, hand, token, key, info, newTestTransport(t))
+	}
+	if err := attempt(token, ""); !errors.Is(err, hub.ErrTransportUnauthenticated) {
+		t.Fatalf("Hand without application key = %v", err)
+	}
+	if err := attempt("", key); !errors.Is(err, hub.ErrTransportUnauthenticated) {
+		t.Fatalf("Hand without token = %v", err)
+	}
+	first := newTestTransport(t)
+	done := make(chan error, 1)
+	go func() { done <- h.ServeTransport(t.Context(), hand, token, key, info, first) }()
+	peer := receiveTransportValue(t, connected)
+	if err := attempt(token, key); !errors.Is(err, hub.ErrTransportDuplicate) {
+		t.Fatalf("duplicate Hand = %v", err)
+	}
+	if h.PeerByType(hand.Type, hand.Label) != peer || !h.AuthorizeTransport(hand, token, key, peer.SessionID()) ||
+		h.AuthorizeTransport(hand, token, "", peer.SessionID()) || h.AuthorizeTransport(hand, "", key, peer.SessionID()) {
+		t.Fatal("Hand transport authentication changed")
+	}
+	h.RemoveByType(hand.Type, hand.Label)
+	if err := receiveTransportValue(t, done); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type testTransport struct {
+	context  context.Context
+	cancel   context.CancelFunc
+	ready    chan string
+	incoming chan protocol.Envelope
+	outgoing chan protocol.Envelope
+}
+
+func newTestTransport(t *testing.T) *testTransport {
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	return &testTransport{
+		context: ctx, cancel: cancel, ready: make(chan string, 1),
+		incoming: make(chan protocol.Envelope, 1), outgoing: make(chan protocol.Envelope, 1),
+	}
+}
+
+func (s *testTransport) Ready(sessionID string) error {
+	s.ready <- sessionID
+	return nil
+}
+
+func (s *testTransport) Read() (protocol.Envelope, error) {
+	select {
+	case env := <-s.incoming:
+		return env, nil
+	case <-s.context.Done():
+		return protocol.Envelope{}, io.EOF
+	}
+}
+
+func (s *testTransport) SendContext(ctx context.Context, env protocol.Envelope) error {
+	select {
+	case s.outgoing <- env:
+		return nil
+	case <-s.context.Done():
+		return io.ErrClosedPipe
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *testTransport) Close() error {
+	s.cancel()
+	return nil
+}
+
+func receiveTransportValue[T any](t *testing.T, values <-chan T) T {
+	t.Helper()
+	select {
+	case value := <-values:
+		return value
+	case <-time.After(2 * time.Second):
+		t.Fatal("transport did not respond")
+		var zero T
+		return zero
 	}
 }

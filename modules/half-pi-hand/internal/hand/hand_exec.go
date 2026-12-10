@@ -38,6 +38,11 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		h.rejectRPC(rpc.RunID, code, err.Error())
 		return
 	}
+	transfer, err := takeArtifactTransfer(&rpc)
+	if err != nil {
+		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
+		return
+	}
 
 	args, err := json.Marshal(rpc.Args)
 	if err != nil {
@@ -104,6 +109,14 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		execCtx = executor.WithProgress(execCtx, pump.report)
 	}
 	execCtx = tools.WithSessionManager(execCtx, h.sessions)
+	if transfer != nil {
+		switch rpc.Tool {
+		case "publish_file":
+			execCtx = tools.WithFilePublisher(execCtx, h.artifactPublisher(*transfer))
+		case "fetch_artifact":
+			execCtx = tools.WithFileFetcher(execCtx, h.artifactFetcher(*transfer))
+		}
+	}
 	runtimeResult := prepared.Execute(execCtx)
 	if pump != nil {
 		pump.close()

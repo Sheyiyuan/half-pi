@@ -398,7 +398,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				}
 				transport.ToolCompleted(ChatToolResult{
 					Tool: call.Name, Success: result.Success, Stdout: stdout, Stderr: stderr,
-					Blocks: append([]executor.ResultBlock(nil), result.Blocks...),
+					Blocks: c.artifactDisplayBlocks(toolCtx, call.Name, result),
 				})
 			}
 			if c.Debug {
@@ -538,6 +538,9 @@ func (c *Core) assembleModelRequest(ctx context.Context, meta corelifecycle.Meta
 	tools := toolsToDefs(c.Catalog().Tools())
 	req := &llm.LLMRequest{Messages: cloneMessages(messages), Tools: c.visibleModelTools(ctx, tools)}
 	historyReports, historyDigest := c.projectHistoricalReports(ctx, req.Messages)
+	if err := projectAttachedArtifacts(ctx, req.Messages); err != nil {
+		return nil, modelReportContext{}, err
+	}
 	llm.MaterializeContextBlocks(req.Messages)
 	if model, ok := ctx.Value(chatModelKey{}).(chatModel); ok {
 		req.ReasoningEffort = model.resolution.ReasoningEffort

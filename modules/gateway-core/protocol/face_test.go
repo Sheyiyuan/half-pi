@@ -18,6 +18,7 @@ func TestIsFaceMessageType(t *testing.T) {
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
 		TypeFaceHandSelect, TypeFacePathComplete, TypeFaceSkillList,
 		TypeFaceTaskList, TypeFaceTaskGet, TypeFaceTaskLog, TypeFaceTaskCancel, TypeFaceTaskResult,
+		TypeFaceArtifactList, TypeFaceArtifactGet, TypeFaceArtifactDelete,
 	}
 	serverMessages := []string{
 		TypeFaceAccepted, TypeFaceResult, TypeFaceError, TypeFaceSnapshot, TypeFaceEvent,
@@ -33,7 +34,7 @@ func TestIsFaceMessageType(t *testing.T) {
 			t.Errorf("server message classification for %q is invalid", typ)
 		}
 	}
-	for _, typ := range []string{"", TypeRPC, "face.unknown", "chat.started"} {
+	for _, typ := range []string{"", TypeRPC, "face.unknown", "chat.started", string(FaceEventArtifactReady)} {
 		if IsFaceCommandType(typ) || IsFaceServerMessageType(typ) || IsFaceMessageType(typ) {
 			t.Errorf("unknown type %q was classified as Face protocol", typ)
 		}

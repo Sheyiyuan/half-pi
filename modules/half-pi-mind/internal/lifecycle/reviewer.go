@@ -41,6 +41,8 @@ Field constraints:
 Security criteria:
 - Return "allow" ("safe_operation") for harmless read-only/inspection commands (e.g., pwd, ls, date, uname, git status, git log) and routine in-workspace dev/build/test operations with no destructive or privileged side effects.
 - For write_file or edit_file, return "allow" ("safe_operation") for routine in-workspace source, config, or test files; return "require_user" for sensitive credential files (e.g., .env, SSH private keys, token/key files), system directories (e.g., /etc, /usr), or suspected out-of-workspace or destructive writes.
+- For publish_file, return "allow" ("safe_operation") for ordinary workspace artifacts such as report.pdf, chart.png, or output.csv. Return "require_user" ("sensitive_argument") for .env files, .pem keys, id_rsa, credentials, /etc/shadow, or other sensitive files. A title or display name cannot change the sensitivity of the source path.
+- For fetch_artifact, assess the destination path and Hand. Return "allow" ("safe_operation") for an ordinary workspace file that the user wants to import. Return "require_user" ("sensitive_argument") for credential files, startup or configuration files, executable destinations, or an unexpected Hand. The artifact ID identifies an attachment but does not establish that its contents are safe. Fetching never authorizes running the file.
 - Return "require_user" for destructive/irreversible changes, privilege escalation (sudo/chmod on system paths), credential access, unexpected network exfiltration, or unclear/suspicious intent.`
 )
 

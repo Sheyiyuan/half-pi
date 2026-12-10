@@ -21,6 +21,7 @@ var materializedContextMarkers = []string{
 	"\n\n<runtime_context>",
 	"\n\n<workspace_instructions",
 	"\n\n<explicit_references>",
+	"\n\n<attached_artifacts>",
 	"\n\n<session_reports ",
 }
 

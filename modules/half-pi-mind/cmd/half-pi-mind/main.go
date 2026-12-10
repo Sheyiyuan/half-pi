@@ -13,9 +13,11 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/events"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/adminipc"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/dispatcher"
@@ -140,6 +142,21 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("close store: %w", err))
 		}
 	}()
+	var faceGateway *facegateway.Gateway
+	artifacts, err := artifact.New(context.Background(), db, filepath.Join(env.DataDir, "artifacts"), artifact.Options{
+		MaxFileBytes: cfg.Artifacts.MaxFileBytes, MaxConversationBytes: cfg.Artifacts.MaxConversationBytes,
+		MaxTotalBytes: cfg.Artifacts.MaxTotalBytes, TTL: cfg.Artifacts.DefaultTTL, GCInterval: cfg.Artifacts.GCInterval,
+		OnGCError: func(err error) { fmt.Fprintf(logs, "artifact garbage collection: %v\n", err) },
+		OnReady: func(ref protocol.ArtifactRef) {
+			if faceGateway != nil {
+				faceGateway.PublishArtifactReady(ref)
+			}
+		},
+	})
+	if err != nil {
+		return fmt.Errorf("initialize artifact storage: %w", err)
+	}
+	defer artifacts.Close()
 	if count, err := db.LegacyHandTokenCount(); err != nil {
 		return fmt.Errorf("check legacy Hand credentials: %w", err)
 	} else if count > 0 {
@@ -180,6 +197,7 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 
 	wsHub := hub.New()
 	authority := remoteexec.NewAuthority(wsHub, remoteexec.NewRegistry(db), bus)
+	configureRemoteArtifacts(authority, artifacts)
 	defer func() {
 		if err := authority.Close(); err != nil {
 			runErr = errors.Join(runErr, fmt.Errorf("close remote execution: %w", err))
@@ -216,7 +234,7 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	}
 	unsubscribeDelegations := db.SubscribeDelegations(delegationScheduler.NotifyState)
 	defer unsubscribeDelegations()
-	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService, replMode)
+	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService, artifacts, replMode)
 	if err != nil {
 		return fmt.Errorf("initialize conversation runtime: %w", err)
 	}
@@ -239,9 +257,9 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 		return err
 	}
 	delegationAdmission := &delegationAdmission{evidence: evidence}
-	faceGateway, err := facegateway.New(facegateway.Config{
+	faceGateway, err = facegateway.New(facegateway.Config{
 		Hub: wsHub, Store: db, Conversations: conversations, Approvals: approvalBroker,
-		Authority: authority, Tasks: taskService,
+		Authority: authority, Tasks: taskService, Artifacts: artifacts,
 		Delegations: delegation.NewService(delegationAdmission), DelegationGrant: evidence.grant,
 		DelegationAllowed:   delegationAdmission.allowed,
 		RuleAnalysisEnabled: ruleAnalysis,
@@ -282,7 +300,10 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 		if tlsErr != nil {
 			return errors.Join(tlsErr, adminServer.Close())
 		}
-		hubServer, err = startHubServer(cfg.Server, wsHub, tlsConfig)
+		hubServer, err = startHubServer(cfg.Server, wsHub, tlsConfig, hubArtifactServices{
+			face: faceGateway, authenticate: authority.AuthenticateArtifactUpload,
+			begin: artifacts.BeginUpload, download: artifacts.BeginDownload,
+		})
 		if err != nil {
 			if closeErr := adminServer.Close(); closeErr != nil {
 				return errors.Join(err, fmt.Errorf("close management IPC: %w", closeErr))

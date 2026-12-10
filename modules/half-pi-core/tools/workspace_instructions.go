@@ -22,7 +22,7 @@ func ReadWorkspaceInstructions(workDir string) string {
 	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
-	file, err := openWorkspaceInstructions(root)
+	file, err := openWorkspaceFile(root, workspaceInstructionsName)
 	if err != nil {
 		return ""
 	}

@@ -10,6 +10,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/events"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	compactpkg "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
@@ -22,7 +23,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
-func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService, replMode bool) (*conversation.Manager, error) {
+func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService, artifacts *artifact.Service, replMode bool) (*conversation.Manager, error) {
 	models := modelregistry.New(db)
 	ctx := context.Background()
 	if err := models.Seed(ctx, cfg.LLM); err != nil {
@@ -91,6 +92,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 		GroupID: group.ID, Models: models, ProviderID: model.Provider, ModelID: model.ID,
 		Reviewer: reviewer, Store: db, Bus: bus,
 		Skills: skills, SoulPath: env.SoulPath, Approvals: approvals, Authority: authority, Tasks: tasks,
+		Artifacts:       artifacts,
 		MaxToolSteps:    cfg.Server.MaxToolSteps,
 		AllowLocalTools: allowLocalTools, REPLMode: replMode, EnableWebTools: cfg.Server.EnableWebTools,
 		DisableToolOutputCapture: cfg.Server.DisableToolOutputCapture, DisableReportContext: cfg.Server.DisableReportContext,

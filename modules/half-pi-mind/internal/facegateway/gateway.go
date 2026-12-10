@@ -4,6 +4,7 @@ package facegateway
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
@@ -32,6 +34,7 @@ type Config struct {
 	Approvals     *approval.Broker
 	Authority     *remoteexec.Authority
 	Tasks         *remoteexec.TaskService
+	Artifacts     *artifact.Service
 	QueueSize     int
 
 	Delegations         *delegation.Service
@@ -49,6 +52,7 @@ type Gateway struct {
 	approvals     *approval.Broker
 	authority     *remoteexec.Authority
 	tasks         *remoteexec.TaskService
+	artifacts     *artifact.Service
 	queueSize     int
 
 	delegations         *delegation.Service
@@ -118,7 +122,7 @@ func New(config Config) (*Gateway, error) {
 	}
 	gateway := &Gateway{
 		hub: config.Hub, store: config.Store, conversations: config.Conversations, approvals: config.Approvals,
-		authority: config.Authority, tasks: config.Tasks, queueSize: config.QueueSize,
+		authority: config.Authority, tasks: config.Tasks, artifacts: config.Artifacts, queueSize: config.QueueSize,
 		connections: make(map[*hub.Peer]*connection),
 		chats:       newChatRegistry(),
 		delegations: config.Delegations, delegationAllowed: config.DelegationAllowed, delegationGrant: config.DelegationGrant,
@@ -139,6 +143,25 @@ func New(config Config) (*Gateway, error) {
 	config.Store.SubscribeConversationReports(gateway.PublishReportChanged)
 	config.Store.SubscribeDelegations(gateway.PublishDelegationChanged)
 	return gateway, nil
+}
+
+// AuthenticateHTTP 验证 Bearer token 或旧版 Basic 凭据，并返回当前 Face 身份。
+func (g *Gateway) AuthenticateHTTP(label, token, applicationKey string) (protocol.FaceIdentity, error) {
+	if label == "" && applicationKey == "" {
+		credential, err := g.store.FaceAuthByToken(token)
+		if err != nil {
+			return protocol.FaceIdentity{}, err
+		}
+		return credential.Identity(), nil
+	}
+	credential, err := g.store.AuthenticateFaceToken(label, token)
+	if err != nil {
+		return protocol.FaceIdentity{}, err
+	}
+	if subtle.ConstantTimeCompare([]byte(credential.ApplicationKey), []byte(applicationKey)) != 1 {
+		return protocol.FaceIdentity{}, fmt.Errorf("authentication failed")
+	}
+	return credential.Identity(), nil
 }
 
 // HandleFaceMessage 校验并执行一个已解密 Face command。

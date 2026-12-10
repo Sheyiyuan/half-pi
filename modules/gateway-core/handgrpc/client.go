@@ -24,7 +24,7 @@ type Client struct {
 	stream    wire.HandGateway_ConnectClient
 	writer    sender[*wire.HandMessage]
 	cancel    context.CancelFunc
-	localID   string
+	cred      Credentials
 	sessionID string
 	closeOnce sync.Once
 	closeErr  error
@@ -48,6 +48,10 @@ func Dial(ctx context.Context, address string, tlsConfig *tls.Config, cred Crede
 	if err != nil {
 		return nil, err
 	}
+	return registerClient(ctx, conn, cred)
+}
+
+func registerClient(ctx context.Context, conn *grpc.ClientConn, cred Credentials) (*Client, error) {
 	streamCtx, cancel := context.WithCancel(ctx)
 	helloCtx, stopHelloDeadline := context.WithTimeout(ctx, registrationTimeout)
 	defer stopHelloDeadline()
@@ -87,7 +91,7 @@ func Dial(ctx context.Context, address string, tlsConfig *tls.Config, cred Crede
 	registered = true
 	return &Client{
 		conn: conn, stream: stream, writer: newSender(streamCtx, cancel, stream.Send),
-		cancel: cancel, localID: cred.Label, sessionID: ready.GetSessionId(),
+		cancel: cancel, cred: cred, sessionID: ready.GetSessionId(),
 	}, nil
 }
 
@@ -102,7 +106,7 @@ func registrationError(ctx context.Context, err error) error {
 }
 
 // LocalID 返回 Hand 注册所用的标签。
-func (c *Client) LocalID() string { return c.localID }
+func (c *Client) LocalID() string { return c.cred.Label }
 
 // SessionID 返回 Mind 为当前认证流签发的连接标识。
 func (c *Client) SessionID() string { return c.sessionID }

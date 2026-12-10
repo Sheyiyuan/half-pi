@@ -756,11 +756,17 @@ func validateResultBlocks(blocks []ResultBlock) error {
 		return fmt.Errorf("result blocks exceed %d items", MaxResultBlocks)
 	}
 	for _, block := range blocks {
-		if block.Kind == ResultBlockFileObservation {
+		switch block.Kind {
+		case ResultBlockFileObservation:
 			if _, ok := ParseFileObservationBlock(block); !ok {
 				return fmt.Errorf("invalid file observation block")
 			}
-		} else if block.Kind != ResultBlockDiff && block.Kind != ResultBlockFileList {
+		case ResultBlockArtifact:
+			if _, err := ParseArtifactBlock(block); err != nil {
+				return fmt.Errorf("invalid artifact block: %w", err)
+			}
+		case ResultBlockDiff, ResultBlockFileList:
+		default:
 			return fmt.Errorf("unknown result block kind %q", block.Kind)
 		}
 		if !utf8.ValidString(block.Title) || len(block.Title) > 1024 || !utf8.ValidString(block.Content) || len(block.Content) > MaxResultBlockBytes {

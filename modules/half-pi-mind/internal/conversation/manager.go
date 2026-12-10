@@ -16,6 +16,7 @@ import (
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/compact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	mindlifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/lifecycle"
@@ -49,6 +50,7 @@ type Config struct {
 	Approvals                *approval.Broker
 	Authority                *remoteexec.Authority
 	Tasks                    *remoteexec.TaskService
+	Artifacts                *artifact.Service
 	MaxToolSteps             int
 	AllowLocalTools          bool
 	REPLMode                 bool
@@ -427,6 +429,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 	if group != nil {
 		workDir = group.WorkDir
 	}
+	core.SetArtifactService(m.config.Artifacts, workDir)
 	core.SetRuntimeContextProvider(runtimeContextProvider(m.config.Store, id, bridge, m.config.REPLMode && m.config.AllowLocalTools, workDir))
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	actor := &Actor{

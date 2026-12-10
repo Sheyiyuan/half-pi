@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"regexp"
 	"sync"
@@ -42,7 +43,7 @@ type PeerKey struct {
 	Label string
 }
 
-// Authentication 是握手认证结果；两项秘密仅用于派生握手和会话密钥。
+// Authentication 是握手认证结果，包含节点凭据与稳定主体 ID。
 type Authentication struct {
 	Token          string
 	ApplicationKey string
@@ -59,12 +60,38 @@ type HandshakeError struct {
 
 func (e *HandshakeError) Error() string { return e.Code }
 
-// Hub 管理所有 WebSocket 节点和消息投递。
+// peerRegistry 按节点身份和连接实例登记 peer，由 Hub.mu 保护。
+type peerRegistry map[PeerKey]map[string]*Peer
+
+func (r peerRegistry) add(peer *Peer) {
+	key := peer.Key()
+	instances := r[key]
+	if instances == nil {
+		instances = make(map[string]*Peer)
+		r[key] = instances
+	}
+	instances[peer.instanceID()] = peer
+}
+
+func (r peerRegistry) remove(peer *Peer) bool {
+	key, instanceID := peer.Key(), peer.instanceID()
+	instances := r[key]
+	if instances[instanceID] != peer {
+		return false
+	}
+	delete(instances, instanceID)
+	if len(instances) == 0 {
+		delete(r, key)
+	}
+	return true
+}
+
+// Hub 管理节点连接和消息投递。
 type Hub struct {
 	ID           string
 	mu           sync.RWMutex
-	peers        map[PeerKey]*Peer
-	reservations map[PeerKey]*Peer
+	peers        peerRegistry
+	reservations peerRegistry
 	pendingConns map[*websocket.Conn]PeerKey
 	closed       bool
 	authenticate Authenticator
@@ -77,8 +104,8 @@ type Hub struct {
 func New() *Hub {
 	return &Hub{
 		ID:           DefaultHubID,
-		peers:        make(map[PeerKey]*Peer),
-		reservations: make(map[PeerKey]*Peer),
+		peers:        make(peerRegistry),
+		reservations: make(peerRegistry),
 		pendingConns: make(map[*websocket.Conn]PeerKey),
 	}
 }
@@ -116,7 +143,7 @@ func (h *Hub) ServeWS(conn *websocket.Conn) error {
 	}
 	// 未知 label 也走完整握手，使用随机秘密派生 decoy challenge，统一在 proof
 	// 校验处失败，避免 challenge 是否下发泄露 label 是否已注册。
-	authentication, authErr := h.authenticateRegister(key)
+	authentication, authErr := h.authenticatePeer(key, true)
 	if authErr != nil {
 		authentication, err = decoyAuthentication()
 		if err != nil {
@@ -282,7 +309,7 @@ func decoyAuthentication() (Authentication, error) {
 	}, nil
 }
 
-func (h *Hub) authenticateRegister(key PeerKey) (Authentication, error) {
+func (h *Hub) authenticatePeer(key PeerKey, requireApplicationKey bool) (Authentication, error) {
 	if h.authenticate == nil {
 		return Authentication{}, fmt.Errorf("authenticator is not configured")
 	}
@@ -290,16 +317,21 @@ func (h *Hub) authenticateRegister(key PeerKey) (Authentication, error) {
 	if err != nil {
 		return Authentication{}, err
 	}
-	for name, value := range map[string]string{"token": authentication.Token, "application key": authentication.ApplicationKey} {
-		decoded, err := hex.DecodeString(value)
-		if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != value {
-			return Authentication{}, fmt.Errorf("invalid %s", name)
-		}
+	if !validSecret(authentication.Token) {
+		return Authentication{}, fmt.Errorf("invalid token")
+	}
+	if requireApplicationKey && !validSecret(authentication.ApplicationKey) {
+		return Authentication{}, fmt.Errorf("invalid application key")
 	}
 	if authentication.PrincipalID == "" {
 		return Authentication{}, fmt.Errorf("invalid principal ID")
 	}
 	return authentication, nil
+}
+
+func validSecret(secret string) bool {
+	decoded, err := hex.DecodeString(secret)
+	return err == nil && len(decoded) == 16 && hex.EncodeToString(decoded) == secret
 }
 
 func (h *Hub) newChallenge(key PeerKey, clientShare, serverShare string, deadline time.Time) (protocol.HandshakeTranscript, protocol.RegisterChallenge, error) {
@@ -401,51 +433,43 @@ func (h *Hub) reservePeer(key PeerKey, conn *websocket.Conn, sessionID string, k
 	if h.closed {
 		return nil, fmt.Errorf("hub is closed")
 	}
-	if _, exists := h.peers[key]; exists {
+	if h.peers[key][""] != nil {
 		return nil, fmt.Errorf("peer already connected")
 	}
-	if _, exists := h.reservations[key]; exists {
+	if h.reservations[key][""] != nil {
 		return nil, fmt.Errorf("peer registration in progress")
 	}
-	h.reservations[key] = peer
+	h.reservations.add(peer)
 	return peer, nil
 }
 
 func (h *Hub) promotePeer(peer *Peer) error {
-	key := peer.Key()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed || h.reservations[key] != peer {
+	if h.closed || !h.reservations.remove(peer) {
 		return fmt.Errorf("peer reservation lost")
 	}
-	delete(h.reservations, key)
-	h.peers[key] = peer
+	h.peers.add(peer)
 	return nil
 }
 
 func (h *Hub) releaseReservation(peer *Peer) {
 	h.mu.Lock()
-	if h.reservations[peer.Key()] == peer {
-		delete(h.reservations, peer.Key())
-	}
+	h.reservations.remove(peer)
 	h.mu.Unlock()
 }
 
-// RemoveByType 移除并关闭指定复合身份的节点。
+// RemoveByType 移除并关闭指定复合身份的全部连接。
 func (h *Hub) RemoveByType(peerType PeerType, label string) {
 	h.removeKey(PeerKey{Type: peerType, Label: label})
 }
 
 func (h *Hub) removeKey(key PeerKey) {
 	h.mu.Lock()
-	peer, ok := h.peers[key]
-	if ok {
-		delete(h.peers, key)
-	}
+	peers := h.peers[key]
+	delete(h.peers, key)
 	reserved := h.reservations[key]
-	if reserved != nil {
-		delete(h.reservations, key)
-	}
+	delete(h.reservations, key)
 	pending := make([]*websocket.Conn, 0, 1)
 	for conn, pendingKey := range h.pendingConns {
 		if pendingKey == key {
@@ -457,10 +481,10 @@ func (h *Hub) removeKey(key PeerKey) {
 	for _, conn := range pending {
 		_ = conn.Close()
 	}
-	if reserved != nil && reserved != peer {
-		reserved.Close()
+	for _, peer := range reserved {
+		peer.Close()
 	}
-	if ok {
+	for _, peer := range peers {
 		if h.disconnectFn != nil {
 			h.disconnectFn(peer)
 		}
@@ -473,14 +497,10 @@ func (h *Hub) RemovePeer(target *Peer) {
 	if target == nil {
 		return
 	}
-	key := target.Key()
 	h.mu.Lock()
-	current, ok := h.peers[key]
-	if ok && current == target {
-		delete(h.peers, key)
-	}
+	removed := h.peers.remove(target)
 	h.mu.Unlock()
-	if ok && current == target {
+	if removed {
 		if h.disconnectFn != nil {
 			h.disconnectFn(target)
 		}
@@ -488,18 +508,27 @@ func (h *Hub) RemovePeer(target *Peer) {
 	}
 }
 
-// SendToType 向指定复合身份发送消息。
+// SendToType 向指定复合身份的全部在线连接发送消息。
 func (h *Hub) SendToType(peerType PeerType, label string, env protocol.Envelope) error {
 	return h.SendToTypeContext(context.Background(), peerType, label, env)
 }
 
-// SendToTypeContext 向指定复合身份发送消息，并允许上下文取消。
+// SendToTypeContext 向指定复合身份的全部在线连接发送消息，并允许上下文取消。
 func (h *Hub) SendToTypeContext(ctx context.Context, peerType PeerType, label string, env protocol.Envelope) error {
-	peer := h.PeerByType(peerType, label)
-	if peer == nil {
+	peers := h.connectionsForKey(PeerKey{Type: peerType, Label: label})
+	switch len(peers) {
+	case 0:
 		return fmt.Errorf("peer %s/%q not found", peerType, label)
+	case 1:
+		return peers[0].SendContext(ctx, env)
 	}
-	return peer.SendContext(ctx, env)
+	var errs []error
+	for _, peer := range peers {
+		if err := peer.SendContext(ctx, env); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // SendPeerContext 仅当 target 仍是当前连接时发送。
@@ -507,22 +536,27 @@ func (h *Hub) SendPeerContext(ctx context.Context, target *Peer, env protocol.En
 	if target == nil {
 		return fmt.Errorf("target peer is nil")
 	}
-	h.mu.RLock()
-	current := h.peers[target.Key()]
-	h.mu.RUnlock()
-	if current != target {
+	if !h.containsPeer(target) {
 		return fmt.Errorf("peer %s/%q connection changed", target.Type, target.ID)
 	}
 	return target.SendContext(ctx, env)
+}
+
+func (h *Hub) containsPeer(peer *Peer) bool {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.peers[peer.Key()][peer.instanceID()] == peer
 }
 
 // Broadcast 向除指定复合身份外的所有节点广播消息。
 func (h *Hub) Broadcast(env protocol.Envelope, exclude *PeerKey) {
 	h.mu.RLock()
 	snapshot := make([]*Peer, 0, len(h.peers))
-	for key, peer := range h.peers {
+	for key, instances := range h.peers {
 		if exclude == nil || key != *exclude {
-			snapshot = append(snapshot, peer)
+			for _, peer := range instances {
+				snapshot = append(snapshot, peer)
+			}
 		}
 	}
 	h.mu.RUnlock()
@@ -537,10 +571,14 @@ func (h *Hub) Broadcast(env protocol.Envelope, exclude *PeerKey) {
 func (h *Hub) Count() int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return len(h.peers)
+	count := 0
+	for _, instances := range h.peers {
+		count += len(instances)
+	}
+	return count
 }
 
-// Peers 返回所有在线 peer 的复合身份快照。
+// Peers 返回所有在线 peer 的复合身份快照，同一身份仅出现一次。
 func (h *Hub) Peers() []PeerKey {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -551,21 +589,41 @@ func (h *Hub) Peers() []PeerKey {
 	return keys
 }
 
-// PeerByType 按复合身份返回 peer。
+// PeerByType 按复合身份返回一个在线 peer，同一 Face 的其他连接可通过 PeersByType 查看。
 func (h *Hub) PeerByType(peerType PeerType, label string) *Peer {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.peers[PeerKey{Type: peerType, Label: label}]
+	instances := h.peers[PeerKey{Type: peerType, Label: label}]
+	if peer := instances[""]; peer != nil {
+		return peer
+	}
+	for _, peer := range instances {
+		return peer
+	}
+	return nil
 }
 
-// PeersByType 返回指定类型的在线 peer 快照。
+func (h *Hub) connectionsForKey(key PeerKey) []*Peer {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	instances := h.peers[key]
+	peers := make([]*Peer, 0, len(instances))
+	for _, peer := range instances {
+		peers = append(peers, peer)
+	}
+	return peers
+}
+
+// PeersByType 返回指定类型的全部在线连接快照。
 func (h *Hub) PeersByType(peerType PeerType) []*Peer {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	result := make([]*Peer, 0, len(h.peers))
-	for key, peer := range h.peers {
+	for key, instances := range h.peers {
 		if key.Type == peerType {
-			result = append(result, peer)
+			for _, peer := range instances {
+				result = append(result, peer)
+			}
 		}
 	}
 	return result
@@ -579,30 +637,24 @@ func (h *Hub) Close() {
 		return
 	}
 	h.closed = true
-	peers := make([]*Peer, 0, len(h.peers)+len(h.reservations))
-	for _, peer := range h.peers {
-		peers = append(peers, peer)
-	}
-	for _, peer := range h.reservations {
-		peers = append(peers, peer)
-	}
-	pending := make([]*websocket.Conn, 0, len(h.pendingConns))
-	for conn := range h.pendingConns {
-		pending = append(pending, conn)
-	}
-	h.peers = make(map[PeerKey]*Peer)
-	h.reservations = make(map[PeerKey]*Peer)
+	peers, reservations, pending := h.peers, h.reservations, h.pendingConns
+	h.peers = make(peerRegistry)
+	h.reservations = make(peerRegistry)
 	h.pendingConns = make(map[*websocket.Conn]PeerKey)
 	h.mu.Unlock()
-	for _, conn := range pending {
+	for conn := range pending {
 		_ = conn.Close()
 	}
 	// reservation 已完成认证并持有 Peer；关闭时也要通知，避免 registered 已发送但尚未 promote 的窗口丢失断连事件。
-	for _, peer := range peers {
-		if h.disconnectFn != nil {
-			h.disconnectFn(peer)
+	for _, registry := range []peerRegistry{peers, reservations} {
+		for _, instances := range registry {
+			for _, peer := range instances {
+				if h.disconnectFn != nil {
+					h.disconnectFn(peer)
+				}
+				peer.Close()
+			}
 		}
-		peer.Close()
 	}
 }
 

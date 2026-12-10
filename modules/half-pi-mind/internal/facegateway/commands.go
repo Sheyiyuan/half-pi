@@ -79,6 +79,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleToolOutputRead(state, identity, env)
 	case protocol.TypeFaceToolOutputList:
 		g.handleToolOutputList(state, identity, env)
+	case protocol.TypeFaceArtifactList, protocol.TypeFaceArtifactGet, protocol.TypeFaceArtifactDelete:
+		g.handleArtifactCommand(state, identity, env)
 	case protocol.TypeFaceConversationCompact:
 		g.handleConversationCompact(state, identity, env)
 	case protocol.TypeFaceCompactStatus:
@@ -148,6 +150,13 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		nextFeatures[protocol.FaceFeatureDelegationApprovalState] = struct{}{}
 	}
 	_, hasReports := nextFeatures[protocol.FaceFeatureReports]
+	var maxArtifactBytes int64
+	if g.artifacts != nil && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureArtifacts)) {
+		nextFeatures[protocol.FaceFeatureArtifacts] = struct{}{}
+	}
+	if _, ok := nextFeatures[protocol.FaceFeatureArtifacts]; ok {
+		maxArtifactBytes = g.artifacts.MaxFileBytes()
+	}
 	if hasReports && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureWork)) {
 		nextFeatures[protocol.FaceFeatureWork] = struct{}{}
 	}
@@ -188,7 +197,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
 		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis, protocol.FaceFeatureWork,
-		protocol.FaceFeatureWorkControl, protocol.FaceFeatureWorkCancel,
+		protocol.FaceFeatureWorkControl, protocol.FaceFeatureWorkCancel, protocol.FaceFeatureArtifacts,
 	} {
 		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
@@ -223,6 +232,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 			MaxMessageListLimit: protocol.MaxFaceMessageListLimit,
 			MaxToolArgsBytes:    protocol.MaxFaceToolArgsBytes,
 			MaxToolOutputBytes:  protocol.MaxFaceToolOutputBytes,
+			MaxArtifactBytes:    maxArtifactBytes,
 		},
 	})
 	// 发布者与协商共用连接锁，因此新能力的事件只能排在协商结果之后。
@@ -660,16 +670,21 @@ func (g *Gateway) requireScope(state *connection, identity protocol.FaceIdentity
 }
 
 func (g *Gateway) requireConversation(state *connection, meta protocol.FaceCommandMeta) bool {
-	session, err := g.store.GetSession(meta.ConversationID)
+	visible, err := g.conversationVisible(meta.ConversationID)
 	if err != nil {
 		g.sendError(state, meta, protocol.FaceErrorInternal, "conversation lookup failed", true)
 		return false
 	}
-	if session == nil || session.GroupID != g.conversations.GroupID() {
+	if !visible {
 		g.sendError(state, meta, protocol.FaceErrorConversationNotFound, "conversation was not found", false)
 		return false
 	}
 	return true
+}
+
+func (g *Gateway) conversationVisible(conversationID string) (bool, error) {
+	session, err := g.store.GetSession(conversationID)
+	return session != nil && session.GroupID == g.conversations.GroupID(), err
 }
 
 func (g *Gateway) requireTask(state *connection, meta protocol.FaceCommandMeta, taskID string) bool {
@@ -719,6 +734,9 @@ func (g *Gateway) validateSubscription(state *connection, identity protocol.Face
 		filter.conversations[conversationID] = struct{}{}
 	}
 	for _, eventType := range request.EventTypes {
+		if eventType == protocol.FaceEventArtifactReady && !g.connectionHasFeature(state, protocol.FaceFeatureArtifacts) {
+			return subscription{}, protocol.FaceErrorInvalidRequest, "artifacts feature was not negotiated"
+		}
 		if eventType == protocol.FaceEventChatSteered && !g.connectionHasFeature(state, protocol.FaceFeatureChatSteer) {
 			return subscription{}, protocol.FaceErrorInvalidRequest, "Chat steer feature was not negotiated"
 		}
@@ -773,6 +791,8 @@ func transientScope(transient protocol.FaceTransientType) protocol.FaceScope {
 
 func eventScope(eventType protocol.FaceEventType) protocol.FaceScope {
 	switch eventType {
+	case protocol.FaceEventArtifactReady:
+		return protocol.FaceArtifactScope
 	case protocol.FaceEventChatStarted, protocol.FaceEventChatSteered, protocol.FaceEventChatToolCalled, protocol.FaceEventChatToolCompleted,
 		protocol.FaceEventChatCompleted, protocol.FaceEventChatFailed, protocol.FaceEventChatCancelled:
 		return protocol.FaceScopeChat

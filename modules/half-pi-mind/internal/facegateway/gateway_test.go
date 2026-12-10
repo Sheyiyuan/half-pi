@@ -11,6 +11,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
@@ -40,6 +41,11 @@ func newGatewayFixture(t *testing.T, queueSize int) *gatewayFixture {
 
 func newGatewayFixtureWithProvider(t *testing.T, queueSize int, provider llm.Provider) *gatewayFixture {
 	t.Helper()
+	return newGatewayFixtureWithArtifacts(t, queueSize, provider, nil)
+}
+
+func newGatewayFixtureWithArtifacts(t *testing.T, queueSize int, provider llm.Provider, opts *artifact.Options) *gatewayFixture {
+	t.Helper()
 	databasePath := filepath.Join(t.TempDir(), "gateway.db")
 	db, err := store.New(databasePath)
 	if err != nil {
@@ -56,21 +62,32 @@ func newGatewayFixtureWithProvider(t *testing.T, queueSize int, provider llm.Pro
 	if err != nil {
 		t.Fatal(err)
 	}
+	var artifacts *artifact.Service
+	if opts != nil {
+		artifacts, err = artifact.New(t.Context(), db, t.TempDir(), *opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	manager, err := conversation.NewManager(conversation.Config{
 		GroupID: group.ID, Provider: provider, Store: db,
-		Approvals: approvals, Authority: authority, Tasks: tasks,
+		Approvals: approvals, Authority: authority, Tasks: tasks, Artifacts: artifacts,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	gateway, err := New(Config{
 		Hub: h, Store: db, Conversations: manager, Approvals: approvals,
-		Authority: authority, Tasks: tasks, QueueSize: queueSize,
+		Authority: authority, Tasks: tasks, QueueSize: queueSize, Artifacts: artifacts,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if artifacts != nil {
+			_ = manager.Close(context.Background())
+			artifacts.Close()
+		}
 		_ = approvals.Close()
 		_ = authority.Close()
 		_ = db.Close()

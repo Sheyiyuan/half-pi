@@ -101,6 +101,13 @@ principal_ids = []
 data_dir = ""
 log_dir = ""
 
+[artifacts]
+max_file_bytes = 52428800
+max_conversation_bytes = 524288000
+max_total_bytes = 5368709120
+default_ttl = "168h"
+gc_interval = "1m"
+
 [llm]
 default_provider = "deepseek"
 default_model = "deepseek-flash"

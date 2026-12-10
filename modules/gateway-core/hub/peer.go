@@ -48,6 +48,14 @@ func (p *Peer) SessionID() string {
 	return p.session.SessionID
 }
 
+// instanceID 仅为 Face HTTP 连接使用会话 ID；Hand 和旧版 WebSocket 使用唯一登记位。
+func (p *Peer) instanceID() string {
+	if p.Type == PeerFace && p.transport != nil {
+		return p.SessionID()
+	}
+	return ""
+}
+
 // SendContext 在同一写锁内分配序号并发送，保证线序与写入顺序一致。
 func (p *Peer) SendContext(ctx context.Context, env protocol.Envelope) (err error) {
 	if p.transport != nil {

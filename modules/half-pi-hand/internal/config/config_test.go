@@ -20,6 +20,9 @@ func TestLoadDefaultServerURL(t *testing.T) {
 	if cfg.Server.URL != DefaultServerURL {
 		t.Fatalf("server url = %q", cfg.Server.URL)
 	}
+	if cfg.Hand.Limits.MaxArtifactBytes != DefaultMaxArtifactBytes {
+		t.Fatalf("default artifact limit = %d", cfg.Hand.Limits.MaxArtifactBytes)
+	}
 	if cfg.Hand.Tasks.MaxRunning != 4 || cfg.Hand.Tasks.MaxRuntime != "24h" || cfg.Hand.Tasks.MaxLogBytes != 1<<20 || cfg.Hand.Tasks.Retention != "168h" || cfg.Hand.Tasks.MaxRetained != 1000 {
 		t.Fatalf("task defaults = %+v", cfg.Hand.Tasks)
 	}
@@ -105,5 +108,33 @@ func TestLoadRejectsMaxOutputSizeAboveOneMiB(t *testing.T) {
 	}
 	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "must not exceed 1048576") {
 		t.Fatalf("Load error = %v", err)
+	}
+}
+
+func TestLoadArtifactByteLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		want  int64
+	}{
+		{name: "custom", input: "1234", want: 1234},
+		{name: "negative", input: "-1"},
+		{name: "above maximum", input: "268435457"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "hand.toml")
+			data := []byte("[hand.limits]\nmax_artifact_bytes = " + tc.input + "\n")
+			if err := os.WriteFile(path, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load(path)
+			if tc.want == 0 {
+				if err == nil || !strings.Contains(err.Error(), "max_artifact_bytes") {
+					t.Fatalf("Load error = %v", err)
+				}
+			} else if err != nil || cfg.Hand.Limits.MaxArtifactBytes != tc.want {
+				t.Fatalf("Load config = %+v, err = %v", cfg, err)
+			}
+		})
 	}
 }

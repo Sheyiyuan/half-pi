@@ -1,6 +1,7 @@
 package facegateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +34,7 @@ type faceHistoryView struct {
 	thinking            bool
 	models              bool
 	delegationApprovals bool
+	artifactPrincipalID string
 }
 
 func (g *Gateway) historyView(state *connection, identity protocol.FaceIdentity) faceHistoryView {
@@ -48,6 +50,9 @@ func (g *Gateway) historyView(state *connection, identity protocol.FaceIdentity)
 	}
 	if identity.Profile != protocol.FaceProfileOperator {
 		view.detailMode = protocol.FaceDetailModeSummary
+	}
+	if g.artifacts != nil && g.connectionHasFeature(state, protocol.FaceFeatureArtifacts) && hasScope(identity, protocol.FaceArtifactScope) {
+		view.artifactPrincipalID = identity.ID
 	}
 	return view
 }
@@ -154,8 +159,8 @@ func (g *Gateway) historyToolPage(conversationID string, before *store.ToolDispl
 	tools := make([]protocol.ToolHistoryProjection, 0, limit)
 	var projectionErr error
 	var nextCursor string
-	more, err := g.store.VisitToolDisplayBefore(conversationID, before, limit, view.detailMode == protocol.FaceDetailModeTransparent, func(row store.ToolDisplayProjection) bool {
-		tool := projectToolHistory(row, view.detailMode, view.resultBlocks)
+	visit := func(row store.ToolDisplayProjection) bool {
+		tool := projectToolHistory(row, view)
 		cursor := ""
 		if view.paging {
 			cursor, projectionErr = g.encodeToolHistoryCursor(conversationID, row)
@@ -187,12 +192,35 @@ func (g *Gateway) historyToolPage(conversationID string, before *store.ToolDispl
 		budget -= size + 1
 		nextCursor = cursor
 		return true
-	})
+	}
+	more, err := g.store.VisitToolDisplayBefore(conversationID, before, limit, view.detailMode == protocol.FaceDetailModeTransparent,
+		view.artifactPrincipalID != "", visit)
 	if err != nil {
 		return nil, "", err
 	}
 	if projectionErr != nil {
 		return nil, "", projectionErr
+	}
+	// 在 SQLite 释放历史查询的行之后再检查引用，避免占用同一个连接。
+	for i := range tools {
+		tool := &tools[i]
+		if !containsArtifactResult(tool.Result) {
+			continue
+		}
+		tool.Result = projectArtifactResult(tool.Result,
+			view.detailMode == protocol.FaceDetailModeTransparent && tool.DetailMode == protocol.FaceDetailModeTransparent,
+			view.resultBlocks, func(block protocol.ToolResultBlock) bool {
+				ref, err := protocol.StrictDecode[protocol.ArtifactRef]([]byte(block.Content))
+				if err != nil || ref.ConversationID != conversationID {
+					return false
+				}
+				record, err := g.artifacts.Get(context.Background(), ref.ArtifactID)
+				return err == nil && record.ConversationID == conversationID && record.RequestID == tool.RequestID &&
+					record.PrincipalID == view.artifactPrincipalID
+			})
+		if tool.Args == nil && tool.Result == nil {
+			tool.ProjectionVersion = ""
+		}
 	}
 	if !more {
 		nextCursor = ""

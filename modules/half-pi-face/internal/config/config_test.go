@@ -56,9 +56,9 @@ func TestValidateRejectsInvalidCredentialsAndMode(t *testing.T) {
 		edit func(*Config)
 		want string
 	}{
-		{name: "label", edit: func(cfg *Config) { cfg.Face.ID = "bad label" }, want: "face.id"},
+		{name: "missing token", edit: func(cfg *Config) { cfg.Server.Token = "" }, want: "server.token"},
 		{name: "token", edit: func(cfg *Config) { cfg.Server.Token = "bad" }, want: "server.token"},
-		{name: "same secrets", edit: func(cfg *Config) { cfg.Server.ApplicationKey = testToken }, want: "must differ"},
+		{name: "uppercase token", edit: func(cfg *Config) { cfg.Server.Token = strings.ToUpper(testToken) }, want: "server.token"},
 		{name: "mode", edit: func(cfg *Config) { cfg.Face.Mode = "unknown" }, want: "face.mode"},
 		{name: "URL credentials", edit: func(cfg *Config) { cfg.Server.URL = "https://user@example.com" }, want: "user info"},
 		{name: "HTTP URL", edit: func(cfg *Config) { cfg.Server.URL = "http://example.com" }, want: "absolute https://"},
@@ -76,25 +76,11 @@ func TestValidateRejectsInvalidCredentialsAndMode(t *testing.T) {
 	}
 }
 
-func TestValidateAcceptsRemoteHTTPS(t *testing.T) {
-	cfg := Config{
-		Server: ServerConfig{URL: "https://192.0.2.10:15707", Token: testToken, ApplicationKey: testKey},
-		Face:   FaceConfig{ID: "remote-face", Mode: ModeHeadless},
-	}
-	if err := cfg.Validate(); err != nil {
-		t.Fatalf("remote HTTPS URL rejected: %v", err)
-	}
-}
-
-func TestLoadAppliesModeEnvironmentOverride(t *testing.T) {
+func TestLoadTokenOnlyConfigAppliesModeEnvironmentOverride(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "face.toml")
 	content := `[server]
+url = "https://192.0.2.10:15707"
 token = "` + testToken + `"
-application_key = "` + testKey + `"
-
-[face]
-id = "face-1"
-mode = "tui"
 `
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
@@ -106,6 +92,9 @@ mode = "tui"
 	}
 	if cfg.Face.Mode != ModeHeadless {
 		t.Fatalf("face.mode = %q", cfg.Face.Mode)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
 	}
 }
 

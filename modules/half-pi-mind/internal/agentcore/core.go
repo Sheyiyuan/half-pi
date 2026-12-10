@@ -57,6 +57,7 @@ type Core struct {
 	authorizer               *mindlifecycle.MindAuthorizer
 	toolRuntime              *executor.ToolRuntime
 	execSessions             *tools.SessionManager
+	artifactPublisher        artifactPublisher
 	sessionChanges           observer.Hub[struct{}]
 	compactRuntime           compact.RuntimeConfig
 	compaction               CompactionCoordinator
@@ -459,11 +460,13 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 	c.stateMu.RLock()
 	runtime := c.toolRuntime
 	sessionID, groupID, allowLocal, requireExplicitLocal := c.sessionID, c.groupID, c.allowLocalTools, c.requireExplicitLocal
+	artifacts := c.artifactPublisher
 	c.stateMu.RUnlock()
 	if meta.TraceID == "" {
 		meta = corelifecycle.NewMeta(corelifecycle.SourceMind).
 			WithConversation(sessionID).
 			WithGroup(groupID).
+			WithPrincipal(requestctx.PrincipalID(ctx)).
 			WithRequest(requestctx.RequestID(ctx)).
 			WithNode("mind")
 	}
@@ -476,6 +479,12 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 	}
 	if c.execSessions != nil {
 		ctx = tools.WithSessionManager(ctx, c.execSessions)
+	}
+	if name == "publish_file" && artifacts.service != nil {
+		ctx = tools.WithFilePublisher(ctx, artifacts.publish)
+	}
+	if name == "fetch_artifact" && artifacts.service != nil {
+		ctx = tools.WithFileFetcher(ctx, artifacts.fetch)
 	}
 	forceApproval = forceApproval || tools.IsTTYCommand(name, args)
 	recordObservation := c.FileObservationRecorder()

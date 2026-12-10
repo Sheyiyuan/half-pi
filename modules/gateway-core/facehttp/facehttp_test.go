@@ -3,10 +3,12 @@ package facehttp
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -18,9 +20,57 @@ type fixtureTransport func(*http.Request) (*http.Response, error)
 
 func (f fixtureTransport) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
 
+func TestReadCredentials(t *testing.T) {
+	token := strings.Repeat("a", 32)
+	key := strings.Repeat("b", 32)
+	for _, test := range []struct {
+		name   string
+		header string
+		label  string
+		token  string
+		key    string
+	}{
+		{name: "bearer", header: "Bearer " + token, token: token},
+		{name: "bearer scheme case", header: "bEaReR  " + token, token: token},
+		{name: "basic", header: "Basic " + base64.StdEncoding.EncodeToString([]byte("face:"+token+"."+key)), label: "face", token: token, key: key},
+		{name: "missing"},
+		{name: "missing bearer token", header: "Bearer"},
+		{name: "bearer extra data", header: "Bearer " + token + "." + key},
+		{name: "invalid bearer token", header: "Bearer " + strings.Repeat("z", 32)},
+		{name: "basic missing key", header: "Basic " + base64.StdEncoding.EncodeToString([]byte("face:"+token))},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := httptest.NewRequest(http.MethodGet, EventsPath, nil)
+			request.Header.Set("Authorization", test.header)
+			label, token, key, ok := ReadCredentials(request)
+			if ok != (test.token != "") || label != test.label || token != test.token || key != test.key {
+				t.Fatal("unexpected credentials")
+			}
+			var wantBearer string
+			if test.key == "" {
+				wantBearer = test.token
+			}
+			bearer, ok := ReadBearerToken(request)
+			if bearer != wantBearer || ok != (wantBearer != "") {
+				t.Fatal("unexpected Bearer token")
+			}
+		})
+	}
+}
+
 func TestHTTPSFaceConnection(t *testing.T) {
-	creds := Credentials{Label: "face", Token: strings.Repeat("a", 32), ApplicationKey: strings.Repeat("b", 32)}
-	response := Session{SessionID: "stream", ClientID: creds.Label, ServerID: "mind"}
+	token := strings.Repeat("a", 32)
+	t.Run("Bearer", func(t *testing.T) {
+		testHTTPSFaceConnection(t, Credentials{Token: token})
+	})
+	t.Run("Basic", func(t *testing.T) {
+		testHTTPSFaceConnection(t, Credentials{Label: "face", Token: token, ApplicationKey: strings.Repeat("b", 32)})
+	})
+}
+
+func testHTTPSFaceConnection(t *testing.T, creds Credentials) {
+	t.Helper()
+	response := Session{SessionID: "stream", ClientID: "face", ServerID: "mind"}
 	ready, err := json.Marshal(response)
 	if err != nil {
 		t.Fatal(err)
@@ -69,7 +119,7 @@ func TestHTTPSFaceConnection(t *testing.T) {
 	}
 	defer client.Close()
 	registered := client.RegisteredEnvelope()
-	if registered.Type != protocol.TypeRegistered || registered.Seq != 1 || registered.SessionID != response.SessionID {
+	if registered.Type != protocol.TypeRegistered || registered.Seq != 1 || registered.SessionID != response.SessionID || registered.To != response.ClientID {
 		t.Fatalf("local ready envelope = %+v", registered)
 	}
 	err = client.Send(protocol.Envelope{
@@ -152,8 +202,8 @@ func TestOpenAPICommandAndEventRoutes(t *testing.T) {
 	if err := json.Unmarshal(OpenAPI(), &spec); err != nil {
 		t.Fatal(err)
 	}
-	if spec.OpenAPI != "3.1.0" || len(spec.Paths) != len(commandPayloads)+2 {
-		t.Fatalf("invalid OpenAPI path list: %v", spec.Paths)
+	if spec.OpenAPI != "3.1.0" || len(spec.Paths) != len(commandPayloads)+4 {
+		t.Fatalf("OpenAPI version = %s, path count = %d", spec.OpenAPI, len(spec.Paths))
 	}
 	for typ := range commandPayloads {
 		path, ok := CommandPath(typ)
@@ -161,7 +211,7 @@ func TestOpenAPICommandAndEventRoutes(t *testing.T) {
 			t.Fatalf("invalid Face command mapping: %q -> %q -> %q", typ, path, command)
 		}
 	}
-	for _, path := range []string{EventsPath, OpenAPIPath, "/api/v1/chat.stop", "/api/v1/chat.cancel", "/api/v1/chat/", "/ws"} {
+	for _, path := range []string{EventsPath, OpenAPIPath, ArtifactUploadPath, ArtifactDownloadPattern, "/api/v1/artifacts/art_example", "/api/v1/chat.stop", "/api/v1/chat.cancel", "/api/v1/chat/", "/ws"} {
 		if _, ok := CommandType(path); ok {
 			t.Fatalf("command route accepted %q", path)
 		}
@@ -178,6 +228,39 @@ func TestEventReaderRejectsOversizedPayload(t *testing.T) {
 	input := "event: face.result\n" + part + strings.Repeat("a", MaxPayloadBytes) + "\n" + part + "b\n\n"
 	if _, _, err := NewEventReader(strings.NewReader(input)).Read(); err == nil {
 		t.Fatal("accepted an oversized multi-line SSE event")
+	}
+}
+
+func TestArtifactReadySSEEnvelope(t *testing.T) {
+	ref := protocol.ArtifactRef{
+		ArtifactID: "art_0123456789abcdef0123456789abcdef", ConversationID: "conversation", Direction: protocol.ArtifactHandToFace,
+		Filename: "report.csv", MediaType: "text/csv; charset=utf-8", SizeBytes: 18, SHA256: strings.Repeat("a", 64),
+		CreatedAt: "2026-12-01T00:00:00Z", ExpiresAt: "2026-12-08T00:00:00Z",
+	}
+	data, err := json.Marshal(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(protocol.FaceEvent{
+		EventSeq: 1, ConversationID: ref.ConversationID, Type: protocol.FaceEventArtifactReady,
+		Source: "artifact", Level: protocol.FaceEventLevelInfo, Message: "Artifact ready", Data: data, Timestamp: time.Now(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stream bytes.Buffer
+	if err := WriteEvent(&stream, string(protocol.FaceEventArtifactReady), data); err == nil {
+		t.Fatal("domain event accepted as a top-level SSE type")
+	}
+	if err := WriteEvent(&stream, protocol.TypeFaceEvent, payload); err != nil {
+		t.Fatal(err)
+	}
+	typ, received, err := NewEventReader(&stream).Read()
+	if err != nil || typ != protocol.TypeFaceEvent || !bytes.Equal(payload, received) {
+		t.Fatalf("received %s %s: %v", typ, received, err)
+	}
+	if err := protocol.ValidateFacePayload(typ, received); err != nil {
+		t.Fatal(err)
 	}
 }
 

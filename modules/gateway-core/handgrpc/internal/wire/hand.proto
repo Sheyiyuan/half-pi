@@ -7,6 +7,10 @@ option go_package = "github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc/
 service HandGateway {
   // Hand 先发送 Hello，Mind 认证并返回 Ready 后才可收发业务消息。
   rpc Connect(stream HandMessage) returns (stream MindMessage);
+  // Hand 通过独立流上传文件，控制流可继续收发业务消息。
+  rpc UploadArtifact(stream ArtifactUploadChunk) returns (ArtifactUploadResult);
+  // Hand 通过独立流下载 Face 上传的文件。
+  rpc DownloadArtifact(ArtifactDownloadRequest) returns (stream ArtifactDownloadChunk);
 }
 
 message HandMessage {
@@ -220,4 +224,62 @@ message RequestError {
   string msg_id = 1;
   string code = 2;
   string message = 3;
+}
+
+message ArtifactUploadChunk {
+  oneof part {
+    ArtifactUploadHeader header = 1; // 首帧。
+    bytes data = 2;                  // 每块最多 256 KiB。
+    ArtifactUploadCommit commit = 3; // 尾帧。
+  }
+}
+
+message ArtifactUploadHeader {
+  string hand_label = 1;
+  string token = 2;
+  string application_key = 3;
+  string ticket = 4;
+  string filename = 5;
+  int64 declared_size = 6;
+}
+
+message ArtifactUploadCommit {
+  int64 total_bytes = 1;
+  string sha256 = 2;
+}
+
+message ArtifactUploadResult {
+  string artifact_id = 1;
+  int64 size_bytes = 2;
+  string sha256 = 3;
+  string media_type = 4;
+}
+
+message ArtifactDownloadRequest {
+  string hand_label = 1;
+  string token = 2;
+  string application_key = 3;
+  string ticket = 4;
+  string artifact_id = 5;
+}
+
+message ArtifactDownloadChunk {
+  oneof part {
+    ArtifactDownloadHeader header = 1; // 首帧。
+    bytes data = 2;                    // 每块最多 256 KiB。
+    ArtifactDownloadCommit commit = 3; // 尾帧。
+  }
+}
+
+message ArtifactDownloadHeader {
+  string artifact_id = 1;
+  string filename = 2;
+  string media_type = 3;
+  int64 total_bytes = 4;
+  string sha256 = 5;
+}
+
+message ArtifactDownloadCommit {
+  int64 total_bytes = 1;
+  string sha256 = 2;
 }

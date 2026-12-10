@@ -78,5 +78,6 @@ func (reader *EventReader) Read() (string, json.RawMessage, error) {
 }
 
 func validEventType(typ string) bool {
+	// 领域事件（例如 artifact.ready）由 face.event 统一承载。
 	return typ == protocol.TypeRegistered || protocol.IsFaceServerMessageType(typ)
 }

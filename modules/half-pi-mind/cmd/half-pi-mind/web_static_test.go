@@ -185,7 +185,7 @@ func TestWebStaticRoutes(t *testing.T) {
 			if tc.html {
 				checkWebHeaders(t, response.Header(), map[string]string{
 					"Content-Type":            "text/html; charset=utf-8",
-					"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+					"Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; frame-src 'self' blob:; connect-src 'self' https: http://127.0.0.1:* http://localhost:*; font-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
 					"X-Content-Type-Options":  "nosniff",
 					"Referrer-Policy":         "no-referrer",
 				})
@@ -202,7 +202,7 @@ func TestStartHubServerRejectsInvalidWebDir(t *testing.T) {
 	dir := t.TempDir()
 	for _, webDir := range []string{filepath.Join(dir, "missing"), dir} {
 		cfg := config.ServerConfig{Host: "127.0.0.1", WebDir: webDir}
-		_, err := startHubServer(cfg, hub.New(), nil)
+		_, err := startHubServer(cfg, hub.New(), nil, hubArtifactServices{})
 		if err == nil || !strings.Contains(err.Error(), "server.web_dir") {
 			t.Fatalf("startHubServer with WebDir %q = %v", webDir, err)
 		}

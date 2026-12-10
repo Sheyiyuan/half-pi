@@ -19,12 +19,22 @@ import (
 
 type Config struct {
 	Server     ServerConfig     `toml:"server" json:"server"`
+	Artifacts  ArtifactConfig   `toml:"artifacts" json:"artifacts"`
 	LLM        LLMConfig        `toml:"llm" json:"llm"`
 	Compact    CompactCfg       `toml:"compact" json:"compact"`
 	Security   SecurityConfig   `toml:"security" json:"security"`
 	Storage    StorageConfig    `toml:"storage" json:"storage"`
 	Delegation DelegationConfig `toml:"delegation" json:"delegation"`
 	Rule       RuleConfig       `toml:"rule" json:"rule"`
+}
+
+// ArtifactConfig 配置会话产物配额、保留期和回收间隔。
+type ArtifactConfig struct {
+	MaxFileBytes         int64         `toml:"max_file_bytes" json:"max_file_bytes"`
+	MaxConversationBytes int64         `toml:"max_conversation_bytes" json:"max_conversation_bytes"`
+	MaxTotalBytes        int64         `toml:"max_total_bytes" json:"max_total_bytes"`
+	DefaultTTL           time.Duration `toml:"default_ttl" json:"default_ttl"`
+	GCInterval           time.Duration `toml:"gc_interval" json:"gc_interval"`
 }
 
 // RuleConfig 配置单条既有后台任务失败报告规则与独立的自动分析开关。
@@ -197,6 +207,10 @@ func Load(path string) (*Config, error) {
 	cfg := Config{Compact: DefaultCompactCfg(), Server: ServerConfig{HandGRPCPort: 15708, ReconcileTasks: true}}
 	if _, err := toml.DecodeFile(path, &cfg); err != nil {
 		return nil, fmt.Errorf("failed to parse config: %w", err)
+	}
+	if a := cfg.Artifacts; a.MaxFileBytes < 0 || a.MaxFileBytes > 256<<20 ||
+		a.MaxConversationBytes < 0 || a.MaxTotalBytes < 0 || a.DefaultTTL < 0 || a.GCInterval < 0 {
+		return nil, fmt.Errorf("invalid artifacts configuration: limits and durations must be non-negative, max_file_bytes is capped at 256 MiB")
 	}
 	if cfg.Server.MaxToolSteps < 0 {
 		return nil, fmt.Errorf("server.max_tool_steps must be non-negative")

@@ -20,7 +20,7 @@ import (
 
 const requestTimeout = 10 * time.Second
 
-// Credentials 是 Face HTTPS 请求使用的长期凭据。
+// Credentials 是 Face HTTPS 请求使用的长期凭据。仅设 Token 时使用 Bearer。设置 ApplicationKey 时使用旧版 Basic。
 type Credentials struct {
 	Label          string
 	Token          string
@@ -108,7 +108,8 @@ func Dial(ctx context.Context, httpClient *http.Client, serverURL string, creden
 	if err != nil {
 		return nil, err
 	}
-	if credentials.Label == "" || len(credentials.Label) > 64 || !validSecret(credentials.Token) || !validSecret(credentials.ApplicationKey) {
+	if !validSecret(credentials.Token) || (credentials.ApplicationKey != "" &&
+		(credentials.Label == "" || len(credentials.Label) > 64 || !validSecret(credentials.ApplicationKey))) {
 		return nil, fmt.Errorf("valid Face credentials are required")
 	}
 	if ctx == nil {
@@ -120,7 +121,7 @@ func Dial(ctx context.Context, httpClient *http.Client, serverURL string, creden
 		cancel()
 		return nil, err
 	}
-	request.SetBasicAuth(credentials.Label, credentials.Token+"."+credentials.ApplicationKey)
+	setAuthorization(request, credentials.Label, credentials.Token, credentials.ApplicationKey)
 	request.Header.Set("Accept", EventStreamContentType)
 	timer := time.AfterFunc(requestTimeout, cancel)
 	defer timer.Stop()
@@ -156,7 +157,9 @@ func readSession(response *http.Response, credentials Credentials, server *url.U
 		return nil, fmt.Errorf("read Face ready event: %w", err)
 	}
 	ready, err := protocol.StrictDecode[Session](payload)
-	if err != nil || typ != protocol.TypeRegistered || ready.SessionID != sessionID || ready.ClientID != credentials.Label || ready.ServerID == "" {
+	if err != nil || typ != protocol.TypeRegistered || ready.SessionID != sessionID ||
+		ready.ServerID == "" || ready.ClientID == "" || len(ready.ClientID) > 64 ||
+		(credentials.ApplicationKey != "" && ready.ClientID != credentials.Label) {
 		return nil, fmt.Errorf("invalid Mind Face ready event")
 	}
 	local, err := protocol.NewSession(ready.ServerID, ready.ClientID, ready.SessionID)
@@ -210,7 +213,7 @@ func (client *Client) SendContext(ctx context.Context, env protocol.Envelope) er
 	if err != nil {
 		return err
 	}
-	request.SetBasicAuth(client.label, string(client.token)+"."+string(client.applicationKey))
+	setAuthorization(request, client.label, string(client.token), string(client.applicationKey))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(SessionHeader, client.local.SessionID)
 	response, err := client.httpClient.Do(request)
@@ -258,4 +261,12 @@ func newRequest(ctx context.Context, method string, server *url.URL, path string
 		return nil, fmt.Errorf("create Face HTTPS request: %w", err)
 	}
 	return request, nil
+}
+
+func setAuthorization(request *http.Request, label, token, applicationKey string) {
+	if applicationKey == "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+		return
+	}
+	request.SetBasicAuth(label, token+"."+applicationKey)
 }

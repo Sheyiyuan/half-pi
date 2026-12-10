@@ -31,7 +31,7 @@ type Connector interface {
 type Dialer struct {
 	serverURL string
 	caFile    string
-	creds     facehttp.Credentials
+	token     string
 }
 
 // Client 是一条已认证的 Face HTTPS 命令和事件连接。
@@ -62,8 +62,9 @@ func NewDialer(cfg *config.Config) *Dialer {
 		return &Dialer{}
 	}
 	return &Dialer{
-		serverURL: cfg.Server.URL, caFile: cfg.Server.TLSCAFile,
-		creds: facehttp.Credentials{Label: cfg.Face.ID, Token: cfg.Server.Token, ApplicationKey: cfg.Server.ApplicationKey},
+		serverURL: cfg.Server.URL,
+		caFile:    cfg.Server.TLSCAFile,
+		token:     cfg.Server.Token,
 	}
 }
 
@@ -76,7 +77,7 @@ func (d *Dialer) Connect(ctx context.Context) (Connection, error) {
 	if err != nil {
 		return nil, err
 	}
-	session, err := facehttp.Dial(ctx, transport, d.serverURL, d.creds)
+	session, err := facehttp.Dial(ctx, transport, d.serverURL, facehttp.Credentials{Token: d.token})
 	if err != nil {
 		return nil, fmt.Errorf("connect Face to Mind: %w", err)
 	}

@@ -15,6 +15,8 @@ import (
 const (
 	// DefaultServerURL 是 Mind 的默认 Hand gRPC 地址。
 	DefaultServerURL = "grpcs://127.0.0.1:15708"
+	// DefaultMaxArtifactBytes 是 Hand 单个发布文件的默认上限。
+	DefaultMaxArtifactBytes int64 = 50 << 20
 )
 
 var handLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
@@ -79,7 +81,8 @@ type PermissionConfig struct {
 
 // LimitsConfig 工具执行资源限制。
 type LimitsConfig struct {
-	MaxOutputSize int64 `toml:"max_output_size"` // 工具输出上限（字节），0 = 默认 1MB
+	MaxOutputSize    int64 `toml:"max_output_size"`    // 工具输出上限（字节），0 = 默认 1 MiB
+	MaxArtifactBytes int64 `toml:"max_artifact_bytes"` // 单个发布文件上限（字节），0 = 默认 50 MiB
 }
 
 // MonitorConfig 主动监控项配置。
@@ -130,6 +133,12 @@ func Load(path string) (*Config, error) {
 		cfg.Hand.Limits.MaxOutputSize = 1 << 20
 	} else if cfg.Hand.Limits.MaxOutputSize > 1<<20 {
 		return nil, fmt.Errorf("hand.limits.max_output_size must not exceed 1048576")
+	}
+	if cfg.Hand.Limits.MaxArtifactBytes < 0 || cfg.Hand.Limits.MaxArtifactBytes > 256<<20 {
+		return nil, fmt.Errorf("hand.limits.max_artifact_bytes must be between 0 and %d", 256<<20)
+	}
+	if cfg.Hand.Limits.MaxArtifactBytes == 0 {
+		cfg.Hand.Limits.MaxArtifactBytes = DefaultMaxArtifactBytes
 	}
 
 	if cfg.Hand.Retry.MaxBackoff <= 0 {
@@ -212,6 +221,7 @@ deny_tools = []
 
 [hand.limits]
 max_output_size = 1048576
+max_artifact_bytes = 52428800
 
 [hand.retry]
 max_backoff = 60

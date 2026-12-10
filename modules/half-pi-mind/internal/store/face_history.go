@@ -48,12 +48,16 @@ type ToolDisplayAnchor struct {
 }
 
 // VisitToolDisplayBefore 从最新到最旧读取工具展示历史，按接收者权限选择详情列。
-func (s *Store) VisitToolDisplayBefore(conversationID string, before *ToolDisplayAnchor, limit int, transparent bool, visit func(ToolDisplayProjection) bool) (bool, error) {
+func (s *Store) VisitToolDisplayBefore(conversationID string, before *ToolDisplayAnchor, limit int, transparent, artifacts bool, visit func(ToolDisplayProjection) bool) (bool, error) {
 	details := "args_projection, result_projection"
 	version := "projection_version"
 	if !transparent {
 		details = "'', ''"
 		version = "''"
+		if artifacts {
+			details = "'', CASE WHEN tool IN ('publish_file', 'use_hand') THEN result_projection ELSE '' END"
+			version = "CASE WHEN tool IN ('publish_file', 'use_hand') THEN projection_version ELSE '' END"
+		}
 	}
 	query := `SELECT conversation_id, request_id, ordinal, tool, detail_mode, args_digest, args_bytes, args_truncated,
 		` + details + `, output_bytes, output_digest, truncated, error_category, success, complete,

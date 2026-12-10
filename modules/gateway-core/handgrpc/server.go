@@ -31,19 +31,30 @@ type Stream interface {
 type AttachFunc func(ctx context.Context, cred Credentials, stream Stream) error
 
 // NewServer 创建仅提供 HandGateway 服务的 TLS gRPC 服务器。
-func NewServer(tlsConfig *tls.Config, attach AttachFunc) *grpc.Server {
+func NewServer(tlsConfig *tls.Config, attach AttachFunc, options ...ServerOption) *grpc.Server {
 	server := grpc.NewServer(grpc.Creds(credentials.NewTLS(secureTLS(tlsConfig))),
 		grpc.MaxRecvMsgSize(maxMessageBytes), grpc.MaxSendMsgSize(maxMessageBytes),
 		grpc.ConnectionTimeout(registrationTimeout),
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 30 * time.Second, Timeout: 10 * time.Second}),
 	)
-	wire.RegisterHandGatewayServer(server, &handServer{attach: attach})
+	handler := &handServer{attach: attach}
+	for _, option := range options {
+		option(handler)
+	}
+	wire.RegisterHandGatewayServer(server, handler)
 	return server
 }
 
+// ServerOption 配置 HandGateway 的可选功能。
+type ServerOption func(*handServer)
+
 type handServer struct {
 	wire.UnimplementedHandGatewayServer
-	attach AttachFunc
+	attach                AttachFunc
+	artifactUploadAuth    ArtifactUploadAuthenticator
+	beginArtifactUpload   ArtifactUploadHandler
+	artifactDownloadAuth  ArtifactTransferAuthenticator
+	beginArtifactDownload ArtifactDownloadHandler
 }
 
 // Connect 处理 Hand 注册和后续业务流。
@@ -81,25 +92,31 @@ func (h *handServer) Connect(rpc wire.HandGateway_ConnectServer) error {
 }
 
 func readHello(rpc wire.HandGateway_ConnectServer) (*wire.HandMessage, error) {
-	ctx, cancel := context.WithTimeout(rpc.Context(), registrationTimeout)
-	defer cancel()
-	type greeting struct {
-		first *wire.HandMessage
-		err   error
+	first, err := readFirstFrame(rpc.Context(), rpc.Recv)
+	if errors.Is(err, io.EOF) {
+		return nil, status.Error(codes.InvalidArgument, "missing Hand registration message")
 	}
-	result := make(chan greeting, 1)
+	return first, err
+}
+
+func readFirstFrame[T any](ctx context.Context, recv func() (T, error)) (T, error) {
+	ctx, cancel := context.WithTimeout(ctx, registrationTimeout)
+	defer cancel()
+	type frame struct {
+		message T
+		err     error
+	}
+	result := make(chan frame, 1)
 	go func() {
-		message, err := rpc.Recv()
-		result <- greeting{first: message, err: err}
+		message, err := recv()
+		result <- frame{message: message, err: err}
 	}()
 	select {
 	case received := <-result:
-		if errors.Is(received.err, io.EOF) {
-			return nil, status.Error(codes.InvalidArgument, "missing Hand registration message")
-		}
-		return received.first, received.err
+		return received.message, received.err
 	case <-ctx.Done():
-		return nil, status.FromContextError(ctx.Err()).Err()
+		var zero T
+		return zero, status.FromContextError(ctx.Err()).Err()
 	}
 }
 

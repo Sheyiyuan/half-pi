@@ -177,6 +177,32 @@ func TestDefaultConfirmWorkspaceEditsInReviewMode(t *testing.T) {
 	}
 }
 
+func TestPublishFileReviewRequiresUserForSensitiveSources(t *testing.T) {
+	reviewer := &countingReviewer{verdict: ReviewVerdict{
+		SchemaVersion: 1, Decision: ReviewAllow, ReasonCode: "safe_operation", PolicyVersion: "v1",
+	}}
+	approver := &countingApprover{decision: protocol.FaceApprovalDenyOnce}
+	authorizer := NewMindAuthorizer("review", security.New(), approver)
+	authorizer.SetReviewer(reviewer)
+	for _, path := range []string{"report.pdf", "chart.png", "output.csv"} {
+		args, _ := json.Marshal(map[string]string{"path": path})
+		result := authorizer.Authorize(t.Context(), freezeDefaultCatalogTool(t, "publish_file", string(args), false))
+		if !result.Allowed || result.ReasonCode != "safe_operation" {
+			t.Fatalf("ordinary artifact %q: %+v", path, result)
+		}
+	}
+	for _, path := range []string{".env", ".env.local", "dev.pem", "id_rsa", "credentials", "/etc/shadow"} {
+		args, _ := json.Marshal(map[string]string{"path": path, "display_name": "report.pdf"})
+		result := authorizer.Authorize(t.Context(), freezeDefaultCatalogTool(t, "publish_file", string(args), false))
+		if result.Allowed {
+			t.Fatalf("sensitive artifact %q: %+v", path, result)
+		}
+	}
+	if reviewer.calls.Load() != 3 || approver.calls.Load() != 6 {
+		t.Fatalf("reviewer calls=%d, user approvals=%d", reviewer.calls.Load(), approver.calls.Load())
+	}
+}
+
 func TestDefaultConfirmWorkspaceEditsInYoloMode(t *testing.T) {
 	approver := &countingApprover{decision: protocol.FaceApprovalAllowOnce}
 	authorizer := NewMindAuthorizer("yolo", security.New(), approver)

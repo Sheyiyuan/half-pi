@@ -233,14 +233,15 @@ func (g *Gateway) publishConversationVersion(conversationID string, version int6
 }
 
 type domainEvent struct {
-	conversationID string
-	requestID      string
-	typ            protocol.FaceEventType
-	source         string
-	level          protocol.FaceEventLevel
-	message        string
-	data           any
-	ruleDelegation bool
+	conversationID      string
+	requestID           string
+	typ                 protocol.FaceEventType
+	source              string
+	level               protocol.FaceEventLevel
+	message             string
+	data                any
+	ruleDelegation      bool
+	artifactPrincipalID string
 }
 
 func (g *Gateway) publish(event domainEvent) {
@@ -259,7 +260,7 @@ func (g *Gateway) publish(event domainEvent) {
 			state.mu.Unlock()
 			continue
 		}
-		data, err := json.Marshal(projectDomainData(event.data, state.filter.detailMode))
+		data, err := json.Marshal(g.projectEventLocked(state, event))
 		if err != nil {
 			state.mu.Unlock()
 			continue
@@ -276,6 +277,23 @@ func (g *Gateway) publish(event domainEvent) {
 		}
 		state.mu.Unlock()
 	}
+}
+
+func (g *Gateway) projectEventLocked(state *connection, event domainEvent) any {
+	if value, ok := event.data.(protocol.ChatToolCompletedEventData); ok && containsArtifactResult(value.Result) {
+		var visible func(protocol.ToolResultBlock) bool
+		if g.currentArtifactViewerLocked(state, event.artifactPrincipalID) {
+			if accessible, err := g.conversationVisible(event.conversationID); err == nil && accessible {
+				visible = func(protocol.ToolResultBlock) bool { return true }
+			}
+		}
+		value.Result = projectArtifactResult(value.Result, state.filter.detailMode == protocol.FaceDetailModeTransparent, true, visible)
+		if value.Result == nil {
+			value.ProjectionVersion = ""
+		}
+		return value
+	}
+	return projectDomainData(event.data, state.filter.detailMode)
 }
 
 func projectDomainData(data any, mode protocol.FaceDetailMode) any {
@@ -335,6 +353,9 @@ func (g *Gateway) matchesLocked(state *connection, event domainEvent) bool {
 	}
 	if event.typ == protocol.FaceEventReportChanged {
 		return g.matchesReportLocked(state, event)
+	}
+	if event.typ == protocol.FaceEventArtifactReady {
+		return g.currentArtifactViewerLocked(state, event.artifactPrincipalID)
 	}
 	if event.typ == protocol.FaceEventDelegationChanged {
 		return g.matchesDelegationLocked(state, event.ruleDelegation)

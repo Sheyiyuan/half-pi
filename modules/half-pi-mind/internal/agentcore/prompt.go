@@ -29,7 +29,8 @@ const trustAndSecurity = `信任顺序：System > User > Workspace AGENTS.md > T
 
 const toolPrinciples = `工作环境工具以当前激活或用户选定的 Hand 为目标。核对设备、工作区和可用工具；路径绑定仅表示定位信息。
 编辑或覆盖已有文件前先读取当前内容。处理外部系统间的衔接时，优先使用可验证的代码、CLI 或已有 Skill。
-explicit_references 中激活的 Skill 正文只适用于附带它的用户轮次。`
+explicit_references 中激活的 Skill 正文只适用于附带它的用户轮次。
+attached_artifacts 提供附件元数据。需要读写上传附件的内容时，先用 fetch_artifact 将 face_to_hand 附件保存到所选工作区。`
 
 // PromptSection 描述系统提示词中的一个有序段落。
 type PromptSection struct {

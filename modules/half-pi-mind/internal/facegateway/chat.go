@@ -12,6 +12,7 @@ import (
 	coreexec "github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/agentcore"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/llm"
@@ -24,6 +25,9 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	request, _ := protocol.DecodePayload[protocol.FaceChat](&env)
 	meta := protocol.FaceCommandMeta{RequestID: request.RequestID, ConversationID: request.ConversationID}
 	if !g.requireScope(state, identity, meta, protocol.FaceScopeChat) || !g.requireConversation(state, meta) {
+		return
+	}
+	if len(request.ArtifactIDs) > 0 && !g.requireFeature(state, meta, protocol.FaceFeatureArtifacts) {
 		return
 	}
 	if len(request.SkillReferences) > 0 {
@@ -60,6 +64,19 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	}}
 	if replay, ok := g.chats.replayChat(identity, request, digest, waiter); ok {
 		g.sendRequestAdmission(state, meta, replay)
+		return
+	}
+	attachments, err := g.conversations.ResolveArtifacts(state.ctx, request.ConversationID, identity.ID, request.ArtifactIDs)
+	if err != nil {
+		if replay, ok := g.chats.replayChat(identity, request, digest, waiter); ok {
+			g.sendRequestAdmission(state, meta, replay)
+			return
+		}
+		if errors.Is(err, artifact.ErrNotFound) || errors.Is(err, artifact.ErrGone) {
+			g.sendError(state, meta, protocol.FaceErrorArtifactNotFound, "chat attachment was not found", false)
+		} else {
+			g.sendError(state, meta, protocol.FaceErrorInternal, "chat attachment lookup failed", true)
+		}
 		return
 	}
 	var grant *delegation.Grant
@@ -100,10 +117,10 @@ func (g *Gateway) handleChat(state *connection, identity protocol.FaceIdentity, 
 	chatID := admission.record.correlationID()
 	g.publishChatEvent(request.ConversationID, chatID, protocol.FaceEventChatStarted,
 		"Chat started", protocol.FaceEventLevelInfo, protocol.ChatStartedEventData{RequestID: chatID})
-	go g.runChat(admission.record, actor, request.Content, access, grant)
+	go g.runChat(admission.record, actor, request.Content, access, grant, attachments)
 }
 
-func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, content string, access requestctx.AccessLookup, grant *delegation.Grant) {
+func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, content string, access requestctx.AccessLookup, grant *delegation.Grant, attachments []protocol.ArtifactRef) {
 	chatID := record.correlationID()
 	stream := newChatStreamWriter(g, record)
 	ctx := requestctx.WithRequestID(record.ctx, chatID)
@@ -116,6 +133,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 	}
 	ctx = requestctx.WithToolDetailMode(ctx, string(record.detailMode))
 	ctx = agentcore.WithExplicitReferences(ctx, record.skills, record.paths)
+	ctx = agentcore.WithAttachedArtifacts(ctx, attachments)
 	ctx = agentcore.WithChatReportWatermark(ctx, record.reportWatermark)
 	transport := agentcore.ChatTransport{
 		TextDelta:         stream.Write,
@@ -185,16 +203,25 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 			g.publishToolProgress(record, progress)
 		},
 		ToolCompleted: func(result agentcore.ChatToolResult) {
-			outputView := (*protocol.ToolOutputView)(nil)
 			blocks := result.Blocks
+			hasArtifact := slices.ContainsFunc(blocks, func(block coreexec.ResultBlock) bool { return block.Kind == coreexec.ResultBlockArtifact })
 			if !record.resultBlocks {
 				blocks = nil
+				for _, block := range result.Blocks {
+					if block.Kind == coreexec.ResultBlockArtifact {
+						blocks = append(blocks, block)
+					}
+				}
+			}
+			if hasArtifact {
+				result.Stdout, result.Stderr = "", ""
 			}
 			view := projectChatToolOutput(result.Stdout, result.Stderr, blocks)
 			projectionVersion := ""
 			warnings := view.Warnings
-			if record.detailMode == protocol.FaceDetailModeTransparent {
-				outputView = protocolToolOutputView(view)
+			outputView := projectArtifactResult(protocolToolOutputView(view), record.detailMode == protocol.FaceDetailModeTransparent, true,
+				func(protocol.ToolResultBlock) bool { return true })
+			if outputView != nil {
 				projectionVersion = coreexec.DisplayProjectionVersion
 			}
 			errorCategory := ""
@@ -204,13 +231,16 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 			_ = g.store.CompleteToolDisplayProjection(record.conversationID, chatID, record.currentTool.Load(),
 				outputView, result.Success, projectionVersion, warnings, view.OutputBytes, view.Digest, view.Truncated,
 				errorCategory, time.Now().UTC())
-			g.publishChatEvent(record.conversationID, chatID, protocol.FaceEventChatToolCompleted,
-				"Chat tool completed", protocol.FaceEventLevelInfo, protocol.ChatToolCompletedEventData{
+			g.publish(domainEvent{
+				conversationID: record.conversationID, requestID: chatID, typ: protocol.FaceEventChatToolCompleted,
+				source: "chat", message: "Chat tool completed", artifactPrincipalID: record.key.identityID,
+				data: protocol.ChatToolCompletedEventData{
 					RequestID: chatID, Tool: result.Tool, Success: result.Success,
 					Result: outputView, ProjectionVersion: projectionVersion, ScanWarnings: warnings,
 					OutputBytes: view.OutputBytes, OutputDigest: view.Digest, Truncated: view.Truncated,
 					ErrorCategory: errorCategory,
-				})
+				},
+			})
 		},
 	}
 	reply, err := actor.ChatWithLease(ctx, content, transport, record.lease)
@@ -421,7 +451,7 @@ func protocolToolOutputView(view coreexec.DisplayOutput) *protocol.ToolOutputVie
 		Warnings: append([]string(nil), view.Warnings...),
 	}
 	for _, block := range view.Blocks {
-		if block.Kind == coreexec.ResultBlockFileObservation {
+		if block.Kind == coreexec.ResultBlockFileObservation || block.Kind == coreexec.ResultBlockArtifact && block.Truncated {
 			continue
 		}
 		result.Blocks = append(result.Blocks, protocol.ToolResultBlock{
@@ -438,6 +468,10 @@ func projectChatToolOutput(stdout, stderr string, blocks []coreexec.ResultBlock)
 	changed := safeStdout.Found || safeStderr.Found
 	var safeBlocks []coreexec.ResultBlock
 	for _, block := range blocks {
+		if block.Kind == coreexec.ResultBlockArtifact {
+			safeBlocks = append(safeBlocks, block)
+			continue
+		}
 		title, content := security.RedactSensitiveText(block.Title), security.RedactSensitiveText(block.Content)
 		if title.Found || content.Found {
 			changed = true

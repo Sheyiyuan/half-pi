@@ -23,6 +23,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/facegateway"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
 )
 
@@ -61,7 +62,14 @@ func configureComposeLocalServer(runDir string, cfg *config.ServerConfig) error 
 	return nil
 }
 
-func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Config) (*runningHubServer, error) {
+type hubArtifactServices struct {
+	face         *facegateway.Gateway
+	authenticate handgrpc.ArtifactUploadAuthenticator
+	begin        handgrpc.ArtifactUploadHandler
+	download     handgrpc.ArtifactDownloadHandler
+}
+
+func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Config, artifacts hubArtifactServices) (*runningHubServer, error) {
 	if wsHub == nil {
 		return nil, fmt.Errorf("Hub is required")
 	}
@@ -75,6 +83,7 @@ func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Conf
 		return nil, fmt.Errorf("server.hand_grpc_port must be between 0 and 65535")
 	}
 	face := newFaceHTTPGateway(wsHub)
+	face.backend = artifacts.face
 	handler, err := face.routes(cfg)
 	if err != nil {
 		return nil, err
@@ -105,7 +114,8 @@ func startHubServer(cfg config.ServerConfig, wsHub *hub.Hub, tlsConfig *tls.Conf
 		default:
 			return err
 		}
-	})
+	}, handgrpc.WithArtifactUpload(artifacts.authenticate, artifacts.begin),
+		handgrpc.WithArtifactDownload(artifacts.authenticate, artifacts.download))
 	grpc_health_v1.RegisterHealthServer(handServer, health.NewServer())
 	server := &runningHubServer{
 		server:   &http.Server{Handler: handler, TLSConfig: tlsConfig.Clone(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 20 * time.Second},

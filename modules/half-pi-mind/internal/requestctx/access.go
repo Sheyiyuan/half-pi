@@ -58,3 +58,16 @@ func CurrentAccess(ctx context.Context) (Access, bool, error) {
 	access, err := lookup(ctx)
 	return access, true, err
 }
+
+// AllowsArtifactFetch 复核 Face 发起者当前仍有会话 Chat 权限。本机调用由会话与产物服务约束。
+func AllowsArtifactFetch(ctx context.Context, conversationID, principalID string) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	if Source(ctx) != "face" {
+		return true
+	}
+	access, bound, err := CurrentAccess(ctx)
+	return err == nil && bound && principalID != "" && access.PrincipalID == principalID &&
+		access.Allows(conversationID, access.GroupID, protocol.FaceScopeChat)
+}

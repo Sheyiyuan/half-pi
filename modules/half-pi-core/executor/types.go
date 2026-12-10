@@ -32,6 +32,8 @@ const (
 	ResultBlockFileList ResultBlockKind = "file_list"
 	// ResultBlockFileObservation 携带先读后写守卫的内部文件指纹。
 	ResultBlockFileObservation ResultBlockKind = "file_observation"
+	// ResultBlockArtifact 携带已发布文件的轻量元数据。
+	ResultBlockArtifact ResultBlockKind = "artifact"
 )
 
 // MaxResultBlockBytes 限制单个工具语义展示块的 UTF-8 字节数。

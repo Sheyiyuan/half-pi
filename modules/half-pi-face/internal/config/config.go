@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 
 	"github.com/BurntSushi/toml"
 
@@ -24,8 +23,6 @@ const (
 	ModeReportFollow = "report-follow"
 )
 
-var faceLabelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
 // Config 是 Face 客户端运行时配置。
 type Config struct {
 	Server ServerConfig `toml:"server"`
@@ -34,16 +31,20 @@ type Config struct {
 
 // ServerConfig 是 Mind 连接和凭据信息。
 type ServerConfig struct {
-	URL            string `toml:"url"`
-	Token          string `toml:"token"`
+	URL       string `toml:"url"`
+	Token     string `toml:"token"`
+	TLSCAFile string `toml:"tls_ca_file"`
+
+	// ApplicationKey 仅用于读取旧配置。
 	ApplicationKey string `toml:"application_key"`
-	TLSCAFile      string `toml:"tls_ca_file"`
 }
 
-// FaceConfig 是当前 Face 的稳定 label 和运行模式。
+// FaceConfig 保存 Face 的运行模式。
 type FaceConfig struct {
-	ID   string `toml:"id"`
 	Mode string `toml:"mode"`
+
+	// ID 仅用于读取旧配置，Mind 从 token 解析 Face 标签。
+	ID string `toml:"id"`
 }
 
 // DefaultPath 返回默认 Face 配置路径。
@@ -91,7 +92,7 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
-// Validate 校验 Face 注册凭据和当前支持的运行模式。
+// Validate 校验 Face token 和当前支持的运行模式。
 func (c *Config) Validate() error {
 	if c == nil {
 		return fmt.Errorf("Face config is required")
@@ -99,25 +100,14 @@ func (c *Config) Validate() error {
 	if _, err := facehttp.ParseServerURL(c.Server.URL); err != nil {
 		return err
 	}
-	if !faceLabelPattern.MatchString(c.Face.ID) {
-		return fmt.Errorf("face.id must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-	}
 	switch c.Face.Mode {
 	case ModeTUI, ModeHeadless, ModeReportFollow:
 	default:
 		return fmt.Errorf("face.mode must be %q, %q or %q", ModeTUI, ModeHeadless, ModeReportFollow)
 	}
-	for name, value := range map[string]string{
-		"server.token":           c.Server.Token,
-		"server.application_key": c.Server.ApplicationKey,
-	} {
-		decoded, err := hex.DecodeString(value)
-		if err != nil || len(decoded) != 16 || hex.EncodeToString(decoded) != value {
-			return fmt.Errorf("%s must be 32 lowercase hex characters", name)
-		}
-	}
-	if c.Server.Token == c.Server.ApplicationKey {
-		return fmt.Errorf("server.token and server.application_key must differ")
+	token, err := hex.DecodeString(c.Server.Token)
+	if err != nil || len(token) != 16 || hex.EncodeToString(token) != c.Server.Token {
+		return fmt.Errorf("server.token must be 32 lowercase hex characters")
 	}
 	return nil
 }
@@ -135,11 +125,9 @@ func WriteDefault(path string) error {
 	content := `[server]
 url = "` + DefaultServerURL + `"
 token = ""
-application_key = ""
 tls_ca_file = ""
 
 [face]
-id = ""
 mode = "tui"
 `
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)

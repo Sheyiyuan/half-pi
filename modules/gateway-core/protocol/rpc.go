@@ -312,18 +312,47 @@ func ValidateRPCResult(msg RPCResult) error {
 	if len(msg.Blocks) > MaxFaceResultBlocks {
 		return fmt.Errorf("result blocks exceeds %d items", MaxFaceResultBlocks)
 	}
-	observed := false
+	observed, published := false, false
 	for _, block := range msg.Blocks {
-		if block.Kind != ToolResultBlockFileObservation {
+		switch block.Kind {
+		case ToolResultBlockFileObservation:
+			if observed || !msg.Success || msg.TaskID != "" || !validRPCFileObservation(block) {
+				return fmt.Errorf("invalid RPC file observation block")
+			}
+			observed = true
+		case ToolResultBlockArtifact:
+			if published || !msg.Success || msg.TaskID != "" {
+				return fmt.Errorf("invalid RPC artifact block")
+			}
+			if err := validateRPCArtifactBlock(block); err != nil {
+				return fmt.Errorf("invalid RPC artifact block: %w", err)
+			}
+			published = true
+		default:
 			if err := validateToolResultBlocks([]ToolResultBlock{block}); err != nil {
 				return fmt.Errorf("blocks: %w", err)
 			}
-			continue
 		}
-		if observed || !msg.Success || msg.TaskID != "" || !validRPCFileObservation(block) {
-			return fmt.Errorf("invalid RPC file observation block")
-		}
-		observed = true
+	}
+	return nil
+}
+
+func validateRPCArtifactBlock(block ToolResultBlock) error {
+	if err := validateToolResultBlockMetadata(block); err != nil {
+		return err
+	}
+	if block.Truncated {
+		return fmt.Errorf("artifact block cannot be truncated")
+	}
+	var receipt struct {
+		ArtifactPublication
+		SizeBytes *int64 `json:"size_bytes"`
+	}
+	if err := decodeFacePayload(json.RawMessage(block.Content), &receipt); err != nil {
+		return err
+	}
+	if receipt.SizeBytes == nil || !ValidArtifactMetadata(receipt.ArtifactID, receipt.Filename, receipt.MediaType, *receipt.SizeBytes, receipt.SHA256) {
+		return fmt.Errorf("invalid publication receipt")
 	}
 	return nil
 }

@@ -101,14 +101,19 @@ func (s *Store) CompleteToolDisplayProjection(conversationID, requestID string, 
 	if complete != 0 {
 		return fmt.Errorf("tool display projection is missing or complete")
 	}
-	if detailMode == protocol.FaceDetailModeSummary && (result != nil || projectionVersion != "") {
-		return fmt.Errorf("summary tool display completion must not contain a result")
+	if detailMode == protocol.FaceDetailModeSummary {
+		if result == nil && projectionVersion != "" || result != nil &&
+			(!artifactOnlyToolResult(result) || projectionVersion != protocol.FaceToolDisplayProjectionVersion) {
+			return fmt.Errorf("summary tool display completion can only contain artifact references")
+		}
 	}
 	if detailMode == protocol.FaceDetailModeTransparent &&
-		(result == nil || storedVersion != protocol.FaceToolDisplayProjectionVersion || projectionVersion != storedVersion ||
-			result.OutputBytes != outputBytes || result.Digest != outputDigest || result.Truncated != truncated ||
-			!slices.Equal(result.Warnings, warnings)) {
-		return fmt.Errorf("transparent tool result projection is invalid")
+		(result == nil || storedVersion != protocol.FaceToolDisplayProjectionVersion || projectionVersion != storedVersion) {
+		return fmt.Errorf("transparent tool result projection is required")
+	}
+	if result != nil && (result.OutputBytes != outputBytes || result.Digest != outputDigest || result.Truncated != truncated ||
+		!slices.Equal(result.Warnings, warnings)) {
+		return fmt.Errorf("tool result projection metadata is invalid")
 	}
 	encoded, err := encodeOptionalProjection(result)
 	if err != nil {
@@ -145,6 +150,12 @@ func (s *Store) CompleteToolDisplayProjection(conversationID, requestID string, 
 		return fmt.Errorf("commit tool display completion: %w", err)
 	}
 	return nil
+}
+
+func artifactOnlyToolResult(result *protocol.ToolOutputView) bool {
+	return result.Stdout == "" && result.Stderr == "" && len(result.Blocks) != 0 && !slices.ContainsFunc(result.Blocks, func(block protocol.ToolResultBlock) bool {
+		return block.Kind != protocol.ToolResultBlockArtifact
+	})
 }
 
 func mergeToolDisplayWarnings(groups ...[]string) []string {

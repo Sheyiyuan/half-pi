@@ -16,6 +16,14 @@ const apiPrefix = "/api/v1/"
 const (
 	// EventsPath 是认证后建立 Face 事件流的地址。
 	EventsPath = apiPrefix + "events"
+	// ArtifactUploadPath 是认证后向会话上传文件的地址。
+	ArtifactUploadPath = apiPrefix + "artifacts"
+	// ArtifactDownloadPattern 是认证后下载会话产物的路径模板。
+	ArtifactDownloadPattern = ArtifactUploadPath + "/{artifact_id}"
+	// ArtifactConversationIDHeader 指定二进制上传所属的会话。
+	ArtifactConversationIDHeader = "X-Conversation-ID"
+	// ArtifactFilenameHeader 指定二进制上传的文件名。
+	ArtifactFilenameHeader = "X-Filename"
 	// OpenAPIPath 是 OpenAPI 文档的地址。
 	OpenAPIPath = apiPrefix + "openapi.json"
 	// SessionHeader 把 POST 请求绑定到同一主体的事件流。
@@ -70,8 +78,24 @@ func CommandType(path string) (string, bool) {
 	return typ, true
 }
 
-// ReadCredentials 从 HTTP Basic 头读取 label 和两段十六进制密钥。
+// ReadBearerToken 从 HTTP Authorization 头读取 Face token。
+func ReadBearerToken(request *http.Request) (token string, ok bool) {
+	scheme, token, found := strings.Cut(request.Header.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") {
+		return "", false
+	}
+	token = strings.TrimLeft(token, " ")
+	if !validSecret(token) {
+		return "", false
+	}
+	return token, true
+}
+
+// ReadCredentials 从 HTTP Authorization 头读取凭据。Bearer 只返回 token，Basic 同时返回 label 和 application key。
 func ReadCredentials(request *http.Request) (label, token, applicationKey string, ok bool) {
+	if token, ok := ReadBearerToken(request); ok {
+		return "", token, "", true
+	}
 	label, password, authenticated := request.BasicAuth()
 	token, applicationKey, hasBoth := strings.Cut(password, ".")
 	if !authenticated || label == "" || len(label) > 64 || !hasBoth || !validSecret(token) || !validSecret(applicationKey) {

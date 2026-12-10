@@ -24,6 +24,9 @@ type Authority struct {
 	Registry      *Registry
 	bus           *events.EventBus
 	onHandConnect func(*hub.Peer)
+	issueArtifact ArtifactTransferIssuer
+	issueDownload ArtifactDownloadIssuer
+	readArtifact  func(context.Context, string) (protocol.ArtifactRef, error)
 
 	pendingMu        sync.Mutex
 	pending          map[string]*pendingCall
@@ -234,7 +237,11 @@ func (a *Authority) HandleHandMessage(peer *hub.Peer, msg protocol.Envelope) {
 		}
 	case protocol.TypeRPCResult:
 		result, err := protocol.DecodePayload[protocol.RPCResult](&msg)
-		if err == nil && protocol.ValidateRPCResult(result) == nil {
+		if err == nil {
+			err = protocol.ValidateRPCResult(result)
+		}
+		if err == nil {
+			a.verifyArtifactResult(peer, &result)
 			err = a.Registry.ApplyResultFrom(peer.ID, peer.SessionID(), result)
 		}
 		if IsAuditFailure(err) {

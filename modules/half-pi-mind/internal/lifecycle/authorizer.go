@@ -151,8 +151,14 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 	}
 	decision, reason := coreexec.DecisionDeny, "unknown tool: "+frozen.Tool
+	defaultConfirm := found && tool.DefaultConfirm
 	if found {
-		decision, reason = tool.CheckWithPolicy(frozen.Args, policy)
+		// 发布工具的默认确认与来源敏感性独立，后者在 review 模式也要求人工裁决。
+		policyTool := tool
+		if frozen.Tool == "publish_file" {
+			policyTool.DefaultConfirm = false
+		}
+		decision, reason = policyTool.CheckWithPolicy(frozen.Args, policy)
 	}
 	remoteUnknown := !found && frozen.TargetNode != ""
 	if !found && !remoteUnknown {
@@ -173,8 +179,8 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 		decision, reason = coreexec.DecisionConfirm, tools.InteractiveExecWarning
 	}
-	defaultConfirm := found && tool.DefaultConfirm
-	hardForceUser := frozen.ForceUserApproval || tty
+	sensitivePublication := mode == "review" && frozen.Tool == "publish_file" && decision == coreexec.DecisionConfirm
+	hardForceUser := frozen.ForceUserApproval || tty || sensitivePublication
 	needsUser := hardForceUser
 	reasonCode := "policy_allow"
 	if reason == "" && hardForceUser {

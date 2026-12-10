@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -102,9 +103,14 @@ func run(ctx context.Context, args []string, output, logs io.Writer) (runErr err
 	}
 
 	if cfg.Hand.WorkDir != "" {
-		if err := os.Chdir(cfg.Hand.WorkDir); err != nil {
+		workDir, err := filepath.Abs(cfg.Hand.WorkDir)
+		if err != nil {
+			return fmt.Errorf("resolve Hand working directory: %w", err)
+		}
+		if err := os.Chdir(workDir); err != nil {
 			return fmt.Errorf("change Hand working directory: %w", err)
 		}
+		cfg.Hand.WorkDir = workDir
 	}
 
 	credentials := handgrpc.Credentials{

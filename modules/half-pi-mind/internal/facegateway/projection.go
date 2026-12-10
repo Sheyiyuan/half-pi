@@ -105,15 +105,20 @@ func (g *Gateway) snapshotForRequest(identity protocol.FaceIdentity, conversatio
 	return g.fillSnapshotHistory(requestID, snapshot, view)
 }
 
-func projectToolHistory(record store.ToolDisplayProjection, detailMode protocol.FaceDetailMode, resultBlocks bool) protocol.ToolHistoryProjection {
-	args, result := record.Args, record.Result
+func projectToolHistory(record store.ToolDisplayProjection, view faceHistoryView) protocol.ToolHistoryProjection {
+	details := view.detailMode == protocol.FaceDetailModeTransparent && record.DetailMode == protocol.FaceDetailModeTransparent
+	args := record.Args
 	projectionVersion := record.ProjectionVersion
-	if detailMode != protocol.FaceDetailModeTransparent || record.DetailMode != protocol.FaceDetailModeTransparent {
-		args, result, projectionVersion = nil, nil, ""
-	} else if !resultBlocks && result != nil && len(result.Blocks) != 0 {
-		plainResult := *result
-		plainResult.Blocks = nil
-		result = &plainResult
+	if !details {
+		args = nil
+	}
+	var visible func(protocol.ToolResultBlock) bool
+	if view.artifactPrincipalID != "" {
+		visible = func(protocol.ToolResultBlock) bool { return true }
+	}
+	result := projectArtifactResult(record.Result, details, view.resultBlocks, visible)
+	if args == nil && result == nil {
+		projectionVersion = ""
 	}
 	var completedAt *time.Time
 	if !record.CompletedAt.IsZero() {

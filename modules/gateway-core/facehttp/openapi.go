@@ -28,6 +28,9 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceConversationSettingsSet: protocol.FaceConversationSettingsSet{},
 
 	protocol.TypeFaceApprovalResolve:         protocol.FaceApprovalResolve{},
+	protocol.TypeFaceArtifactList:            protocol.FaceArtifactList{},
+	protocol.TypeFaceArtifactGet:             protocol.FaceArtifactGet{},
+	protocol.TypeFaceArtifactDelete:          protocol.FaceArtifactDelete{},
 	protocol.TypeFaceCapabilitiesGet:         protocol.FaceCapabilitiesGet{},
 	protocol.TypeFaceChat:                    protocol.FaceChat{},
 	protocol.TypeFaceChatSteer:               protocol.FaceChatSteer{},
@@ -71,12 +74,15 @@ var commandPayloads = map[string]any{
 }
 
 var commandResultPayloads = map[string]any{
-	protocol.TypeFaceChatSteer:     protocol.FaceChatSteerResult{},
-	protocol.TypeFaceProjectList:   protocol.FaceProjectListResult{},
-	protocol.TypeFaceProjectUpsert: protocol.FaceProject{},
-	protocol.TypeFaceProjectDelete: struct{}{},
-	protocol.TypeFaceSettingsGet:   protocol.FaceSettingsResult{},
-	protocol.TypeFaceSettingsSet:   protocol.FaceSettingsResult{},
+	protocol.TypeFaceArtifactList:   protocol.FaceArtifactListResult{},
+	protocol.TypeFaceArtifactGet:    protocol.FaceArtifactGetResult{},
+	protocol.TypeFaceArtifactDelete: protocol.FaceArtifactDeleteResult{},
+	protocol.TypeFaceChatSteer:      protocol.FaceChatSteerResult{},
+	protocol.TypeFaceProjectList:    protocol.FaceProjectListResult{},
+	protocol.TypeFaceProjectUpsert:  protocol.FaceProject{},
+	protocol.TypeFaceProjectDelete:  struct{}{},
+	protocol.TypeFaceSettingsGet:    protocol.FaceSettingsResult{},
+	protocol.TypeFaceSettingsSet:    protocol.FaceSettingsResult{},
 
 	protocol.TypeFaceModelList:               protocol.FaceModelListResult{},
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderView{},
@@ -106,7 +112,9 @@ type object = map[string]any
 
 var describeAPI = sync.OnceValue(func() []byte {
 	paths := object{
-		EventsPath: object{"get": eventOperation()},
+		EventsPath:              object{"get": eventOperation()},
+		ArtifactUploadPath:      object{"post": artifactUploadOperation()},
+		ArtifactDownloadPattern: object{"get": artifactDownloadOperation()},
 		OpenAPIPath: object{"get": object{
 			"operationId": "openapi",
 			"summary":     "Read the Face API description",
@@ -132,11 +140,17 @@ var describeAPI = sync.OnceValue(func() []byte {
 			"title": "Half-Pi Face API", "version": "1.0.0",
 			"description": "Open the authenticated event stream first. Submit JSON commands with its session identifier and correlate replies through request_id.",
 		},
-		"components": object{"securitySchemes": object{"faceBasic": object{
-			"type": "http", "scheme": "basic",
-			"description": "Use the Face label as the username and token.application_key as the password over verified HTTPS.",
-		}}},
-		"security": []object{{"faceBasic": []string{}}},
+		"components": object{"securitySchemes": object{
+			"faceBearer": object{
+				"type": "http", "scheme": "bearer",
+				"description": "Send the Face token in the Authorization header over verified HTTPS.",
+			},
+			"faceBasic": object{
+				"type": "http", "scheme": "basic",
+				"description": "Legacy clients may use the Face label as the username and token.application_key as the password over verified HTTPS.",
+			},
+		}},
+		"security": []object{{"faceBearer": []string{}}, {"faceBasic": []string{}}},
 		"paths":    paths,
 	}, "", "  ")
 	if err != nil {
@@ -149,13 +163,18 @@ var describeAPI = sync.OnceValue(func() []byte {
 func OpenAPI() []byte { return describeAPI() }
 
 var domainEventPayloads = map[protocol.FaceEventType]any{
-	protocol.FaceEventChatSteered: protocol.FaceChatSteered{},
+	protocol.FaceEventChatSteered:   protocol.FaceChatSteered{},
+	protocol.FaceEventArtifactReady: protocol.FaceArtifactReadyEventData{},
 }
 
 func eventOperation() object {
 	domainSchemas := make(object, len(domainEventPayloads))
 	for name, payload := range domainEventPayloads {
-		domainSchemas[string(name)] = jsonSchema(reflect.TypeOf(payload))
+		schema := jsonSchema(reflect.TypeOf(payload))
+		if name == protocol.FaceEventArtifactReady {
+			schema["description"] = "Published after commit to subscribers with artifacts.v1, face:sessions:read and access to the owning conversation."
+		}
+		domainSchemas[string(name)] = schema
 	}
 	eventSchemas := make(object, len(eventPayloads))
 	for name, payload := range eventPayloads {
@@ -178,6 +197,84 @@ func eventOperation() object {
 			"401": object{"description": "Invalid or revoked Face credentials"},
 			"409": object{"description": "An event stream is already connected for this Face label"},
 			"503": object{"description": "Face gateway unavailable"},
+		},
+	}
+}
+
+func artifactDownloadOperation() object {
+	content := object{}
+	for _, media := range []string{"application/octet-stream", "image/png", "image/jpeg", "image/webp", "image/gif"} {
+		content[media] = object{"schema": object{"type": "string", "format": "binary"}}
+	}
+	headers := object{
+		"Content-Disposition":     object{"schema": object{"type": "string"}, "description": "Attachment filename with an ASCII fallback and RFC 5987 parameter."},
+		"Content-Length":          object{"schema": object{"type": "integer", "minimum": 0}},
+		"X-Content-Type-Options":  object{"schema": object{"type": "string", "const": "nosniff"}},
+		"Content-Security-Policy": object{"schema": object{"type": "string", "const": "default-src 'none'; sandbox"}},
+		"Cache-Control":           object{"schema": object{"type": "string", "const": "private, no-store"}},
+		"ETag":                    object{"schema": object{"type": "string"}, "description": "Quoted SHA-256 digest of the complete artifact."},
+		"X-Artifact-SHA256":       object{"schema": object{"type": "string"}, "description": "Lowercase SHA-256 digest of the complete artifact."},
+	}
+	rangeHeaders := make(object, len(headers)+1)
+	for name, schema := range headers {
+		rangeHeaders[name] = schema
+	}
+	rangeHeaders["Content-Range"] = object{"schema": object{"type": "string"}}
+	return object{
+		"operationId":    "artifact.download",
+		"summary":        "Download a committed conversation artifact",
+		"description":    "Requires an active Face credential with face:sessions:read and access to the artifact's owning conversation. Query parameters are rejected.",
+		"x-face-feature": protocol.FaceFeatureArtifacts,
+		"x-face-scope":   protocol.FaceArtifactScope,
+		"parameters": []object{
+			{"name": "artifact_id", "in": "path", "required": true, "schema": object{"type": "string"}},
+			{"name": "Range", "in": "header", "schema": object{"type": "string"}},
+		},
+		"responses": object{
+			"200": object{"description": "Artifact bytes", "content": content, "headers": headers},
+			"206": object{"description": "Partial artifact bytes", "content": content, "headers": rangeHeaders},
+			"400": object{"description": "Invalid artifact ID or unexpected query parameters"},
+			"401": object{"description": "Invalid or revoked Face credentials"},
+			"403": object{"description": "The principal lacks the required scope or conversation access"},
+			"404": object{"description": "Artifact unavailable to this principal"},
+			"410": object{"description": "Artifact expired or deleted"},
+			"416": object{"description": "Requested range cannot be satisfied"},
+		},
+	}
+}
+
+func artifactUploadOperation() object {
+	binary := object{"type": "string", "format": "binary"}
+	return object{
+		"operationId":    "artifact.upload",
+		"summary":        "Upload a file to a conversation",
+		"description":    "Requires an active Face credential with both scopes and access to the conversation. The file limit is advertised by capabilities. Query parameters are rejected.",
+		"x-face-feature": protocol.FaceFeatureArtifacts,
+		"x-face-scopes":  []protocol.FaceScope{protocol.FaceScopeChat, protocol.FaceScopeSessionsWrite},
+		"parameters": []object{
+			{"name": ArtifactConversationIDHeader, "in": "header", "schema": object{"type": "string"}, "description": "Required for application/octet-stream."},
+			{"name": ArtifactFilenameHeader, "in": "header", "schema": object{"type": "string"}, "description": "Required for application/octet-stream."},
+		},
+		"requestBody": object{
+			"required": true,
+			"content": object{
+				"application/octet-stream": object{"schema": binary},
+				"multipart/form-data": object{"schema": object{
+					"type": "object", "required": []string{"conversation_id", "file"}, "additionalProperties": false,
+					"properties": object{"conversation_id": object{"type": "string"}, "file": binary},
+				}},
+			},
+		},
+		"responses": object{
+			"201": object{"description": "Committed artifact metadata", "content": object{
+				"application/json": object{"schema": jsonSchema(reflect.TypeFor[protocol.ArtifactRef]())},
+			}},
+			"400": object{"description": "Invalid upload or unexpected query parameters"},
+			"401": object{"description": "Invalid or revoked Face credentials"},
+			"403": object{"description": "The principal lacks a required scope"},
+			"404": object{"description": "Conversation unavailable to this principal"},
+			"413": object{"description": "Upload exceeds a file or storage limit"},
+			"415": object{"description": "Unsupported upload media type"},
 		},
 	}
 }
@@ -220,6 +317,10 @@ func commandOperation(typ string, dto reflect.Type) object {
 		switch typ {
 		case protocol.TypeFaceChatSteer:
 			operation["x-face-feature"] = protocol.FaceFeatureChatSteer
+		case protocol.TypeFaceArtifactList, protocol.TypeFaceArtifactGet, protocol.TypeFaceArtifactDelete:
+			operation["x-face-feature"] = protocol.FaceFeatureArtifacts
+			operation["x-face-scope"] = protocol.FaceArtifactScope
+			operation["description"] = "Requires face:sessions:read and access to the owning conversation."
 		case protocol.TypeFaceProjectList, protocol.TypeFaceProjectUpsert, protocol.TypeFaceProjectDelete:
 			operation["x-face-feature"] = protocol.FaceFeatureProjects
 		case protocol.TypeFaceSettingsGet, protocol.TypeFaceSettingsSet:
@@ -231,6 +332,9 @@ func commandOperation(typ string, dto reflect.Type) object {
 	if typ == protocol.TypeFaceChatStreamGet {
 		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.ChatStreamGetResult]())
 	}
+	if typ == protocol.TypeFaceCapabilitiesGet {
+		operation["x-face-result-data"] = jsonSchema(reflect.TypeFor[protocol.FaceCapabilitiesResult]())
+	}
 	return operation
 }
 
@@ -240,6 +344,12 @@ func jsonSchema(typ reflect.Type) object {
 	}
 	if typ == reflect.TypeFor[time.Time]() {
 		return object{"type": "string", "format": "date-time"}
+	}
+	switch typ {
+	case reflect.TypeFor[protocol.ArtifactDirection]():
+		return object{"type": "string", "enum": []protocol.ArtifactDirection{protocol.ArtifactHandToFace, protocol.ArtifactFaceToHand}}
+	case reflect.TypeFor[protocol.ArtifactStatus]():
+		return object{"type": "string", "enum": []protocol.ArtifactStatus{protocol.ArtifactReady, protocol.ArtifactExpired, protocol.ArtifactDeleted}}
 	}
 	switch typ.Kind() {
 	case reflect.Pointer:
@@ -291,6 +401,36 @@ func collectJSONFields(typ reflect.Type, properties object, required *[]string) 
 		}
 		schema := jsonSchema(field.Type)
 		switch typ {
+		case reflect.TypeFor[protocol.FaceChat]():
+			if name == "artifact_ids" {
+				schema["maxItems"], schema["uniqueItems"] = protocol.MaxFaceChatArtifactIDs, true
+				schema["items"].(object)["pattern"] = "^art_[A-Za-z0-9]+$"
+				schema["items"].(object)["maxLength"] = protocol.MaxArtifactIDBytes
+				schema["description"] = "Ready upload identifiers owned by the conversation. Only metadata is supplied to the model."
+			}
+		case reflect.TypeFor[protocol.ArtifactRef]():
+			switch name {
+			case "created_at", "expires_at":
+				schema["format"] = "date-time"
+			case "size_bytes":
+				schema["minimum"] = 0
+			}
+		case reflect.TypeFor[protocol.FaceArtifactList]():
+			if name == "limit" {
+				schema["minimum"], schema["maximum"] = 0, protocol.MaxFaceArtifactListLimit
+			}
+		case reflect.TypeFor[protocol.FaceArtifactListResult]():
+			if name == "artifacts" {
+				schema["maxItems"] = protocol.MaxFaceArtifactListLimit
+			}
+		case reflect.TypeFor[protocol.FaceArtifactDeleteResult]():
+			if name == "status" {
+				schema["enum"] = []protocol.ArtifactStatus{protocol.ArtifactDeleted}
+			}
+		case reflect.TypeFor[protocol.FaceProtocolLimits]():
+			if name == "max_artifact_bytes" {
+				schema["minimum"] = 1
+			}
 		case reflect.TypeFor[protocol.FaceProviderModelsResult]():
 			if name == "models" {
 				schema["maxItems"] = protocol.MaxFaceProviderDiscoveredModels

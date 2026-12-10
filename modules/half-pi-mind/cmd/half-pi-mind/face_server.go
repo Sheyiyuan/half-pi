@@ -17,12 +17,14 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/facegateway"
 )
 
 const faceHTTPQueue = 32
 
 type faceHTTPGateway struct {
-	hub *hub.Hub
+	hub     *hub.Hub
+	backend *facegateway.Gateway
 
 	mu      sync.RWMutex
 	streams map[string]*faceHTTPStream
@@ -53,6 +55,8 @@ func (g *faceHTTPGateway) routes(cfg config.ServerConfig) (http.Handler, error) 
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+facehttp.EventsPath, g.events)
+	mux.HandleFunc("GET "+facehttp.ArtifactDownloadPattern, g.downloadArtifact)
+	mux.HandleFunc("POST "+facehttp.ArtifactUploadPath, g.uploadArtifact)
 	mux.HandleFunc("GET "+facehttp.OpenAPIPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(facehttp.OpenAPI())
@@ -70,15 +74,30 @@ func (g *faceHTTPGateway) routes(cfg config.ServerConfig) (http.Handler, error) 
 func serveFaceAPI(w http.ResponseWriter, r *http.Request, next http.Handler, origins map[string]bool) {
 	headers := w.Header()
 	headers.Set("X-Content-Type-Options", "nosniff")
-	headers.Set("Cache-Control", "no-store")
+	artifactDownload := strings.HasPrefix(r.URL.Path, strings.TrimSuffix(facehttp.ArtifactDownloadPattern, "{artifact_id}"))
+	artifactUpload := r.URL.Path == facehttp.ArtifactUploadPath
+	if artifactDownload {
+		headers.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+		headers.Set("Cache-Control", "private, no-store")
+	} else {
+		headers.Set("Cache-Control", "no-store")
+	}
 	if len(origins) > 0 {
 		headers.Add("Vary", "Origin")
 		if values := r.Header.Values("Origin"); len(values) == 1 {
 			if origin, ok := config.NormalizeCORSOrigin(values[0]); ok && origins[origin] {
 				headers.Set("Access-Control-Allow-Origin", values[0])
-				headers.Set("Access-Control-Expose-Headers", facehttp.SessionHeader)
+				if artifactDownload {
+					headers.Set("Access-Control-Expose-Headers", "Content-Disposition, Content-Length, ETag, X-Artifact-SHA256")
+				} else {
+					headers.Set("Access-Control-Expose-Headers", facehttp.SessionHeader)
+				}
 			}
 		}
+	}
+	if (artifactDownload || artifactUpload) && (r.URL.RawQuery != "" || r.URL.ForceQuery) {
+		http.Error(w, "artifact transfers do not accept query parameters", http.StatusBadRequest)
+		return
 	}
 	if r.Method != http.MethodOptions {
 		next.ServeHTTP(w, r)
@@ -89,7 +108,14 @@ func serveFaceAPI(w http.ResponseWriter, r *http.Request, next http.Handler, ori
 		return
 	}
 	headers.Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-	headers.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, "+facehttp.SessionHeader+", Accept")
+	allowHeaders := "Authorization, Content-Type, " + facehttp.SessionHeader + ", Accept"
+	if artifactDownload {
+		allowHeaders += ", Range, If-Range, If-None-Match"
+	}
+	if artifactUpload {
+		allowHeaders += ", " + facehttp.ArtifactConversationIDHeader + ", " + facehttp.ArtifactFilenameHeader
+	}
+	headers.Set("Access-Control-Allow-Headers", allowHeaders)
 	headers.Set("Access-Control-Max-Age", "600")
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -100,10 +126,22 @@ func (g *faceHTTPGateway) events(w http.ResponseWriter, r *http.Request) {
 		faceHTTPUnauthorized(w)
 		return
 	}
+	if label == "" {
+		if g.backend == nil {
+			faceHTTPUnauthorized(w)
+			return
+		}
+		identity, err := g.backend.AuthenticateHTTP(label, token, key)
+		if err != nil {
+			faceHTTPUnauthorized(w)
+			return
+		}
+		label = identity.Label
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 	stream := &faceHTTPStream{
-		context: ctx, cancel: cancel, gateway: g,
+		context: ctx, cancel: cancel, gateway: g, label: label,
 		ready: make(chan string, 1), commands: make(chan protocol.Envelope, faceHTTPQueue),
 		events: make(chan protocol.Envelope, faceHTTPQueue),
 	}
@@ -122,8 +160,6 @@ func (g *faceHTTPGateway) events(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, hub.ErrTransportUnauthenticated):
 			faceHTTPUnauthorized(w)
-		case errors.Is(err, hub.ErrTransportDuplicate):
-			http.Error(w, "Face already connected", http.StatusConflict)
 		default:
 			http.Error(w, "Face gateway unavailable", http.StatusServiceUnavailable)
 		}
@@ -191,7 +227,21 @@ func (g *faceHTTPGateway) command(w http.ResponseWriter, r *http.Request) {
 	}
 	label, token, key, ok := facehttp.ReadCredentials(r)
 	sessionID := r.Header.Get(facehttp.SessionHeader)
-	if !ok || !g.hub.AuthorizeTransport(hub.PeerKey{Type: hub.PeerFace, Label: label}, token, key, sessionID) {
+	if !ok {
+		faceHTTPUnauthorized(w)
+		return
+	}
+	g.mu.RLock()
+	stream := g.streams[sessionID]
+	g.mu.RUnlock()
+	if stream == nil {
+		faceHTTPUnauthorized(w)
+		return
+	}
+	if label == "" {
+		label = stream.label
+	}
+	if !g.hub.AuthorizeTransport(hub.PeerKey{Type: hub.PeerFace, Label: label}, token, key, sessionID) {
 		faceHTTPUnauthorized(w)
 		return
 	}
@@ -200,10 +250,7 @@ func (g *faceHTTPGateway) command(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "expected application/json", http.StatusUnsupportedMediaType)
 		return
 	}
-	g.mu.RLock()
-	stream := g.streams[sessionID]
-	g.mu.RUnlock()
-	if stream == nil || stream.context.Err() != nil {
+	if stream.context.Err() != nil {
 		http.Error(w, "Face stream closed", http.StatusConflict)
 		return
 	}
@@ -238,7 +285,8 @@ func (g *faceHTTPGateway) command(w http.ResponseWriter, r *http.Request) {
 }
 
 func faceHTTPUnauthorized(w http.ResponseWriter) {
-	w.Header().Set("WWW-Authenticate", `Basic realm="Half-Pi Face"`)
+	w.Header().Set("WWW-Authenticate", `Bearer realm="Half-Pi Face"`)
+	w.Header().Add("WWW-Authenticate", `Basic realm="Half-Pi Face"`)
 	http.Error(w, "authentication failed", http.StatusUnauthorized)
 }
 
@@ -261,6 +309,7 @@ type faceHTTPStream struct {
 	context          context.Context
 	cancel           context.CancelFunc
 	gateway          *faceHTTPGateway
+	label            string
 	sessionID        string
 	readingBody      atomic.Bool
 	ready            chan string

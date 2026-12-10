@@ -21,7 +21,7 @@ const (
 	testApplicationKey = "22222222222222222222222222222222"
 )
 
-func testHandDialer(t *testing.T, h *hub.Hub) func(string) Connection {
+func testHandDialer(t *testing.T, h *hub.Hub, options ...handgrpc.ServerOption) func(string) Connection {
 	t.Helper()
 	h.OnHandshake(func(key hub.PeerKey) (hub.Authentication, error) {
 		return hub.Authentication{Token: testToken, ApplicationKey: testApplicationKey, PrincipalID: key.Label}, nil
@@ -33,7 +33,7 @@ func testHandDialer(t *testing.T, h *hub.Hub) func(string) Connection {
 	}
 	server := handgrpc.NewServer(serverTLS, func(ctx context.Context, cred handgrpc.Credentials, stream handgrpc.Stream) error {
 		return h.ServeTransport(ctx, hub.PeerKey{Type: hub.PeerHand, Label: cred.Label}, cred.Token, cred.ApplicationKey, &cred.Info, stream)
-	})
+	}, options...)
 	go func() { _ = server.Serve(listener) }()
 	t.Cleanup(server.Stop)
 	return func(label string) Connection {

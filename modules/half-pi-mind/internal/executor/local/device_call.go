@@ -31,6 +31,13 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	if bridge == nil || bridge.Authority == nil || bridge.Runs == nil || bridge.Hub == nil || bridge.PrepareRemote == nil {
 		return &executor.ToolResult{Error: "远程执行系统未初始化"}
 	}
+	if _, reserved := params.Args[remoteexec.ArtifactTransferArgument]; reserved {
+		return &executor.ToolResult{Error: "工具参数包含保留的传输字段"}
+	}
+	transfer := params.Tool == "publish_file" || params.Tool == "fetch_artifact"
+	if transfer && (params.Background || requestctx.Auxiliary(ctx)) {
+		return &executor.ToolResult{Error: params.Tool + " 只支持会话内前台执行"}
+	}
 	sessionID := ""
 	// 辅助执行（如路径补全）不归属任何 conversation，避免投影成用户可见 run。
 	if bridge.SessionID != nil && !requestctx.Auxiliary(ctx) {
@@ -101,6 +108,13 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 			timeoutMs += 3000
 		}
 	}
+	if transfer {
+		const maxTransferTimeoutMS = 300_000
+		if params.TimeoutMs <= 0 {
+			timeoutMs = maxTransferTimeoutMS
+		}
+		timeoutMs = min(timeoutMs, maxTransferTimeoutMS)
+	}
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	rpc := protocol.RPC{RunID: runID, Tool: params.Tool, Args: params.Args}
 	if params.Background {
@@ -130,6 +144,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	definition, knownContract, err := remoteToolDefinition(bridge, params.Tool, advertised)
 	if err != nil {
 		return deviceCallFailure(err)
+	}
+	if transfer && (advertised == nil || !knownContract) {
+		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
 	}
 	// 远程观测与 Mind 本机隔离，即使 Hand ID 恰好是 local。
 	fileNode := handID
@@ -194,6 +211,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 		if step.DelegationID != "" && frozenArgs["workspace_only"] != true {
 			return "", delegation.ErrForbidden
+		}
+		if _, reserved := frozenArgs[remoteexec.ArtifactTransferArgument]; reserved {
+			return "", fmt.Errorf("工具参数包含保留的传输字段")
 		}
 		rpc.Args = frozenArgs
 		return protocol.RPCApprovalDigest(rpc, handID)
@@ -316,6 +336,20 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	done, release, _ := bridge.Runs.Wait(runID)
 	defer release()
 
+	operationCtx, stopOperation := context.WithTimeout(ctx, timeout)
+	defer stopOperation()
+	if transfer {
+		revoke, err := bridge.Authority.PrepareArtifactTransfer(operationCtx, peer, &rpc)
+		if err != nil {
+			const reason = "准备文件传输失败"
+			if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectInvalidRequest, reason); rejectErr != nil {
+				return remoteRunFailure(bridge, runID, fmt.Sprintf("记录文件传输准备失败: %v", rejectErr))
+			}
+			return &executor.ToolResult{Error: reason + ": " + err.Error()}
+		}
+		defer revoke()
+	}
+
 	rpcEnv, err := protocol.NewEnvelope("", protocol.TypeRPC, rpc)
 	if err != nil {
 		if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectInvalidRequest, err.Error()); rejectErr != nil {
@@ -336,8 +370,6 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 		return remoteRunFailure(bridge, runID, fmt.Sprintf("发送状态更新失败: %v", err))
 	}
-	operationCtx, stopOperation := context.WithTimeout(ctx, timeout)
-	defer stopOperation()
 	if err := bridge.Hub.SendPeerContext(operationCtx, peer, *rpcEnv); err != nil {
 		if transitionErr := bridge.Runs.Transition(runID, protocol.RunLost); transitionErr != nil {
 			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录 RPC 发送失败: %v", transitionErr))

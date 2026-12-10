@@ -268,6 +268,54 @@ func TestFaceTokenCRUDCanonicalScopesAndAuthentication(t *testing.T) {
 	}
 }
 
+func TestFaceAuthByToken(t *testing.T) {
+	s := newCredentialTestStore(t)
+	operator, err := s.AddFaceToken("operator", []protocol.FaceScope{protocol.FaceScopeChat})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader, err := s.AddFaceToken("reader", []protocol.FaceScope{
+		protocol.FaceScopeSessionsRead, protocol.FaceScopeRunsRead,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hand, err := s.AddHandCredential(operator.Label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertIdentity := func(want *FaceCredential) {
+		t.Helper()
+		found, err := s.FaceAuthByToken(want.Token)
+		if err != nil || found == nil {
+			t.Fatalf("resolve Face principal %q: %v", want.Label, err)
+		}
+		identity := found.Identity()
+		if found.ID != want.ID || identity.ID != strconv.FormatInt(want.ID, 10) ||
+			identity.Label != want.Label || !reflect.DeepEqual(identity.Scopes, want.Scopes) {
+			t.Fatalf("resolved identity = %+v, want label %q and scopes %v for principal %d",
+				identity, want.Label, want.Scopes, want.ID)
+		}
+	}
+	assertIdentity(operator)
+	assertIdentity(reader)
+	if err := s.RemoveFaceToken(operator.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertIdentity(reader)
+	for _, attempt := range []struct{ name, token string }{
+		{name: "missing", token: ""},
+		{name: "unknown", token: strings.Repeat("0", 32)},
+		{name: "application key", token: reader.ApplicationKey},
+		{name: "Hand token", token: hand.Token},
+		{name: "revoked Face token", token: operator.Token},
+	} {
+		if found, err := s.FaceAuthByToken(attempt.token); err == nil || found != nil {
+			t.Errorf("FaceAuthByToken accepted %s", attempt.name)
+		}
+	}
+}
+
 func TestCredentialNamespacesAllowSameLabel(t *testing.T) {
 	s := newCredentialTestStore(t)
 	hand, err := s.AddHandCredential("shared-label")
@@ -406,6 +454,9 @@ func TestBadCredentialRecordsFailClosed(t *testing.T) {
 			}
 			if _, err := s.AuthenticateFaceToken(test.label, test.token); err == nil {
 				t.Fatal("bad Face record authenticated")
+			}
+			if _, err := s.FaceAuthByToken(test.token); err == nil {
+				t.Fatal("bad Face record authenticated with Bearer token")
 			}
 		})
 	}

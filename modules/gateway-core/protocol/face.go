@@ -138,6 +138,8 @@ const (
 	FaceFeatureSkillReferences   FaceFeature = "skill_refs.v1"
 	FaceFeatureToolResultBlocks  FaceFeature = "tool_result_blocks.v1"
 	FaceFeatureTaskResults       FaceFeature = "task_results.v1"
+	// FaceFeatureArtifacts 协商会话产物查询、下载和变更事件。
+	FaceFeatureArtifacts FaceFeature = "artifacts.v1"
 )
 
 // FaceProfile 是凭据的用户角色。observer 永远不能请求透明工具详情。
@@ -357,6 +359,7 @@ type FaceChat struct {
 	Content         string                       `json:"content"`
 	PathReferences  []FacePathReference          `json:"path_references,omitempty"`
 	SkillReferences []FaceSkillReference         `json:"skill_references,omitempty"`
+	ArtifactIDs     []string                     `json:"artifact_ids,omitempty"`
 	Delegation      *FaceDelegationAuthorization `json:"delegation,omitempty"`
 }
 
@@ -842,6 +845,8 @@ type FaceProtocolLimits struct {
 	MaxMessageListLimit int `json:"max_message_list_limit"`
 	MaxToolArgsBytes    int `json:"max_tool_args_bytes"`
 	MaxToolOutputBytes  int `json:"max_tool_output_bytes"`
+	// MaxArtifactBytes 是协商 artifacts.v1 时服务器公布的单文件上限。
+	MaxArtifactBytes int64 `json:"max_artifact_bytes,omitempty"`
 }
 
 // FaceCapabilitiesResult 返回当前身份、可选能力和协议限额。
@@ -1122,6 +1127,8 @@ const (
 	ToolResultBlockDiff ToolResultBlockKind = "diff"
 	// ToolResultBlockFileList 表示严格 JSON 编码的目录候选数组。
 	ToolResultBlockFileList ToolResultBlockKind = "file_list"
+	// ToolResultBlockArtifact 携带已提交产物的 JSON 元数据。
+	ToolResultBlockArtifact ToolResultBlockKind = "artifact"
 	// ToolResultBlockFileObservation 仅用于 Hand 与 Mind 间的前台 RPC 结果。
 	ToolResultBlockFileObservation ToolResultBlockKind = "file_observation"
 )

@@ -14,7 +14,7 @@ import (
 var (
 	// ErrTransportUnauthenticated 表示节点凭据无效或已经撤销。
 	ErrTransportUnauthenticated = errors.New("authentication failed")
-	// ErrTransportDuplicate 表示同一节点已在线或正在注册。
+	// ErrTransportDuplicate 表示互斥的节点已在线或正在注册。
 	ErrTransportDuplicate = errors.New("peer already connected")
 	// ErrTransportClosed 表示 Hub 已关闭。
 	ErrTransportClosed = errors.New("hub is closed")
@@ -28,7 +28,7 @@ type Transport interface {
 	Close() error
 }
 
-// ServeTransport 校验凭据、登记连接并分发消息，直至连接关闭。
+// ServeTransport 校验凭据、登记连接并分发消息，直至连接关闭。Face HTTP 可以省略应用密钥。
 func (h *Hub) ServeTransport(ctx context.Context, key PeerKey, token, applicationKey string, info *protocol.HandInfo, transport Transport) error {
 	if (key.Type != PeerHand && key.Type != PeerFace) || !labelPattern.MatchString(key.Label) {
 		return ErrTransportUnauthenticated
@@ -63,7 +63,7 @@ func (h *Hub) ServeTransport(ctx context.Context, key PeerKey, token, applicatio
 		if err != nil {
 			return fmt.Errorf("read transport: %w", err)
 		}
-		if h.PeerByType(key.Type, key.Label) != peer {
+		if !h.containsPeer(peer) {
 			return ErrTransportUnauthenticated
 		}
 		env.SessionID, env.From, env.To = peer.SessionID(), peer.ID, h.ID
@@ -80,15 +80,19 @@ func (h *Hub) AuthorizeTransport(key PeerKey, token, applicationKey, sessionID s
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	peer := h.peers[key]
+	instanceID := ""
+	if key.Type == PeerFace {
+		instanceID = sessionID
+	}
+	peer := h.peers[key][instanceID]
 	if peer == nil {
-		peer = h.reservations[key]
+		peer = h.reservations[key][instanceID]
 	}
 	if peer == nil || peer.SessionID() != sessionID {
 		return false
 	}
-	auth, err := h.authenticateRegister(key)
-	return err == nil && auth.PrincipalID == peer.PrincipalID && authMatches(auth, token, applicationKey)
+	auth, err := h.authenticateTransport(key, token, applicationKey)
+	return err == nil && auth.PrincipalID == peer.PrincipalID
 }
 
 func (h *Hub) reserveTransport(key PeerKey, token, applicationKey string, info *protocol.HandInfo, transport Transport) (*Peer, error) {
@@ -106,23 +110,38 @@ func (h *Hub) reserveTransport(key PeerKey, token, applicationKey string, info *
 		return nil, ErrTransportClosed
 	}
 	// 撤销在凭据删除后取得同一锁，确保能移除任何使用旧凭据建立的登记。
-	auth, err := h.authenticateRegister(key)
-	if err != nil || !authMatches(auth, token, applicationKey) {
-		return nil, ErrTransportUnauthenticated
-	}
-	if h.peers[key] != nil || h.reservations[key] != nil {
-		return nil, ErrTransportDuplicate
+	auth, err := h.authenticateTransport(key, token, applicationKey)
+	if err != nil {
+		return nil, err
 	}
 	peer := &Peer{
 		ID: key.Label, Type: key.Type, PrincipalID: auth.PrincipalID,
 		JoinedAt: time.Now(), hub: h, session: session, Info: info, transport: transport,
 	}
-	h.reservations[key] = peer
+	instanceID := peer.instanceID()
+	if h.peers[key][instanceID] != nil || h.reservations[key][instanceID] != nil {
+		if key.Type == PeerFace {
+			return nil, fmt.Errorf("generated session ID collision")
+		}
+		return nil, ErrTransportDuplicate
+	}
+	h.reservations.add(peer)
 	return peer, nil
 }
 
-func authMatches(auth Authentication, token, applicationKey string) bool {
+func (h *Hub) authenticateTransport(key PeerKey, token, applicationKey string) (Authentication, error) {
+	requireApplicationKey := key.Type != PeerFace || applicationKey != ""
+	auth, err := h.authenticatePeer(key, requireApplicationKey)
+	if err != nil {
+		return Authentication{}, ErrTransportUnauthenticated
+	}
 	tokenMatch := subtle.ConstantTimeCompare([]byte(token), []byte(auth.Token))
-	keyMatch := subtle.ConstantTimeCompare([]byte(applicationKey), []byte(auth.ApplicationKey))
-	return tokenMatch&keyMatch == 1
+	keyMatch := 1
+	if requireApplicationKey {
+		keyMatch = subtle.ConstantTimeCompare([]byte(applicationKey), []byte(auth.ApplicationKey))
+	}
+	if tokenMatch&keyMatch != 1 {
+		return Authentication{}, ErrTransportUnauthenticated
+	}
+	return auth, nil
 }
