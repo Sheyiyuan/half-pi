@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
@@ -52,6 +53,13 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	}
 	// 1. 确定目标 Hand
 	handID := params.HandID
+	if handID == "" && params.Tool == "write_stdin" {
+		if sid, _ := params.Args["session_id"].(string); sid != "" {
+			if owner, ok := bridge.LookupExecSession(sid); ok {
+				handID = owner
+			}
+		}
+	}
 	if handID == "" && bridge.ActiveHand != nil {
 		handID = bridge.ActiveHand()
 	}
@@ -218,11 +226,14 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		rpc.Args = frozenArgs
 		return protocol.RPCApprovalDigest(rpc, handID)
 	})
+	var approvalExpired bool
 	if remotePrepared == nil {
 		confirmation.Blocked, confirmation.Reason = true, terminal.Output
+		approvalExpired = terminal.ErrorCode == "approval_expired"
 	} else {
 		authorization := remotePrepared.Authorization()
 		confirmation.Blocked, confirmation.Reason = !authorization.Allowed, authorization.Reason
+		approvalExpired = authorization.ReasonCode == "approval_expired"
 		confirmation.Resolution = approval.Resolution{
 			ApprovalID: authorization.ApprovalID,
 			Decision:   protocol.FaceApprovalDecision(authorization.ApprovalDecision),
@@ -311,13 +322,21 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		return &executor.ToolResult{Error: fmt.Sprintf("创建远程执行记录失败: %v", createErr)}
 	}
 	if blocked {
-		if err := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, reason); err != nil {
+		rejectCode := protocol.RejectCheckFailed
+		if approvalExpired {
+			rejectCode = protocol.RejectApprovalExpired
+		}
+		if err := bridge.Runs.RejectLocal(runID, rejectCode, reason); err != nil {
 			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录本地拒绝失败: %v", err))
 		}
 		view, _ := RemoteRunSnapshot(bridge, runID)
+		output := fmt.Sprintf("[run=%s hand=%s status=%s] 操作被拒绝: %s", runID, handID, view.Status, reason)
+		if approvalExpired {
+			output = fmt.Sprintf("[run=%s hand=%s status=%s] 审批已超时过期 (approval_expired)", runID, handID, view.Status)
+		}
 		return &executor.ToolResult{
 			Success: true,
-			Output:  fmt.Sprintf("[run=%s hand=%s status=%s] 操作被拒绝: %s", runID, handID, view.Status, reason),
+			Output:  output,
 			Data:    view,
 		}
 	}
@@ -409,6 +428,22 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		requestRemoteCancel(bridge, runID, reason)
 	}
 	result := remoteRunResult(bridge, runID, handID, timeout)
+	if !params.Background {
+		switch params.Tool {
+		case "exec_command":
+			if result.Success {
+				if sid := extractRunningExecSessionID(result.Output); sid != "" {
+					bridge.RecordExecSession(sid, handID)
+				}
+			}
+		case "write_stdin":
+			if sid, _ := params.Args["session_id"].(string); sid != "" {
+				if !result.Success || !strings.Contains(result.Output, "running=true") {
+					bridge.ForgetExecSession(sid)
+				}
+			}
+		}
+	}
 	if params.Background {
 		run, ok := bridge.Runs.Snapshot(runID)
 		if !ok || run.Result == nil || !result.Success {

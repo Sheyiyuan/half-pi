@@ -1249,6 +1249,12 @@ func failedResult(output, code string) Result {
 }
 
 func deniedResult(reason, code string) Result {
+	if code == "approval_expired" {
+		return Result{
+			ExecutionOutcome: ExecutionFailed, DeliveryOutcome: lifecycle.OutcomeTimedOut,
+			Output: reason, ErrorCode: code,
+		}
+	}
 	return Result{
 		ExecutionOutcome: ExecutionFailed, DeliveryOutcome: lifecycle.OutcomeDenied,
 		Output: "operation denied: " + reason, ErrorCode: code,

@@ -34,7 +34,7 @@ func WithFilePublisher(ctx context.Context, publish FilePublisher) context.Conte
 func init() {
 	executor.Register(executor.Tool{
 		Name:           "publish_file",
-		Description:    "将工作区中的文件发布给用户下载",
+		Description:    "将工作区中的文件发布给用户下载，或作为会话产物供其他 Hand 通过 fetch_artifact 拉取（跨 Hand 传文件请先 publish_file 再在目标 Hand 调用 fetch_artifact）",
 		Annotations:    executor.ToolAnnotations{Group: "fs", WorkspaceBound: true},
 		DefaultConfirm: true,
 		Parameters: &executor.ObjectSchema{

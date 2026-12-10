@@ -107,8 +107,29 @@ func TestDownloadTicketOwnershipExpiryAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.IssueDownload(ctx, testDownloadBinding(publication.ArtifactID)); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ticket for Hand-to-Face artifact = %v", err)
+	// 同会话同主体的 hand_to_face 产物可跨 Hand 通过 fetch_artifact 下载。
+	crossHandTicket, err := svc.IssueDownload(ctx, testDownloadBinding(publication.ArtifactID))
+	if err != nil {
+		t.Fatalf("ticket for same-conversation Hand-to-Face artifact = %v", err)
+	}
+	_, crossStream, err := svc.BeginDownload(ctx, handgrpc.ArtifactUploadIdentity{HandID: "hand", SessionID: "session"},
+		handgrpc.ArtifactDownloadRequest{ArtifactID: publication.ArtifactID, Ticket: crossHandTicket.Token})
+	if err != nil {
+		t.Fatalf("begin download for Hand-to-Face artifact = %v", err)
+	}
+	crossBytes, err := io.ReadAll(crossStream)
+	_ = crossStream.Close()
+	if err != nil || string(crossBytes) != "data" {
+		t.Fatalf("cross-hand artifact body = %q, err = %v", crossBytes, err)
+	}
+	// 跨会话或不同主体的 hand_to_face 产物仍必须拒绝。
+	for _, foreign := range []DownloadBinding{
+		{ArtifactID: publication.ArtifactID, PrincipalID: "other", ConversationID: "conv", RunID: "run", HandID: "hand", SessionID: "session", Validate: func() bool { return true }},
+		{ArtifactID: publication.ArtifactID, PrincipalID: "face", ConversationID: "other", RunID: "run", HandID: "hand", SessionID: "session", Validate: func() bool { return true }},
+	} {
+		if _, err := svc.IssueDownload(ctx, foreign); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("foreign Hand-to-Face artifact ticket = %v, want ErrNotFound", err)
+		}
 	}
 	binding := testDownloadBinding(ref.ArtifactID)
 	identity := handgrpc.ArtifactUploadIdentity{HandID: binding.HandID, SessionID: binding.SessionID}

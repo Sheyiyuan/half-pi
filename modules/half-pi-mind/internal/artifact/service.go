@@ -263,16 +263,13 @@ func (s *Service) Open(ctx context.Context, id string) (*Download, store.Artifac
 	return s.openLocked(ctx, a)
 }
 
-// OpenForConversation 打开指定会话与主体的 Face 上传产物，供工作区下载。
+// OpenForConversation 打开指定会话与主体的可用产物（含用户上传和 Hand 发布的产物），供工作区下载。
 func (s *Service) OpenForConversation(ctx context.Context, conversationID, principalID, id string) (*Download, store.ArtifactRecord, error) {
 	s.readersMu.Lock()
 	defer s.readersMu.Unlock()
 	a, err := s.GetForConversation(ctx, conversationID, principalID, id)
 	if err != nil {
 		return nil, a, err
-	}
-	if a.Direction != protocol.ArtifactFaceToHand {
-		return nil, store.ArtifactRecord{}, ErrNotFound
 	}
 	return s.openLocked(ctx, a)
 }

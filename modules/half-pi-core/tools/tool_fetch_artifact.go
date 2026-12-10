@@ -32,12 +32,12 @@ func WithFileFetcher(ctx context.Context, fetch FileFetcher) context.Context {
 func init() {
 	executor.Register(executor.Tool{
 		Name:           "fetch_artifact",
-		Description:    "将用户上传的附件保存为工作区内的新文件",
+		Description:    "将本会话中的产物（用户上传的附件或其他 Hand 通过 publish_file 发布的文件）保存为工作区内的新文件",
 		Annotations:    executor.ToolAnnotations{Group: "fs", WorkspaceBound: true},
 		DefaultConfirm: true,
 		Parameters: &executor.ObjectSchema{
 			Properties: []executor.PropertySchema{
-				{Name: "artifact_id", Type: "string", Description: "用户上传的附件 ID", Review: executor.ReviewInclude},
+				{Name: "artifact_id", Type: "string", Description: "本会话中的产物 ID（用户上传附件或 publish_file 返回的 artifact_id）", Review: executor.ReviewInclude},
 				{Name: "path", Type: "string", Description: "工作区内的新文件路径，父目录必须已存在", Review: executor.ReviewInclude},
 				{Name: "hand_id", Type: "string", Description: "目标 Hand ID，省略则按会话设置选择", Review: executor.ReviewInclude},
 			},

@@ -95,6 +95,15 @@ func New() *Policy {
 			{pattern: "reboot", desc: "重启", command: "reboot"},
 			{pattern: "init 0", desc: "关机", command: "init 0"},
 			{pattern: "poweroff", desc: "关机", command: "poweroff"},
+			{desc: "禁止挂载或容器逃逸操作", command: "mount"},
+			{desc: "禁止卸载文件系统", command: "umount"},
+			{desc: "禁止操作回环块设备", command: "losetup"},
+			{desc: "禁止切换命名空间或容器逃逸", command: "nsenter"},
+			{pattern: "/dev/nvme", desc: "禁止访问宿主机块设备"},
+			{pattern: "/dev/sd", desc: "禁止访问宿主机块设备"},
+			{pattern: "/dev/vd", desc: "禁止访问宿主机块设备"},
+			{pattern: "/dev/hd", desc: "禁止访问宿主机块设备"},
+			{pattern: "/dev/loop", desc: "禁止访问宿主机块设备"},
 		},
 	}
 }
@@ -132,7 +141,7 @@ func (p *Policy) Classify(cmd string) (RiskClass, string) {
 func (p *Policy) classify(cmd string, scan shellScan) (RiskClass, string) {
 	cmdLower := strings.ToLower(strings.TrimSpace(cmd))
 	for _, r := range p.blacklist {
-		if strings.Contains(cmdLower, r.pattern) || r.matchesTokens(scan) {
+		if (r.pattern != "" && strings.Contains(cmdLower, r.pattern)) || r.matchesTokens(scan) {
 			return RiskForbidden, r.desc
 		}
 	}
@@ -219,6 +228,7 @@ func (r hardRule) matchesTokens(scan shellScan) bool {
 			}
 			argv = cmd.pipedFrom
 		}
+		argv = unwrapCommandWrapper(argv)
 		if len(argv) < len(prefix) {
 			continue
 		}
@@ -234,6 +244,29 @@ func (r hardRule) matchesTokens(scan shellScan) bool {
 		}
 	}
 	return false
+}
+
+// unwrapCommandWrapper 剥离常见的提权/多调用入口前缀（如 sudo、doas、busybox、env），避免绕过命令黑名单。
+func unwrapCommandWrapper(argv []string) []string {
+	for len(argv) > 1 {
+		name := strings.ToLower(shellCommandName(argv[0]))
+		switch name {
+		case "sudo", "doas", "env":
+			i := 1
+			for i < len(argv) && (strings.HasPrefix(argv[i], "-") || (name == "env" && strings.Contains(argv[i], "="))) {
+				i++
+			}
+			if i >= len(argv) {
+				return argv
+			}
+			argv = argv[i:]
+		case "busybox":
+			argv = argv[1:]
+		default:
+			return argv
+		}
+	}
+	return argv
 }
 
 // Decision 是安全检查的结果。

@@ -71,6 +71,16 @@ func routeWorkspaceTool(ctx context.Context, meta corelifecycle.Meta, name strin
 	if explicitLocal && !localEnabled {
 		return nil, &executor.ToolResult{Error: `当前 Mind 服务模式未启用本地工具执行，请指定在线 Hand 或使用 hand(action="list") 查看可用设备`}
 	}
+	if options.HandID == "" && name == "write_stdin" && bridge != nil {
+		if rawSID, ok := params["session_id"]; ok {
+			var sid string
+			if json.Unmarshal(rawSID, &sid) == nil && sid != "" {
+				if owner, found := bridge.LookupExecSession(sid); found {
+					options.HandID = owner
+				}
+			}
+		}
+	}
 	if options.HandID == "" {
 		if bridge != nil && bridge.ActiveHand != nil {
 			options.HandID = bridge.ActiveHand()

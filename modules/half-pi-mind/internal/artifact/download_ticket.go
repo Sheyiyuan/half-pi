@@ -11,7 +11,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/handgrpc"
-	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
 // DownloadBinding 指定可下载 Face 产物的已授权远程运行及其在线连接。
@@ -41,7 +40,7 @@ type downloadGrant struct {
 	binding DownloadBinding
 }
 
-// IssueDownload 为当前会话和主体的可用 Face 产物签发下载票据。
+// IssueDownload 为当前会话和主体的可用产物（含用户上传或跨 Hand 发布的产物）签发下载票据。
 func (s *Service) IssueDownload(ctx context.Context, binding DownloadBinding) (DownloadTicket, error) {
 	if binding.HandID == "" || binding.SessionID == "" || binding.RunID == "" || binding.Validate == nil {
 		return DownloadTicket{}, ErrInvalid
@@ -49,9 +48,6 @@ func (s *Service) IssueDownload(ctx context.Context, binding DownloadBinding) (D
 	a, err := s.GetForConversation(ctx, binding.ConversationID, binding.PrincipalID, binding.ArtifactID)
 	if err != nil {
 		return DownloadTicket{}, err
-	}
-	if a.Direction != protocol.ArtifactFaceToHand {
-		return DownloadTicket{}, ErrNotFound
 	}
 	if a.SizeBytes > s.MaxFileBytes() {
 		return DownloadTicket{}, ErrQuotaExceeded

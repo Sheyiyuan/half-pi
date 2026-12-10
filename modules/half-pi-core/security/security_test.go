@@ -27,10 +27,24 @@ func TestCheckBlacklist(t *testing.T) {
 		{"> /dev/sda", true},
 		{"mv /* /dev/null", true},
 		{"init 0", true},
-		// Safe commands
+		{"mkdir -p /mnt/home0 && mount -o ro,subvol=/@home/cf /dev/nvme0n1p2 /mnt/home0", true},
+		{"mount -t tmpfs tmpfs /tmp/x", true},
+		{"sudo mount /dev/sda1 /mnt", true},
+		{"busybox mount -o ro /dev/vda1 /mnt", true},
+		{"umount /mnt/home0", true},
+		{"losetup -f /tmp/disk.img", true},
+		{"nsenter -t 1 -m -u -i -n -- /bin/sh", true},
+		{"cat /dev/nvme0n1p2", true},
+		{"head -c 512 /dev/vda1", true},
+		{"head -c 512 /dev/hda", true},
+		{"head -c 512 /dev/loop0", true},
+		// Safe commands (must NOT false-positive on mount/block-device rules)
 		{"ls -la", false},
 		{"echo hello", false},
 		{"cat file.txt", false},
+		{"cat /proc/self/mountinfo", false},
+		{"echo amount", false},
+		{"echo hi > /dev/stderr", false},
 		{"", false},
 	}
 

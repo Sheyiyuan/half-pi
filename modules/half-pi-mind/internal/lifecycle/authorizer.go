@@ -278,18 +278,21 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		ApprovalDecision: string(resolution.Decision), ApprovalActorID: resolution.Actor.ID,
 		ApprovalActorSource: resolution.Actor.Source,
 	}
-	switch resolution.Decision {
-	case protocol.FaceApprovalAllowOnce:
+	switch {
+	case resolution.Decision == protocol.FaceApprovalAllowOnce:
 		result.Allowed = true
 		result.ReasonCode = "user_allow_once"
-	case protocol.FaceApprovalAllowSession:
+	case resolution.Decision == protocol.FaceApprovalAllowSession:
 		if !hardForceUser {
 			a.autoAllow[key] = true
 		}
 		result.Allowed = true
 		result.ReasonCode = "user_allow_session"
-	case protocol.FaceApprovalDenySession:
+	case resolution.Decision == protocol.FaceApprovalDenySession:
 		a.autoDeny[key] = true
+	case resolution.Status == approval.StatusExpired:
+		result.ReasonCode = "approval_expired"
+		result.Reason = "审批已超时过期 (approval_expired)"
 	}
 	return result
 }
