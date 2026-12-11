@@ -250,6 +250,10 @@ face.task.log
 face.task.cancel
 ```
 
+`face.conversation.create` 可携带 `active_hand_id`。该字段要求协商 `hand_selection.v1` 并拥有 `face:hands:read`。Mind 校验 Hand 在线后原子创建会话及其绑定。若 Hand 离线，命令返回 `hand_offline`，Face 应保留草稿。
+
+协商 `hand_sandbox.v1` 后，`face.hand.list` 和 `face.hand.get` 的 `HandSummary` 可包含 `sandbox`。该字段仅在 Hand 注册时提供沙箱状态的情况下返回。
+
 ### Mind 到 Face
 
 ```text
@@ -659,13 +663,15 @@ Mind 在接纳 Chat 前以 `(principal_id, request_id)` 持久保存会话和请
 | 状态 | 含义 |
 | --- | --- |
 | `active` | Mind 仍在执行，持有原请求的客户端可原样重放以接收终态 |
-| `interrupted` | 已接纳，重启后原执行的结果待确认 |
+| `interrupted` | 已接纳，重启后原执行的结果待确认。旧版仅保存了中断回复检查点时也返回此状态 |
 | `history_committed` | `history_seq` 指向已提交的最终消息，命令终态待确认 |
 | `terminal` | `result` 携带原 Chat 的已提交终态。过大的正文可依 `history_seq` 从历史读取有界预览 |
 | `expired` | 详细回执已过期，原请求仍保有去重绑定 |
 | `unknown` | 当前主体和会话没有可查回执 |
 
 客户端应保留未确认发件的输入，无法确认时由用户显式发起新请求。升级前历史可从会话读取，其执行状态由可用的历史证据确认。
+
+Mind 在同一事务中保存中断的助手回复与 `cancelled` 回执。协商 `chat_abort_retention.v1` 后，快照和历史分页中的中断助手消息带有 `aborted: true`。其他 Face 仍可读取已保存的部分正文。
 
 多个 Face 可以订阅同一 conversation。一个 Face 发起的 Chat 和 run 状态应推送给所有有权限订阅者。Face 断开默认不取消已经接受的 Chat。
 

@@ -9,7 +9,7 @@ func (s *Store) VisitFaceMessagesBefore(sessionID string, beforeSeq, limit, cont
 		reasoning = "reasoning_content"
 	}
 	query := `SELECT id, role,  CASE WHEN role = 'tool' THEN '' ELSE COALESCE(substr(CAST(content AS BLOB), 1, ?), '') END,
-		request_id, tool_id, seq, created_at, ` + reasoning + ` FROM messages WHERE session_id = ?`
+		request_id, tool_id, aborted, seq, created_at, ` + reasoning + ` FROM messages WHERE session_id = ?`
 	args := []any{contentBytes, sessionID}
 	if beforeSeq > 0 {
 		query += " AND seq < ?"
@@ -27,11 +27,13 @@ func (s *Store) VisitFaceMessagesBefore(sessionID string, beforeSeq, limit, cont
 			return true, nil
 		}
 		var message Message
+		var aborted int
 		var createdAt string
 		if err := rows.Scan(&message.ID, &message.Role, &message.Content, &message.RequestID, &message.ToolID,
-			&message.Seq, &createdAt, &message.ReasoningContent); err != nil {
+			&aborted, &message.Seq, &createdAt, &message.ReasoningContent); err != nil {
 			return false, fmt.Errorf("scan Face message history: %w", err)
 		}
+		message.Aborted = aborted != 0
 		message.CreatedAt = parseTime(createdAt)
 		if !visit(message) {
 			return true, nil

@@ -2,6 +2,7 @@
 package management
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/user"
@@ -33,6 +34,8 @@ type RequestMeta struct {
 	RequestID string `json:"request_id"`
 	Source    string `json:"source"`
 	Actor     string `json:"actor,omitempty"`
+	// FacePrincipalID 来自已认证的 Face 连接，不由请求载荷提供。
+	FacePrincipalID string `json:"-"`
 }
 
 // Runtime 描述正在运行的 Mind runtime。
@@ -360,6 +363,7 @@ func (s *Service) audit(meta RequestMeta, operation, targetType, targetID, targe
 	return store.ManagementAudit{
 		RequestID: meta.RequestID, Source: meta.Source, Actor: actor, Operation: operation,
 		TargetType: targetType, TargetID: targetID, TargetLabel: targetLabel, CreatedAt: time.Now().UTC(),
+		FacePrincipalID: meta.FacePrincipalID,
 	}
 }
 
@@ -381,6 +385,9 @@ func (s *Service) auditFailure(audit store.ManagementAudit, code string, err err
 func codeForMutationError(err error) string {
 	if err == nil {
 		return ""
+	}
+	if errors.Is(err, store.ErrHandManagementForbidden) {
+		return "forbidden"
 	}
 	msg := strings.ToLower(err.Error())
 	switch {

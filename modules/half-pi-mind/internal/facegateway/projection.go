@@ -143,7 +143,7 @@ func projectApprovalForDetailMode(request protocol.ApprovalRequest, detailMode p
 	return request
 }
 
-func projectMessage(message store.Message) protocol.FaceMessage {
+func projectMessage(message store.Message, showAborted bool) protocol.FaceMessage {
 	content := message.Content
 	if message.Role == "tool" {
 		content = protocol.FaceToolHistorySummary
@@ -151,7 +151,7 @@ func projectMessage(message store.Message) protocol.FaceMessage {
 	return protocol.FaceMessage{
 		ReasoningContent: message.ReasoningContent,
 		ID:               message.ID, Role: message.Role, Content: content, RequestID: message.RequestID,
-		ToolID: message.ToolID, Seq: message.Seq, CreatedAt: message.CreatedAt,
+		ToolID: message.ToolID, Aborted: showAborted && message.Aborted, Seq: message.Seq, CreatedAt: message.CreatedAt,
 	}
 }
 

@@ -35,7 +35,7 @@ func TestChatRegistryAcceptedCancellationWinsCompletionRace(t *testing.T) {
 	}
 	published := false
 	publishedTerminal := false
-	result, _, completed, err := registry.completeChat(chatAdmission.record, candidate, func(finalResult protocol.FaceResult) {
+	result, _, completed, err := registry.completeChat(chatAdmission.record, candidate, nil, func(finalResult protocol.FaceResult) {
 		published = true
 		publishedTerminal = chatAdmission.record.terminal && finalResult.Status == protocol.FaceResultCancelled
 	})

@@ -34,7 +34,7 @@ func TestChatToolStepLimit(t *testing.T) {
 			provider := providerFuncForContext(func(_ context.Context, req *llm.LLMRequest) (*llm.LLMResponse, error) {
 				requests++
 				last := req.Messages[len(req.Messages)-1]
-				if strings.Contains(last.Content, doomLoopNotice) {
+				if strings.Contains(last.Content, "doom_loop_guard") {
 					t.Fatalf("changing tool results triggered a loop notice: %q", last.Content)
 				}
 				if requests > steps {
@@ -61,43 +61,58 @@ func TestChatToolStepLimit(t *testing.T) {
 	}
 }
 
-func TestChatDoomLoopNoticeAfterEveryFourIdenticalResults(t *testing.T) {
+func TestChatDoomLoopEscalationGenericRepeat(t *testing.T) {
+	runs := 0
 	tool := executor.Tool{
 		Name: "always_fails_for_chat_loop",
 		Execute: func(context.Context, json.RawMessage) *executor.ToolResult {
+			runs++
 			return &executor.ToolResult{Error: "same tool failure"}
 		},
 	}
 	requests := 0
+	var sawWarning, sawCritical bool
 	provider := providerFuncForContext(func(_ context.Context, req *llm.LLMRequest) (*llm.LLMResponse, error) {
 		requests++
-		ordinal := 0
-		for _, msg := range req.Messages {
-			if msg.Role != llm.RoleTool {
-				continue
+		if last := req.Messages[len(req.Messages)-1]; last.Role == llm.RoleTool {
+			if strings.Contains(last.Content, "[doom_loop_guard: warning") {
+				sawWarning = true
 			}
-			ordinal++
-			want := "same tool failure"
-			if ordinal%4 == 0 {
-				want += doomLoopNotice
-			}
-			if msg.Content != want {
-				t.Fatalf("request %d tool step %d: got %q, want %q", requests, ordinal, msg.Content, want)
+			if strings.Contains(last.Content, "[doom_loop_guard: critical") {
+				sawCritical = true
 			}
 		}
-		if ordinal == 8 {
-			return &llm.LLMResponse{Content: "stopped retrying"}, nil
+		// 故意使用不同键序验证规范 JSON 摘要归一。
+		args := `{"a":1,"b":2}`
+		if requests%2 == 0 {
+			args = `{ "b" : 2 , "a" : 1 }`
 		}
 		return &llm.LLMResponse{ToolCalls: []llm.ToolCall{{
-			ID: fmt.Sprintf("failure-%d", requests), Name: tool.Name, Args: "{}",
+			ID: fmt.Sprintf("failure-%d", requests), Name: tool.Name, Args: args,
 		}}}, nil
 	})
 	core, err := New(provider, fixedToolCatalog{tools: []executor.Tool{tool}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply, err := core.Chat(t.Context(), "try the tool"); err != nil || reply != "stopped retrying" || requests != 9 {
-		t.Fatalf("reply=%q, requests=%d, err=%v", reply, requests, err)
+	reply, err := core.Chat(t.Context(), "try the tool")
+	if err != nil {
+		t.Fatalf("expected clean circuit breaker summary, got err=%v", err)
+	}
+	if !strings.Contains(reply, "doom-loop circuit breaker") || !strings.Contains(reply, "generic_repeat") {
+		t.Fatalf("unexpected circuit breaker reply: %q", reply)
+	}
+	if !sawWarning || !sawCritical {
+		t.Fatalf("expected warning and critical stages before circuit breaker: warning=%t critical=%t", sawWarning, sawCritical)
+	}
+	// 默认 warning=3, critical=4(拦截不执行), circuitBreaker=5(熔断): 工具只应实际执行 3 次，请求 5 次。
+	if runs != 3 || requests != 5 {
+		t.Fatalf("got runs=%d requests=%d, want runs=3 requests=5", runs, requests)
+	}
+	// 确认历史末尾没有悬空的 tool_calls。
+	last := core.history[len(core.history)-1]
+	if last.Role != llm.RoleAssistant || len(last.ToolCalls) != 0 || last.Content != reply {
+		t.Fatalf("unexpected final history entry: %+v", last)
 	}
 }
 

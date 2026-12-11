@@ -106,10 +106,11 @@ func (r *chatRegistry) chatReceipt(key requestKey, conversationID string) (proto
 			return result, err
 		}
 		result.State, result.Result = protocol.FaceChatReceiptTerminal, &terminal
-	case receipt.HistorySeq > 0:
+	case receipt.HistorySeq > 0 && !receipt.HistoryAborted:
 		result.State = protocol.FaceChatReceiptHistoryCommitted
 	default:
 		result.State = protocol.FaceChatReceiptInterrupted
+		result.HistorySeq = 0
 	}
 	return result, nil
 }

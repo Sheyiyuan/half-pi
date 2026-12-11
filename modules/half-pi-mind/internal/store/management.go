@@ -4,11 +4,15 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
+
+// ErrHandManagementForbidden 表示当前 Face 主体没有管理 Hand 的权限。
+var ErrHandManagementForbidden = errors.New("Face principal lacks face:hands:manage scope")
 
 // ManagementAudit 是本地管理操作的无秘密审计记录。
 type ManagementAudit struct {
@@ -23,6 +27,8 @@ type ManagementAudit struct {
 	Code        string
 	Message     string
 	CreatedAt   time.Time
+	// FacePrincipalID 用于在事务中重新授权 Face 发起的 Hand 变更，不写入审计记录。
+	FacePrincipalID string
 }
 
 // RemovedCredential 是被撤销凭据的无秘密摘要。
@@ -92,7 +98,7 @@ func (s *Store) AddManagementAudit(record ManagementAudit) error {
 	return nil
 }
 
-// AddHandCredentialAudited 创建 Hand 凭据并在同一事务写入成功审计。
+// AddHandCredentialAudited 在同一事务中校验 Face 主体、创建 Hand 凭据并写入成功审计。
 func (s *Store) AddHandCredentialAudited(label string, audit ManagementAudit) (*Credential, error) {
 	credential, err := GenerateCredential(label)
 	if err != nil {
@@ -103,6 +109,9 @@ func (s *Store) AddHandCredentialAudited(label string, audit ManagementAudit) (*
 		return nil, err
 	}
 	defer tx.Rollback()
+	if err := authorizeHandMutation(tx, audit); err != nil {
+		return nil, err
+	}
 	result, err := tx.Exec(
 		`INSERT INTO hand_credentials (label, token, application_key) VALUES (?, ?, ?)`,
 		credential.Label, credential.Token, credential.ApplicationKey,
@@ -173,7 +182,7 @@ func (s *Store) AddFaceTokenAudited(label string, scopes []protocol.FaceScope, a
 	return added, nil
 }
 
-// RemoveHandCredentialAudited 删除 Hand 凭据并在同一事务写入成功审计。
+// RemoveHandCredentialAudited 在同一事务中校验 Face 主体、删除 Hand 凭据并写入成功审计。
 func (s *Store) RemoveHandCredentialAudited(selector, value string, audit ManagementAudit) (RemovedCredential, error) {
 	return removeCredentialAudited(s.db, "hand_credentials", selector, value, audit)
 }
@@ -192,6 +201,11 @@ func removeCredentialAudited(db *sql.DB, table, selector, value string, audit Ma
 		return RemovedCredential{}, err
 	}
 	defer tx.Rollback()
+	if table == "hand_credentials" {
+		if err := authorizeHandMutation(tx, audit); err != nil {
+			return RemovedCredential{}, err
+		}
+	}
 	removed, err := selectCredentialForUpdate(tx, table, selector, value)
 	if err != nil {
 		return RemovedCredential{}, err
@@ -217,6 +231,24 @@ func removeCredentialAudited(db *sql.DB, table, selector, value string, audit Ma
 		return RemovedCredential{}, fmt.Errorf("commit remove credential: %w", err)
 	}
 	return removed, nil
+}
+
+func authorizeHandMutation(tx *sql.Tx, audit ManagementAudit) error {
+	if audit.Source != "face" {
+		return nil
+	}
+	id, err := strconv.ParseInt(audit.FacePrincipalID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != audit.FacePrincipalID {
+		return ErrHandManagementForbidden
+	}
+	identity, err := scanFaceIdentity(tx.QueryRow(`SELECT id, label, scopes FROM face_tokens WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	if identity == nil || !slices.Contains(identity.Scopes, protocol.FaceScopeHandsManage) {
+		return ErrHandManagementForbidden
+	}
+	return nil
 }
 
 func selectCredentialForUpdate(tx *sql.Tx, table, selector, value string) (RemovedCredential, error) {

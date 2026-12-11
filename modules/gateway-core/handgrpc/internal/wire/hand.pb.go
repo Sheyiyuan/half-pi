@@ -1239,17 +1239,18 @@ func (x *ResultBlock) GetWarnings() []string {
 }
 
 type RunResult struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	RunId         string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
-	Success       bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	Output        string                 `protobuf:"bytes,3,opt,name=output,proto3" json:"output,omitempty"`
-	Error         string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
-	Truncated     bool                   `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
-	TaskId        string                 `protobuf:"bytes,6,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
-	TaskStatus    string                 `protobuf:"bytes,7,opt,name=task_status,json=taskStatus,proto3" json:"task_status,omitempty"`
-	Blocks        []*ResultBlock         `protobuf:"bytes,8,rep,name=blocks,proto3" json:"blocks,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	RunId          string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
+	Success        bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
+	Output         string                 `protobuf:"bytes,3,opt,name=output,proto3" json:"output,omitempty"`
+	Error          string                 `protobuf:"bytes,4,opt,name=error,proto3" json:"error,omitempty"`
+	Truncated      bool                   `protobuf:"varint,5,opt,name=truncated,proto3" json:"truncated,omitempty"`
+	TaskId         string                 `protobuf:"bytes,6,opt,name=task_id,json=taskId,proto3" json:"task_id,omitempty"`
+	TaskStatus     string                 `protobuf:"bytes,7,opt,name=task_status,json=taskStatus,proto3" json:"task_status,omitempty"`
+	Blocks         []*ResultBlock         `protobuf:"bytes,8,rep,name=blocks,proto3" json:"blocks,omitempty"`
+	ProgressDigest string                 `protobuf:"bytes,9,opt,name=progress_digest,json=progressDigest,proto3" json:"progress_digest,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RunResult) Reset() {
@@ -1336,6 +1337,13 @@ func (x *RunResult) GetBlocks() []*ResultBlock {
 		return x.Blocks
 	}
 	return nil
+}
+
+func (x *RunResult) GetProgressDigest() string {
+	if x != nil {
+		return x.ProgressDigest
+	}
+	return ""
 }
 
 type RunCancel struct {
@@ -2988,7 +2996,7 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\acontent\x18\x03 \x01(\tR\acontent\x12\x14\n" +
 	"\x05bytes\x18\x04 \x01(\x03R\x05bytes\x12\x1c\n" +
 	"\ttruncated\x18\x05 \x01(\bR\ttruncated\x12\x1a\n" +
-	"\bwarnings\x18\x06 \x03(\tR\bwarnings\"\xf7\x01\n" +
+	"\bwarnings\x18\x06 \x03(\tR\bwarnings\"\xa0\x02\n" +
 	"\tRunResult\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x16\n" +
@@ -2998,7 +3006,8 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\atask_id\x18\x06 \x01(\tR\x06taskId\x12\x1f\n" +
 	"\vtask_status\x18\a \x01(\tR\n" +
 	"taskStatus\x123\n" +
-	"\x06blocks\x18\b \x03(\v2\x1b.halfpi.hand.v1.ResultBlockR\x06blocks\":\n" +
+	"\x06blocks\x18\b \x03(\v2\x1b.halfpi.hand.v1.ResultBlockR\x06blocks\x12'\n" +
+	"\x0fprogress_digest\x18\t \x01(\tR\x0eprogressDigest\":\n" +
 	"\tRunCancel\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"V\n" +

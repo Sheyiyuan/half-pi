@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -339,9 +340,10 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 			output = fmt.Sprintf("[run=%s hand=%s status=%s] 审批已超时过期 (approval_expired)", runID, handID, view.Status)
 		}
 		return &executor.ToolResult{
-			Success: true,
-			Output:  output,
-			Data:    view,
+			Success:        true,
+			Output:         output,
+			Data:           view,
+			ProgressDigest: remoteRunProgressDigest(view, nil),
 		}
 	}
 	approval := &protocol.Approval{
@@ -566,8 +568,9 @@ func completeRemoteLifecycle(ctx context.Context, prepared *executor.PreparedExt
 	completed := prepared.Complete(ctx, executor.Result{
 		ExecutionOutcome: outcome, DeliveryOutcome: corelifecycle.OutcomeSucceeded,
 		Output: output, Data: toolResult.Data, Blocks: append([]executor.ResultBlock(nil), toolResult.Blocks...), ErrorCode: errorCode,
+		ProgressDigest: toolResult.ProgressDigest,
 	})
-	result := &executor.ToolResult{Data: completed.Data, Blocks: append([]executor.ResultBlock(nil), completed.Blocks...)}
+	result := &executor.ToolResult{Data: completed.Data, Blocks: append([]executor.ResultBlock(nil), completed.Blocks...), ProgressDigest: completed.ProgressDigest}
 	if completed.ExecutionOutcome == executor.ExecutionSucceeded && completed.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
 		result.Success, result.Output = true, completed.Output
 		return result
@@ -585,7 +588,10 @@ func remoteRunFailure(bridge *RemoteBridge, runID, message string) *executor.Too
 	if err != nil {
 		return &executor.ToolResult{Error: message}
 	}
-	return &executor.ToolResult{Error: fmt.Sprintf("[run=%s status=%s] %s", runID, view.Status, message), Data: view}
+	return &executor.ToolResult{
+		Error: fmt.Sprintf("[run=%s status=%s] %s", runID, view.Status, message), Data: view,
+		ProgressDigest: remoteRunProgressDigest(view, nil),
+	}
 }
 
 const cancelAckTimeout = 3 * time.Second
@@ -597,12 +603,19 @@ func requestRemoteCancel(bridge *RemoteBridge, runID, reason string) {
 	_, _ = bridge.Authority.CancelRun(context.Background(), bridge.SessionID(), runID, reason)
 }
 
-func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Duration) *executor.ToolResult {
+func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Duration) (outcome *executor.ToolResult) {
 	run, ok := bridge.Runs.Snapshot(runID)
 	if !ok {
-		return &executor.ToolResult{Error: fmt.Sprintf("远程执行记录 %q 不存在", runID)}
+		const reason = "远程执行记录不存在"
+		return &executor.ToolResult{Error: fmt.Sprintf("远程执行记录 %q 不存在", runID), ProgressDigest: corelifecycle.HashString(reason)}
 	}
 	view := remoteRunView(run)
+	progressDigest := remoteRunProgressDigest(view, run.Result)
+	defer func() {
+		if outcome != nil {
+			outcome.ProgressDigest = progressDigest
+		}
+	}()
 	switch run.Status {
 	case protocol.RunSucceeded, protocol.RunFailed:
 		if run.Result == nil {
@@ -640,6 +653,52 @@ func remoteRunResult(bridge *RemoteBridge, runID, handID string, timeout time.Du
 		return &executor.ToolResult{Error: fmt.Sprintf("[run=%s hand=%s status=%s] 连接中断，执行状态未知", runID, handID, run.Status), Data: view}
 	}
 	return &executor.ToolResult{Error: fmt.Sprintf("[%s] 远程执行未进入终态: %s", handID, run.Status), Data: view}
+}
+
+func remoteRunProgressDigest(view RemoteRunView, result *protocol.RPCResult) string {
+	state := struct {
+		HandID     string
+		Status     protocol.RunStatus
+		RejectCode protocol.RejectCode
+		Output     string
+		Error      string
+		Truncated  bool
+		Progress   string
+		HasResult  bool
+		Blocks     []protocol.ToolResultBlock
+	}{
+		HandID: view.HandID, Status: view.Status, RejectCode: view.RejectCode,
+		Output: view.Output, Error: view.Error, Truncated: view.Truncated, HasResult: result != nil,
+	}
+	if result != nil {
+		state.Blocks = result.Blocks
+		state.Progress = result.ProgressDigest
+		if state.Progress != "" {
+			state.Output, state.Error = "", ""
+		} else if view.Tool == "write_stdin" {
+			// 旧版 Hand 仅返回展示头，兼容它们的轮询结果。
+			state.Output, state.Error = stableStdinOutput(state.Output), stableStdinOutput(state.Error)
+		}
+	}
+	encoded, _ := json.Marshal(state)
+	return corelifecycle.HashDigest(encoded)
+}
+
+func stableStdinOutput(output string) string {
+	header, body, ok := strings.Cut(output, "\n")
+	if !ok || !strings.HasSuffix(header, "]") ||
+		(!strings.HasPrefix(header, "[session_id=") && !strings.HasPrefix(header, "[running=false exit_code=")) {
+		return output
+	}
+	before, after, ok := strings.Cut(header, " duration_ms=")
+	if !ok {
+		return output
+	}
+	duration, truncated, ok := strings.Cut(after, " truncated=")
+	if _, err := strconv.ParseUint(duration, 10, 64); !ok || err != nil || (truncated != "false]" && truncated != "true]") {
+		return output
+	}
+	return before + " truncated=" + truncated + "\n" + body
 }
 
 func executorResultBlocks(blocks []protocol.ToolResultBlock) []executor.ResultBlock {

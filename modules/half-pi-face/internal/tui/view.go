@@ -470,6 +470,9 @@ func (m *Model) renderChatContent(conversation *conversationState, width int) st
 		content := message.Content
 		if message.Role == "assistant" {
 			content = m.renderPersistedMarkdown(conversation, message.Seq, content, width)
+			if message.Aborted {
+				label += " (INTERRUPTED)"
+			}
 		} else {
 			content = ansi.Wrap(content, width, " \t-")
 		}

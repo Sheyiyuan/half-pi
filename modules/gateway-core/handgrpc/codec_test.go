@@ -110,3 +110,35 @@ func TestFileObservationSurvivesProtobuf(t *testing.T) {
 		t.Fatal("task/Face result accepted an internal observation")
 	}
 }
+
+func TestExecProgressDigestSurvivesProtobuf(t *testing.T) {
+	const digest = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	env, err := protocol.NewEnvelope("", protocol.TypeRPCResult, protocol.RPCResult{RunID: "run", Success: true, ProgressDigest: digest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	outbound, err := encodeHand(*env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := proto.Marshal(outbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var inbound wire.HandMessage
+	if err := proto.Unmarshal(raw, &inbound); err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeHand(&inbound)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := protocol.DecodePayload[protocol.RPCResult](&decoded)
+	if err != nil || got.ProgressDigest != digest || protocol.ValidateRPCResult(got) != nil {
+		t.Fatalf("decoded result = %+v, %v", got, err)
+	}
+	got.ProgressDigest = "sha256:bad"
+	if err := protocol.ValidateRPCResult(got); err == nil {
+		t.Fatal("malformed progress digest was accepted")
+	}
+}

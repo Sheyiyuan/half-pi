@@ -24,6 +24,12 @@ func (g *Gateway) handleHandManageCommand(state *connection, identity protocol.F
 		g.sendError(state, meta, protocol.FaceErrorInternal, "Hand management is unavailable", false)
 		return
 	}
+	reqMeta := management.RequestMeta{
+		RequestID:       meta.RequestID,
+		Source:          management.SourceFace,
+		Actor:           identity.Label,
+		FacePrincipalID: identity.ID,
+	}
 
 	switch env.Type {
 	case protocol.TypeFaceHandCredentialList:
@@ -56,11 +62,6 @@ func (g *Gateway) handleHandManageCommand(state *connection, identity protocol.F
 			g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "Hand label is required", false)
 			return
 		}
-		reqMeta := management.RequestMeta{
-			RequestID: request.RequestID,
-			Source:    management.SourceFace,
-			Actor:     identity.Label,
-		}
 		created, err := svc.AddHand(reqMeta, label)
 		if err != nil {
 			code, msg := handManageError(err)
@@ -91,11 +92,6 @@ func (g *Gateway) handleHandManageCommand(state *connection, identity protocol.F
 			g.sendError(state, meta, protocol.FaceErrorInvalidRequest, "Hand id or label is required", false)
 			return
 		}
-		reqMeta := management.RequestMeta{
-			RequestID: request.RequestID,
-			Source:    management.SourceFace,
-			Actor:     identity.Label,
-		}
 		removed, err := svc.RemoveHand(reqMeta, selector, value)
 		if err != nil {
 			code, msg := handManageError(err)
@@ -122,6 +118,8 @@ func handManageError(err error) (protocol.FaceErrorCode, string) {
 			return protocol.FaceErrorConflict, mgmtErr.Error()
 		case "not_found":
 			return protocol.FaceErrorHandNotFound, mgmtErr.Error()
+		case "forbidden":
+			return protocol.FaceErrorForbidden, mgmtErr.Error()
 		}
 	}
 	return protocol.FaceErrorInternal, "Hand management operation failed"

@@ -146,6 +146,10 @@ const (
 	FaceFeatureSkillReferences   FaceFeature = "skill_refs.v1"
 	FaceFeatureToolResultBlocks  FaceFeature = "tool_result_blocks.v1"
 	FaceFeatureTaskResults       FaceFeature = "task_results.v1"
+	// FaceFeatureChatAbortRetention 协商历史消息的中断标记。
+	FaceFeatureChatAbortRetention FaceFeature = "chat_abort_retention.v1"
+	// FaceFeatureHandSandbox 协商 Hand 摘要的沙箱状态。
+	FaceFeatureHandSandbox FaceFeature = "hand_sandbox.v1"
 	// FaceFeatureArtifacts 协商会话产物查询、下载和变更事件。
 	FaceFeatureArtifacts FaceFeature = "artifacts.v1"
 	// FaceFeatureHandsManage 协商 Hand 凭据管理能力。
@@ -716,6 +720,7 @@ type FaceMessage struct {
 	Content          string    `json:"content"`
 	RequestID        string    `json:"request_id,omitempty"`
 	ToolID           string    `json:"tool_id,omitempty"`
+	Aborted          bool      `json:"aborted,omitempty"`
 	Seq              int       `json:"seq"`
 	CreatedAt        time.Time `json:"created_at"`
 }

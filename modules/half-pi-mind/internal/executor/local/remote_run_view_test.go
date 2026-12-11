@@ -2,6 +2,7 @@ package local
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -9,6 +10,64 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 )
+
+func TestRemoteRunProgressDigestTracksStableStatusAndOutput(t *testing.T) {
+	runs := remoteexec.NewRegistry()
+	bridge := &RemoteBridge{Runs: runs}
+	const handID = "hand-a"
+	var results int
+	resultFor := func(tool string, success bool, text, digest string) (shown, fingerprint string) {
+		t.Helper()
+		results++
+		id := fmt.Sprintf("run-%d", results)
+		if err := runs.Create(id, "session", handID, tool); err != nil {
+			t.Fatal(err)
+		}
+		for _, status := range []protocol.RunStatus{protocol.RunApproved, protocol.RunSent, protocol.RunAccepted} {
+			if err := runs.Transition(id, status); err != nil {
+				t.Fatal(err)
+			}
+		}
+		payload := protocol.RPCResult{RunID: id, Success: success, ProgressDigest: digest}
+		if success {
+			payload.Output = text
+		} else {
+			payload.Error = text
+		}
+		if err := runs.ApplyResult(handID, payload); err != nil {
+			t.Fatal(err)
+		}
+		result := remoteRunResult(bridge, id, handID, time.Second)
+		if success {
+			return result.Output, result.ProgressDigest
+		}
+		return result.Error, result.ProgressDigest
+	}
+	oldText, oldDigest := resultFor("read_file", false, "file not found", "")
+	newText, newDigest := resultFor("read_file", false, "file not found", "")
+	_, differentFailure := resultFor("read_file", false, "access denied", "")
+	_, differentStatus := resultFor("read_file", true, "file not found", "")
+	if oldText == newText || oldDigest == "" || oldDigest != newDigest || oldDigest == differentFailure || oldDigest == differentStatus {
+		t.Fatalf("remote error display %q -> %q, digests %q / %q / %q / %q", oldText, newText, oldDigest, newDigest, differentFailure, differentStatus)
+	}
+	for _, handDigest := range []string{"", "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"} {
+		first := "[session_id=terminal running=true duration_ms=10 truncated=false]\n"
+		second := "[session_id=terminal running=true duration_ms=20 truncated=false]\n"
+		_, firstPoll := resultFor("write_stdin", true, first, handDigest)
+		_, secondPoll := resultFor("write_stdin", true, second, handDigest)
+		if firstPoll != secondPoll || firstPoll == "" {
+			t.Fatalf("unchanged remote polls differed with Hand digest %q: %q / %q", handDigest, firstPoll, secondPoll)
+		}
+		changedHandDigest := handDigest
+		if handDigest != "" {
+			changedHandDigest = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		}
+		_, progress := resultFor("write_stdin", true, second+"new output", changedHandDigest)
+		if progress == firstPoll {
+			t.Fatal("remote poll with new output had unchanged digest")
+		}
+	}
+}
 
 func TestRemoteRunOperationsRejectCrossSession(t *testing.T) {
 	runs := remoteexec.NewRegistry()

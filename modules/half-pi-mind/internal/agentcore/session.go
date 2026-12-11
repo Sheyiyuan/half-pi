@@ -23,14 +23,19 @@ func (c *Core) saveSessionLocked(batch ...llm.Message) error {
 }
 
 func (c *Core) saveFinalReplyLocked(ctx context.Context, reply llm.Message) error {
+	return c.saveReplyBatchLocked(ctx, []llm.Message{reply}, nil)
+}
+
+func (c *Core) saveReplyBatchLocked(ctx context.Context, batch []llm.Message, evidence map[int]*pendingToolOutput) error {
+	var principalID string
 	if requestID := requestctx.FaceChatCheckpoint(ctx); requestID != "" {
-		principalID := requestctx.PrincipalID(ctx)
+		principalID = requestctx.PrincipalID(ctx)
 		if principalID == "" {
 			return fmt.Errorf("Face Chat checkpoint requires a principal and request ID")
 		}
-		return c.saveSessionLockedWithCheckpoint([]llm.Message{reply}, nil, principalID, requestID, nil)
+		return c.saveSessionLockedWithCheckpoint(batch, nil, principalID, requestID, evidence)
 	}
-	return c.saveSessionLocked(reply)
+	return c.saveSessionLockedWithCheckpoint(batch, nil, "", "", evidence)
 }
 
 // saveSessionLockedWithCheckpoint 在事务提交后才把暂存批次加入历史，证据按批次内下标绑定。
@@ -127,6 +132,7 @@ func llmMsgToStore(msgs []llm.Message) []store.Message {
 			ToolID:            m.ToolID,
 			ToolCalls:         string(tcJSON),
 			CompactProjection: m.CompactProjection,
+			Aborted:           m.Aborted,
 			Seq:               i + 1,
 		}
 	}
@@ -149,6 +155,7 @@ func storeMsgToLLM(msgs []store.Message) []llm.Message {
 			ToolID:            m.ToolID,
 			ToolCalls:         toolCalls,
 			CompactProjection: m.CompactProjection,
+			Aborted:           m.Aborted,
 		}
 	}
 	return result

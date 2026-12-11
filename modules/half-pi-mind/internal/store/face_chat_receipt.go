@@ -20,6 +20,7 @@ type FaceChatReceipt struct {
 	Digest         [sha256.Size]byte
 	AcceptedAt     time.Time
 	HistorySeq     int
+	HistoryAborted bool
 	ResultStatus   protocol.FaceResultStatus
 	ResultCode     protocol.FaceErrorCode
 	ResultError    string
@@ -94,11 +95,13 @@ func (s *Store) GetFaceChatReceipt(principalID, requestID string) (*FaceChatRece
 	receipt := FaceChatReceipt{PrincipalID: principalID, RequestID: requestID}
 	var digest []byte
 	var acceptedAt, completedAt int64
-	err := s.db.QueryRow(`SELECT conversation_id, request_digest, accepted_at, history_seq, COALESCE(NULLIF(chat_id, ''), request_id),
-		result_status, result_code, result_error, completed_at FROM face_chat_receipts
-		WHERE principal_id = ? AND request_id = ?`, principalID, requestID).
+	err := s.db.QueryRow(`SELECT r.conversation_id, r.request_digest, r.accepted_at, r.history_seq, COALESCE(NULLIF(r.chat_id, ''), r.request_id),
+		r.result_status, r.result_code, r.result_error, r.completed_at,
+		EXISTS(SELECT 1 FROM messages m WHERE m.session_id = r.conversation_id AND m.seq = r.history_seq
+			AND m.request_id = COALESCE(NULLIF(r.chat_id, ''), r.request_id) AND m.role = 'assistant' AND m.aborted <> 0)
+		FROM face_chat_receipts r WHERE r.principal_id = ? AND r.request_id = ?`, principalID, requestID).
 		Scan(&receipt.ConversationID, &digest, &acceptedAt, &receipt.HistorySeq, &receipt.ChatID,
-			&receipt.ResultStatus, &receipt.ResultCode, &receipt.ResultError, &completedAt)
+			&receipt.ResultStatus, &receipt.ResultCode, &receipt.ResultError, &completedAt, &receipt.HistoryAborted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -116,15 +119,30 @@ func (s *Store) GetFaceChatReceipt(principalID, requestID string) (*FaceChatRece
 	return &receipt, nil
 }
 
-// CompleteFaceChatReceipt 提交命令终态，成功回执引用之前提交的 assistant 消息。
+// CompleteFaceChatReceipt 提交命令终态，并确认随中断回复一同提交的取消回执。
 func (s *Store) CompleteFaceChatReceipt(principalID string, result protocol.FaceResult, completedAt time.Time) error {
 	update, err := s.db.Exec(`UPDATE face_chat_receipts
 		SET result_status = ?, result_code = ?, result_error = ?, completed_at = ?
 		WHERE principal_id = ? AND request_id = ? AND conversation_id = ?
-		AND completed_at = 0 AND (? <> ? OR history_seq > 0)`,
+		AND completed_at = 0 AND (? <> ? OR (history_seq > 0 AND EXISTS(SELECT 1 FROM messages m
+			WHERE m.session_id = conversation_id AND m.seq = history_seq
+			AND m.request_id = COALESCE(NULLIF(chat_id, ''), face_chat_receipts.request_id)
+			AND m.role = 'assistant' AND m.aborted = 0)))`,
 		result.Status, result.ErrorCode, result.Error, completedAt.UnixMilli(),
 		principalID, result.RequestID, result.ConversationID, result.Status, protocol.FaceResultSucceeded)
-	return requireFaceChatReceiptUpdate(update, err)
+	err = requireFaceChatReceiptUpdate(update, err)
+	if err == nil || result.Status != protocol.FaceResultCancelled {
+		return err
+	}
+	receipt, lookupErr := s.GetFaceChatReceipt(principalID, result.RequestID)
+	if lookupErr != nil {
+		return errors.Join(err, lookupErr)
+	}
+	if receipt != nil && receipt.ConversationID == result.ConversationID && receipt.HistoryAborted && !receipt.CompletedAt.IsZero() &&
+		receipt.ResultStatus == result.Status && receipt.ResultCode == result.ErrorCode && receipt.ResultError == result.Error {
+		return nil
+	}
+	return err
 }
 
 // ReadFaceChatReply 读取受回执绑定的最终 assistant 消息。

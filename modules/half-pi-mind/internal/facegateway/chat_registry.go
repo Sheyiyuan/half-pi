@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -251,6 +252,9 @@ func (r *chatRegistry) appendStreamDelta(record *requestRecord, responseIndex, p
 	defer r.mu.Unlock()
 	if r.requests[record.key] != record || record.terminal {
 		return 0, "", fmt.Errorf("Chat stream is no longer active")
+	}
+	if record.cancelRequested {
+		return 0, "", context.Canceled
 	}
 	if responseIndex <= 0 || responseIndex > len(record.streamResponses)+1 {
 		return 0, "", fmt.Errorf("response index is not contiguous")
@@ -505,13 +509,13 @@ func (r *chatRegistry) complete(record *requestRecord, result protocol.FaceResul
 	return origin, true
 }
 
-func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceResult, publish func(protocol.FaceResult)) (protocol.FaceResult, map[*connection]struct{}, bool, error) {
+func (r *chatRegistry) completeChat(record *requestRecord, result protocol.FaceResult, chatErr error, publish func(protocol.FaceResult)) (protocol.FaceResult, map[*connection]struct{}, bool, error) {
 	r.mu.Lock()
 	if r.requests[record.key] != record || record.terminal {
 		r.mu.Unlock()
 		return protocol.FaceResult{}, nil, false, nil
 	}
-	if record.cancelRequested {
+	if record.cancelRequested && !errors.Is(chatErr, agentcore.ErrAbortedHistoryWrite) {
 		result = protocol.FaceResult{
 			RequestID: record.key.requestID, ConversationID: record.conversationID,
 			Status: protocol.FaceResultCancelled, ErrorCode: protocol.FaceErrorCancelled,

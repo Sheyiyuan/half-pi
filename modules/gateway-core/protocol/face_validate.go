@@ -1451,6 +1451,9 @@ func validateFaceMessage(v FaceMessage) error {
 		(v.ReasoningContent != "" && v.Role != "assistant") {
 		return fmt.Errorf("invalid message reasoning_content")
 	}
+	if v.Aborted && v.Role != "assistant" {
+		return fmt.Errorf("aborted flag is only valid for assistant messages")
+	}
 	if v.ID <= 0 || v.Seq <= 0 || v.CreatedAt.IsZero() {
 		return fmt.Errorf("message id, seq and created_at are required")
 	}
@@ -2301,6 +2304,7 @@ func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
 	case FaceFeatureProjects, FaceFeatureSettings, FaceFeatureChatUsage, FaceFeatureChatSteer, FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
 		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection, FaceFeatureHandsManage,
+		FaceFeatureChatAbortRetention, FaceFeatureHandSandbox,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports, FaceFeatureArtifacts,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
 		FaceFeatureRuleReports, FaceFeatureRuleAnalysis, FaceFeatureWork, FaceFeatureWorkControl, FaceFeatureWorkCancel:

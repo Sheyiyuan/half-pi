@@ -32,6 +32,7 @@ type faceHistoryView struct {
 	resultBlocks        bool
 	paging              bool
 	thinking            bool
+	abortRetention      bool
 	models              bool
 	delegationApprovals bool
 	artifactPrincipalID string
@@ -43,6 +44,7 @@ func (g *Gateway) historyView(state *connection, identity protocol.FaceIdentity)
 		resultBlocks:        g.connectionHasFeature(state, protocol.FaceFeatureToolResultBlocks),
 		paging:              g.connectionHasFeature(state, protocol.FaceFeatureHistoryPaging),
 		thinking:            g.connectionHasFeature(state, protocol.FaceFeatureChatThinking),
+		abortRetention:      g.connectionHasFeature(state, protocol.FaceFeatureChatAbortRetention),
 		models:              g.connectionHasFeature(state, protocol.FaceFeatureModels),
 		chatUsage:           g.connectionHasFeature(state, protocol.FaceFeatureChatUsage),
 		projects:            g.connectionHasFeature(state, protocol.FaceFeatureProjects),
@@ -92,7 +94,7 @@ func (g *Gateway) fillSnapshotHistory(requestID string, snapshot protocol.Conver
 	if err != nil {
 		return protocol.ConversationSnapshot{}, err
 	}
-	messages, more, err := g.historyMessagePage(snapshot.ConversationID, 0, snapshotMessageLimit, faceHistoryBudget-size-messagePaginationBytes, view.thinking)
+	messages, more, err := g.historyMessagePage(snapshot.ConversationID, 0, snapshotMessageLimit, faceHistoryBudget-size-messagePaginationBytes, view)
 	if err != nil {
 		return protocol.ConversationSnapshot{}, err
 	}
@@ -103,11 +105,11 @@ func (g *Gateway) fillSnapshotHistory(requestID string, snapshot protocol.Conver
 	return snapshot, nil
 }
 
-func (g *Gateway) historyMessagePage(conversationID string, beforeSeq, limit, budget int, thinking bool) ([]protocol.FaceMessage, bool, error) {
+func (g *Gateway) historyMessagePage(conversationID string, beforeSeq, limit, budget int, view faceHistoryView) ([]protocol.FaceMessage, bool, error) {
 	messages := make([]protocol.FaceMessage, 0, limit)
 	var projectionErr error
-	more, err := g.store.VisitFaceMessagesBefore(conversationID, beforeSeq, limit, faceHistoryBudget+1, thinking, func(row store.Message) bool {
-		message := projectMessage(row)
+	more, err := g.store.VisitFaceMessagesBefore(conversationID, beforeSeq, limit, faceHistoryBudget+1, view.thinking, func(row store.Message) bool {
+		message := projectMessage(row, view.abortRetention)
 		size, err := historyJSONSize(message)
 		if err != nil {
 			projectionErr = err

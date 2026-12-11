@@ -479,6 +479,7 @@ func (s *Store) migrate() error {
 		{"sessions", "reasoning_effort", "TEXT NOT NULL DEFAULT ''"},
 		{"sessions", "context_window", "INTEGER NOT NULL DEFAULT 0"},
 		{"messages", "reasoning_content", "TEXT NOT NULL DEFAULT ''"},
+		{"messages", "aborted", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		if err := s.addColumnIfNotExists(column.table, column.name, column.definition); err != nil {
 			return fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)

@@ -170,7 +170,9 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize request: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+"/v1/messages", bytes.NewReader(jsonBytes))
+	streamCtx, watchdog := newStreamIdleWatchdog(ctx, resolveStreamIdleTimeout(ctx, req))
+	defer watchdog.Stop()
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, p.BaseURL+"/v1/messages", bytes.NewReader(jsonBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
@@ -180,7 +182,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 	httpReq.Header.Set("anthropic-version", "2023-06-01")
 	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
+		return nil, watchdog.WrapErr(fmt.Errorf("HTTP request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -191,7 +193,6 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 	result := &LLMResponse{}
 	tools := make(map[int]*anthropicStreamToolBuilder)
 	thoughts := make(map[int]*anthropicThoughtBuilder)
-	stopped := false
 	var usage anthropicUsage
 	err = decodeSSE(resp.Body, func(raw sseEvent) error {
 		var event anthropicStreamEvent
@@ -205,6 +206,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 		case "message_start":
 			if event.Message != nil && event.Message.Usage != nil {
 				usage = *event.Message.Usage
+				watchdog.Touch()
 			}
 		case "content_block_start":
 			if event.ContentBlock == nil {
@@ -214,7 +216,13 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 				builder := &anthropicThoughtBuilder{redacted: event.ContentBlock.Data}
 				thoughts[event.Index] = builder
 				builder.signature.WriteString(event.ContentBlock.Signature)
+				if event.ContentBlock.Data != "" || event.ContentBlock.Signature != "" {
+					watchdog.Touch()
+				}
 				if event.ContentBlock.Thinking != nil {
+					if *event.ContentBlock.Thinking != "" {
+						watchdog.Touch()
+					}
 					builder.text.WriteString(*event.ContentBlock.Thinking)
 					return emitDelta(callbacks.OnThinking, *event.ContentBlock.Thinking)
 				}
@@ -223,6 +231,7 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 			if event.ContentBlock.Type != "tool_use" {
 				return nil
 			}
+			watchdog.Touch()
 			builder := &anthropicStreamToolBuilder{id: event.ContentBlock.ID, name: event.ContentBlock.Name}
 			if len(event.ContentBlock.Input) > 0 {
 				encoded, err := json.Marshal(event.ContentBlock.Input)
@@ -241,11 +250,15 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 				if event.Delta.Text == "" {
 					return nil
 				}
+				watchdog.Touch()
 				if err := emitDelta(callbacks.OnText, event.Delta.Text); err != nil {
 					return err
 				}
 				result.Content += event.Delta.Text
 			case "thinking_delta", "signature_delta":
+				if event.Delta.Thinking != "" || event.Delta.Signature != "" {
+					watchdog.Touch()
+				}
 				builder := thoughts[event.Index]
 				if builder == nil {
 					builder = &anthropicThoughtBuilder{}
@@ -255,6 +268,9 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 				builder.signature.WriteString(event.Delta.Signature)
 				return emitDelta(callbacks.OnThinking, event.Delta.Thinking)
 			case "input_json_delta":
+				if event.Delta.PartialJSON != "" {
+					watchdog.Touch()
+				}
 				builder := tools[event.Index]
 				if builder == nil {
 					return fmt.Errorf("tool input delta for unknown block %d", event.Index)
@@ -268,22 +284,24 @@ func (p *anthropicProvider) ChatStreamWithCallbacks(ctx context.Context, req *LL
 		case "message_delta":
 			if event.Delta != nil && event.Delta.StopReason != "" {
 				result.FinishReason = normalizeFinishReason(event.Delta.StopReason)
+				watchdog.Touch()
 			}
 			if event.Usage != nil {
 				usage.mergeDelta(*event.Usage)
+				watchdog.Touch()
 			}
 		case "message_stop":
-			stopped = true
+			return errSSETerminal
 		case "error":
 			return fmt.Errorf("Anthropic stream returned an error")
 		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = fmt.Errorf("Anthropic stream ended before message_stop")
 	}
-	if !stopped {
-		return nil, fmt.Errorf("Anthropic stream ended before message_stop")
+	if err != errSSETerminal {
+		return nil, watchdog.WrapErr(err)
 	}
 	indices := make([]int, 0, len(tools))
 	for index := range tools {

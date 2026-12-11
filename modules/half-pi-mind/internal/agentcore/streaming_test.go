@@ -113,8 +113,13 @@ func TestChatDoesNotCompleteOrPersistPartialProviderResponse(t *testing.T) {
 				t.Fatalf("partial lifecycle = deltas %v completed %t", deltas, completed)
 			}
 			messages, _ := db.GetMessages("partial-session")
-			if len(messages) != 1 || messages[0].Role != "user" {
-				t.Fatalf("partial assistant response was persisted: %#v", messages)
+			if errors.Is(test.err, context.Canceled) {
+				if len(messages) != 2 || messages[0].Role != "user" || messages[1].Role != "assistant" ||
+					messages[1].Content != "partial" || !messages[1].Aborted {
+					t.Fatalf("cancelled partial assistant response was not retained properly: %#v", messages)
+				}
+			} else if len(messages) != 1 || messages[0].Role != "user" {
+				t.Fatalf("partial assistant response was persisted on provider error: %#v", messages)
 			}
 		})
 	}

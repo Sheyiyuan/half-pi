@@ -6,6 +6,7 @@ package llm
 import (
 	"context"
 	"strings"
+	"time"
 )
 
 // Role 表示对话中的参与者角色。
@@ -38,6 +39,7 @@ type Message struct {
 	ToolID             string            // 当 Role == RoleTool 时设置
 	ToolCalls          []ToolCall        // 当 Role == RoleAssistant 且 LLM 返回了工具调用时设置
 	CompactProjection  string            // 仅用于本地 Compact 来源投影，不发送给 provider
+	Aborted            bool              `json:"-"` // 仅用于本地持久化与中断恢复展示，不发送给 provider
 }
 
 // ReasoningBlock 保留提供商签名绑定的单个思考块。
@@ -74,6 +76,8 @@ type LLMRequest struct {
 	MaxTokens       int
 	// ResponseByteLimit 只在本地限制成功 HTTP 响应体，不序列化给 provider。
 	ResponseByteLimit int64
+	// StreamIdleTimeout 只在本地限制流式响应空闲超时，0 时使用上下文覆盖或 DefaultStreamIdleTimeout。
+	StreamIdleTimeout time.Duration
 }
 
 // LLMResponse 是内部响应格式。

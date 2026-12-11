@@ -120,6 +120,7 @@ func TestCapabilitiesRequestAdvertisesRevisionFourOptions(t *testing.T) {
 		protocol.FaceFeatureRunProgress, protocol.FaceFeatureMessagePaging,
 		protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 		protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
+		protocol.FaceFeatureChatAbortRetention, protocol.FaceFeatureHandSandbox,
 		protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks,
 		protocol.FaceFeatureTaskResults,
 	}

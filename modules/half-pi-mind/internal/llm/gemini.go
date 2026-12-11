@@ -155,8 +155,10 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize request: %w", err)
 	}
+	streamCtx, watchdog := newStreamIdleWatchdog(ctx, resolveStreamIdleTimeout(ctx, req))
+	defer watchdog.Stop()
 	url := fmt.Sprintf("%s/models/%s:streamGenerateContent?alt=sse", p.BaseURL, url.PathEscape(p.Model))
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(jsonBytes))
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, url, bytes.NewReader(jsonBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
@@ -165,7 +167,7 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 	httpReq.Header.Set("x-goog-api-key", p.APIKey)
 	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
+		return nil, watchdog.WrapErr(fmt.Errorf("HTTP request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -179,33 +181,44 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 	gotCandidate := false
 	err = decodeSSE(resp.Body, func(event sseEvent) error {
 		if event.Data == "[DONE]" {
+			watchdog.Touch()
 			return nil
 		}
 		var chunk geminiResponse
 		if err := json.Unmarshal([]byte(event.Data), &chunk); err != nil {
 			return fmt.Errorf("failed to parse stream JSON: %w", err)
 		}
+		progressed := false
 		if chunk.UsageMetadata != nil {
 			result.Usage = Usage{
 				InputTokens:     chunk.UsageMetadata.PromptTokenCount,
 				CacheReadTokens: chunk.UsageMetadata.CachedContentTokenCount,
 				OutputTokens:    chunk.UsageMetadata.CandidatesTokenCount,
 			}
+			progressed = true
 		}
 		if len(chunk.Candidates) == 0 {
+			if progressed {
+				watchdog.Touch()
+			}
 			return nil
 		}
 		gotCandidate = true
 		if chunk.Candidates[0].FinishReason != "" {
 			result.FinishReason = normalizeFinishReason(chunk.Candidates[0].FinishReason)
+			progressed = true
 		}
 		for _, part := range chunk.Candidates[0].Content.Parts {
 			if part.Thought {
+				if part.Text != "" {
+					progressed = true
+				}
 				reasoning.WriteString(part.Text)
 				if err := emitDelta(callbacks.OnThinking, part.Text); err != nil {
 					return err
 				}
 			} else if part.Text != "" {
+				progressed = true
 				if err := emitDelta(callbacks.OnText, part.Text); err != nil {
 					return err
 				}
@@ -214,6 +227,7 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 			if part.FunctionCall == nil {
 				continue
 			}
+			progressed = true
 			args := "{}"
 			if part.FunctionCall.Args != nil {
 				encoded, err := json.Marshal(part.FunctionCall.Args)
@@ -240,13 +254,16 @@ func (p *geminiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 			seenTools[key] = call
 			result.ToolCalls = append(result.ToolCalls, call)
 		}
+		if progressed {
+			watchdog.Touch()
+		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, watchdog.WrapErr(err)
 	}
 	if !gotCandidate {
-		return nil, fmt.Errorf("Gemini stream contains no candidates")
+		return nil, watchdog.WrapErr(fmt.Errorf("Gemini stream contains no candidates"))
 	}
 	result.ReasoningContent = reasoning.String()
 	return result, nil

@@ -102,6 +102,62 @@ func TestFaceHandsManageFeatureAndScopeGating(t *testing.T) {
 	}
 }
 
+func TestFaceHandsManageRechecksPrincipalBeforeMutation(t *testing.T) {
+	for _, change := range []string{"scope downgraded", "credential replaced"} {
+		t.Run(change, func(t *testing.T) {
+			fixture := newGatewayFixture(t, 32)
+			mgmt := management.New(fixture.store, fixture.hub, management.Runtime{})
+			fixture.gateway.SetManagementService(mgmt)
+			identity := registerTestChatIdentity(t, fixture, "hand-operator", protocol.FaceScopeHandsManage)
+			state := newGatewayTestConnection(32, identity)
+			dispatch := func(typ string, body any) {
+				t.Helper()
+				fixture.gateway.handleCommand(state, identity, commandEnvelope(t, typ, body))
+			}
+			dispatch(protocol.TypeFaceCapabilitiesGet, protocol.FaceCapabilitiesGet{
+				RequestID:      "cap",
+				AcceptFeatures: []string{string(protocol.FaceFeatureHandsManage)},
+			})
+			_ = modelCommandResult[protocol.FaceCapabilitiesResult](t, state, protocol.FaceOperationCapabilitiesGet, "")
+
+			localMeta := management.RequestMeta{RequestID: "local-hand-add", Source: management.SourceIPC, Actor: "test"}
+			hand, err := mgmt.AddHand(localMeta, "original-hand")
+			if err != nil {
+				t.Fatal(err)
+			}
+			localMeta.RequestID = "local-face-change"
+			switch change {
+			case "scope downgraded":
+				if _, err := mgmt.UpdateFace(localMeta, "id", identity.ID, []protocol.FaceScope{protocol.FaceScopeHandsRead}); err != nil {
+					t.Fatal(err)
+				}
+			case "credential replaced":
+				if _, err := mgmt.RemoveFace(localMeta, "id", identity.ID); err != nil {
+					t.Fatal(err)
+				}
+				localMeta.RequestID = "local-face-replacement"
+				if _, err := mgmt.AddFace(localMeta, identity.Label, identity.Scopes); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			// 模拟网关先前已通过 scope 检查、随后等待管理写入的请求。
+			dispatch(protocol.TypeFaceHandAdd, protocol.FaceHandAdd{RequestID: "stale-add", Label: "new-hand"})
+			if got := nextPayload[protocol.FaceError](t, state, protocol.TypeFaceError); got.Code != protocol.FaceErrorForbidden {
+				t.Fatalf("stale add error = %+v, want forbidden", got)
+			}
+			dispatch(protocol.TypeFaceHandRemove, protocol.FaceHandRemove{RequestID: "stale-remove", ID: hand.ID})
+			if got := nextPayload[protocol.FaceError](t, state, protocol.TypeFaceError); got.Code != protocol.FaceErrorForbidden {
+				t.Fatalf("stale remove error = %+v, want forbidden", got)
+			}
+			creds, err := mgmt.ListHands()
+			if err != nil || len(creds) != 1 || creds[0].ID != hand.ID {
+				t.Fatalf("Hands after stale mutations = %+v, %v", creds, err)
+			}
+		})
+	}
+}
+
 func TestFaceHandsManageLifecycleErrorsDisconnectAndAudit(t *testing.T) {
 	fixture := newGatewayFixture(t, 32)
 	mgmt := management.New(fixture.store, fixture.hub, management.Runtime{

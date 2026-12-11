@@ -248,7 +248,7 @@ func (g *Gateway) runChat(record *requestRecord, actor *conversation.Actor, cont
 		err = closeErr
 	}
 	result := chatResult(record, reply, err)
-	result, waiters, completed, commitErr := g.chats.completeChat(record, boundedChatResult(result), func(finalResult protocol.FaceResult) {
+	result, waiters, completed, commitErr := g.chats.completeChat(record, boundedChatResult(result), err, func(finalResult protocol.FaceResult) {
 		g.publishChatStreamEnd(streamEndLocked(record, finalResult), record.thinkingChunks)
 		finalResult.RequestID = chatID
 		eventType, message, level, data := chatTerminalEvent(finalResult)
@@ -290,12 +290,17 @@ func chatResult(record *requestRecord, reply string, err error) protocol.FaceRes
 	if err == nil {
 		return result
 	}
+	if errors.Is(err, agentcore.ErrAbortedHistoryWrite) {
+		result.Status, result.ErrorCode, result.Error = protocol.FaceResultFailed, protocol.FaceErrorInternal, "Chat interruption could not be saved"
+		result.Content = ""
+		return result
+	}
 	if errors.Is(err, context.Canceled) {
 		result.Status, result.ErrorCode, result.Error = protocol.FaceResultCancelled, protocol.FaceErrorCancelled, "Chat was cancelled"
 		result.Content = ""
 		return result
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, llm.ErrStreamIdleTimeout) {
 		result.Status, result.ErrorCode, result.Error = protocol.FaceResultTimedOut, protocol.FaceErrorTimeout, "Chat timed out"
 		result.Content = ""
 		return result

@@ -45,9 +45,13 @@ func (s *Store) FaceIdentityByLabel(label string) (*protocol.FaceIdentity, error
 	if err := validateCredentialLabel(label); err != nil {
 		return nil, nil
 	}
+	return scanFaceIdentity(s.db.QueryRow(`SELECT id, label, scopes FROM face_tokens WHERE label = ?`, label))
+}
+
+func scanFaceIdentity(row *sql.Row) (*protocol.FaceIdentity, error) {
 	var id int64
 	var storedLabel, scopesJSON string
-	err := s.db.QueryRow(`SELECT id, label, scopes FROM face_tokens WHERE label = ?`, label).Scan(&id, &storedLabel, &scopesJSON)
+	err := row.Scan(&id, &storedLabel, &scopesJSON)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

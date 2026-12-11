@@ -134,6 +134,7 @@ message RunResult {
   string task_id = 6;
   string task_status = 7;
   repeated ResultBlock blocks = 8;
+  string progress_digest = 9;
 }
 
 message RunCancel {

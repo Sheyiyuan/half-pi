@@ -104,7 +104,7 @@ type chatOutputPage struct {
 type chatToolOutputState struct {
 	callSeq              int
 	pages                map[int]chatOutputPage
-	loopNotices          map[int]bool
+	loopNotices          map[int]string
 	expanded             bool
 	expandedTaskEvidence bool
 }
@@ -117,7 +117,7 @@ func (c *Core) withToolOutputState(ctx context.Context) context.Context {
 	c.stateMu.RUnlock()
 	ctx = tooloutput.WithStore(ctx, db, conversation, group)
 	return context.WithValue(ctx, chatToolOutputStateKey{}, &chatToolOutputState{
-		pages: make(map[int]chatOutputPage), loopNotices: make(map[int]bool),
+		pages: make(map[int]chatOutputPage), loopNotices: make(map[int]string),
 	})
 }
 
@@ -167,8 +167,8 @@ func (c *Core) recallOutputPages(ctx context.Context, messages []llm.Message) []
 				}
 			}
 		}
-		if state.loopNotices[callSeq] {
-			msg.Content += doomLoopNotice
+		if notice := state.loopNotices[callSeq]; notice != "" {
+			msg.Content += notice
 		}
 		callSeq--
 	}
@@ -307,8 +307,13 @@ func (b *toolOutputBudget) spillPreview(toolID string, evidence *store.ToolOutpu
 }
 
 func (c *Core) saveToolBatch(ctx context.Context, batch []llm.Message, evidence map[int]*pendingToolOutput) error {
-	pending := c.prepareToolBatchPending(ctx, batch)
-	err := c.saveSessionLockedWithCheckpoint(batch, pending, "", "", evidence)
+	save := func(evidence map[int]*pendingToolOutput) error {
+		if batch[0].Aborted {
+			return c.saveReplyBatchLocked(ctx, batch, evidence)
+		}
+		return c.saveSessionLockedWithCheckpoint(batch, c.prepareToolBatchPending(ctx, batch), "", "", evidence)
+	}
+	err := save(evidence)
 	if !errors.Is(err, store.ErrToolOutputWrite) {
 		return err
 	}
@@ -318,5 +323,5 @@ func (c *Core) saveToolBatch(ctx context.Context, batch []llm.Message, evidence 
 		message.CompactProjection = compact.ProjectToolResultInCatalog(c.Catalog(), output.tool, output.fallback, message.Content, "")
 	}
 	// 第一次事务没有生效。降级只重新提交历史，工具本身已经有终态。
-	return c.saveSessionLockedWithCheckpoint(batch, c.prepareToolBatchPending(ctx, batch), "", "", nil)
+	return save(nil)
 }

@@ -196,7 +196,9 @@ func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 	if err != nil {
 		return nil, fmt.Errorf("failed to serialize request: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.BaseURL+"/chat/completions", bytes.NewReader(jsonBytes))
+	streamCtx, watchdog := newStreamIdleWatchdog(ctx, resolveStreamIdleTimeout(ctx, req))
+	defer watchdog.Stop()
+	httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, p.BaseURL+"/chat/completions", bytes.NewReader(jsonBytes))
 	if err != nil {
 		return nil, fmt.Errorf("failed to create HTTP request: %w", err)
 	}
@@ -205,7 +207,7 @@ func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 	httpReq.Header.Set("Authorization", "Bearer "+p.APIKey)
 	resp, err := providerHTTPClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
+		return nil, watchdog.WrapErr(fmt.Errorf("HTTP request failed: %w", err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -216,35 +218,43 @@ func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 	result := &LLMResponse{}
 	tools := make(map[int]*openaiStreamToolBuilder)
 	var reasoning strings.Builder
-	done := false
 	err = decodeSSE(resp.Body, func(event sseEvent) error {
 		if event.Data == "[DONE]" {
-			done = true
-			return nil
+			return errSSETerminal
 		}
 		var chunk openaiStreamResponse
 		if err := json.Unmarshal([]byte(event.Data), &chunk); err != nil {
 			return fmt.Errorf("failed to parse stream JSON: %w", err)
 		}
+		progressed := false
 		if chunk.Usage != nil {
 			result.Usage = openaiUsageToUsage(chunk.Usage)
+			progressed = true
 		}
 		for _, choice := range chunk.Choices {
 			if choice.FinishReason != "" {
 				result.FinishReason = normalizeFinishReason(choice.FinishReason)
+				progressed = true
 			}
 			thought := cmp.Or(choice.Delta.ReasoningContent, choice.Delta.Reasoning)
+			if thought != "" {
+				progressed = true
+			}
 			if err := emitDelta(callbacks.OnThinking, thought); err != nil {
 				return err
 			}
 			reasoning.WriteString(thought)
 			if choice.Delta.Content != "" {
+				progressed = true
 				if err := emitDelta(callbacks.OnText, choice.Delta.Content); err != nil {
 					return err
 				}
 				result.Content += choice.Delta.Content
 			}
 			for _, fragment := range choice.Delta.ToolCalls {
+				if fragment.ID != "" || fragment.Function.Name != "" || fragment.Function.Arguments != "" {
+					progressed = true
+				}
 				builder := tools[fragment.Index]
 				if builder == nil {
 					builder = &openaiStreamToolBuilder{}
@@ -263,13 +273,16 @@ func (p *openaiProvider) ChatStreamWithCallbacks(ctx context.Context, req *LLMRe
 				}
 			}
 		}
+		if progressed {
+			watchdog.Touch()
+		}
 		return nil
 	})
-	if err != nil {
-		return nil, err
+	if err == nil {
+		err = fmt.Errorf("OpenAI stream ended before [DONE]")
 	}
-	if !done {
-		return nil, fmt.Errorf("OpenAI stream ended before [DONE]")
+	if err != errSSETerminal {
+		return nil, watchdog.WrapErr(err)
 	}
 	indices := make([]int, 0, len(tools))
 	for index := range tools {

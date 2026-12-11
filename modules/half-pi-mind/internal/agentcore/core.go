@@ -40,8 +40,9 @@ type Core struct {
 	store                    *store.Store
 	sessionID                string
 	Debug                    bool
-	MaxToolSteps             int    // Chat 的工具步骤上限，0 表示不限。
-	Mode                     string // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
+	MaxToolSteps             int            // Chat 的工具步骤上限，0 表示不限。
+	DoomLoop                 DoomLoopConfig // 单轮工具循环重复检测配置，零值使用默认阈值。
+	Mode                     string         // "strict" | "normal" | "review" | "yolo"（trust/ai_review 为兼容别名）
 	approver                 Approver
 	allowLocalTools          *bool
 	requireExplicitLocal     bool
@@ -500,6 +501,7 @@ func (c *Core) executeToolWithMeta(ctx context.Context, name string, args json.R
 	blocks, observations := executor.StripInternalBlocks(result.Blocks)
 	toolResult := &executor.ToolResult{
 		Data: result.Data, Blocks: blocks, CompactReason: result.CompactProjection.ReasonCategory,
+		ProgressDigest:    result.ProgressDigest,
 		CompactFacts:      append([]executor.CompactFact(nil), result.CompactProjection.CandidateFacts...),
 		CompactProjection: result.CompactProjection,
 	}

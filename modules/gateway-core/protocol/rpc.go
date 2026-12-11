@@ -109,14 +109,15 @@ type RPCProgress struct {
 
 // RPCResult 是 Hand 执行工具后的最终返回。
 type RPCResult struct {
-	RunID      string            `json:"run_id"`
-	Success    bool              `json:"success"`
-	Output     string            `json:"output,omitempty"`
-	Error      string            `json:"error,omitempty"`
-	Truncated  bool              `json:"truncated,omitempty"`
-	TaskID     string            `json:"task_id,omitempty"`
-	TaskStatus TaskStatus        `json:"task_status,omitempty"`
-	Blocks     []ToolResultBlock `json:"blocks,omitempty"`
+	RunID          string            `json:"run_id"`
+	Success        bool              `json:"success"`
+	Output         string            `json:"output,omitempty"`
+	Error          string            `json:"error,omitempty"`
+	Truncated      bool              `json:"truncated,omitempty"`
+	TaskID         string            `json:"task_id,omitempty"`
+	TaskStatus     TaskStatus        `json:"task_status,omitempty"`
+	Blocks         []ToolResultBlock `json:"blocks,omitempty"`
+	ProgressDigest string            `json:"progress_digest,omitempty"`
 }
 
 // RPCCancel 请求 Hand 取消指定 run。
@@ -297,6 +298,12 @@ func ValidateRPCProgress(msg RPCProgress) error {
 func ValidateRPCResult(msg RPCResult) error {
 	if msg.RunID == "" {
 		return fmt.Errorf("run_id is required")
+	}
+	if msg.ProgressDigest != "" {
+		encoded, ok := strings.CutPrefix(msg.ProgressDigest, "sha256:")
+		if _, err := hex.DecodeString(encoded); !ok || len(encoded) != sha256.Size*2 || err != nil {
+			return fmt.Errorf("invalid progress_digest")
+		}
 	}
 	if (msg.TaskID == "") != (msg.TaskStatus == "") {
 		return fmt.Errorf("task_id and task_status must be provided together")

@@ -109,6 +109,29 @@ func TestSnapshotToolHistoryReplacesToolMessageInSequence(t *testing.T) {
 	}
 }
 
+func TestSnapshotRendersInterruptedAssistantMessage(t *testing.T) {
+	model, _ := readyModel(t)
+	conversationID := "conversation-1"
+	model.activeID = conversationID
+	model.localDraft = nil
+	model.conversations[conversationID] = newConversation(conversationID)
+	model.pending["snapshot-request"] = pendingRequest{
+		Operation: protocol.FaceOperationConversationSnapshot, ConversationID: conversationID,
+	}
+	snapshot := validSnapshot(conversationID)
+	snapshot.Messages = []protocol.FaceMessage{
+		{ID: 1, Role: "assistant", Content: "retained partial", Aborted: true, Seq: 1},
+		{ID: 2, Role: "assistant", Content: "complete reply", Seq: 2},
+		{ID: 3, Role: "assistant", Aborted: true, Seq: 3},
+	}
+	model.applySnapshotResponse(protocol.FaceSnapshot{RequestID: "snapshot-request", Snapshot: snapshot})
+	rendered := ansi.Strip(model.renderChatContent(model.activeConversation(), 100))
+	if strings.Count(rendered, "ASSISTANT (INTERRUPTED)") != 2 || !strings.Contains(rendered, "retained partial") ||
+		!strings.Contains(rendered, "ASSISTANT\n\n  complete reply") {
+		t.Fatalf("rendered snapshot = %q", rendered)
+	}
+}
+
 func TestDeltaGapRecoveryAndTerminalReconciliation(t *testing.T) {
 	model, connection := readyModel(t)
 	model.localDraft = nil

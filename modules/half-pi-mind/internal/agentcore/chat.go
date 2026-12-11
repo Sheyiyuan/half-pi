@@ -2,11 +2,12 @@ package agentcore
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -22,17 +23,10 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/tooloutput"
 )
 
-const (
-	doomLoopRepeats = 4
-	doomLoopNotice  = "\n[notice: identical tool call and result repeated multiple times; try a different approach or summarize findings for the user.]"
-)
+const doomLoopNoticeReserve = "\n[doom_loop_guard: warning (generic_repeat, repeat=999) — tool \"placeholder_tool_name\" is repeating without observable progress; change strategy or summarize findings for the user.]"
 
-type toolStepSignature struct {
-	name         string
-	argsDigest   [sha256.Size]byte
-	success      bool
-	resultDigest [sha256.Size]byte
-}
+// ErrAbortedHistoryWrite 表示无法保存已中断回复或其工具结果。
+var ErrAbortedHistoryWrite = errors.New("save interrupted reply")
 
 func toolsToDefs(tools []executor.Tool) []llm.ToolDef {
 	var defs []llm.ToolDef
@@ -99,8 +93,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 	traceMeta := c.newChatMeta(ctx)
 	c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseChatReceived, corelifecycle.RedactedEvent{})
 	defer func() {
+		outcome := lifecycleOutcome(ctx, err)
+		if errors.Is(err, ErrAbortedHistoryWrite) {
+			outcome = corelifecycle.OutcomeFailed
+		}
 		c.publishLifecycle(ctx, traceMeta, corelifecycle.PhaseChatFinished, corelifecycle.RedactedEvent{
-			Outcome: lifecycleOutcome(ctx, err),
+			Outcome: outcome,
 		})
 	}()
 
@@ -127,8 +125,7 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		return "", err
 	}
 
-	var previous toolStepSignature
-	var repeats int
+	loopGuard := newDoomLoopGuard(c.DoomLoop)
 	for step := 0; ; step++ {
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -196,11 +193,29 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			return "", err
 		}
 
+		var streamMu sync.Mutex
 		var streamed strings.Builder
 		var thinking strings.Builder
 		thinkingFull := false
+		streamFrozen := false
+		freezeStream := func() (string, string) {
+			streamMu.Lock()
+			defer streamMu.Unlock()
+			streamFrozen = true
+			return streamed.String(), thinking.String()
+		}
 		resp, callErr := llm.ChatWithCallbacks(ctx, provider, req, llm.StreamCallbacks{OnThinking: func(delta string) error {
+			streamMu.Lock()
+			if streamFrozen || ctx.Err() != nil {
+				streamFrozen = true
+				streamMu.Unlock()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return context.Canceled
+			}
 			if thinkingFull {
+				streamMu.Unlock()
 				return nil
 			}
 			remaining := protocol.MaxFaceReasoningBytes - thinking.Len()
@@ -211,33 +226,67 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				}
 				delta = delta[:remaining]
 			}
-			thinking.WriteString(delta)
+			streamMu.Unlock()
 			if delta != "" && !buffered && transport.ThinkingDelta != nil {
-				return transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: delta})
+				if err := transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: delta}); err != nil {
+					streamMu.Lock()
+					streamFrozen = true
+					streamMu.Unlock()
+					return err
+				}
 			}
+			streamMu.Lock()
+			if !streamFrozen {
+				thinking.WriteString(delta)
+			}
+			streamMu.Unlock()
 			return nil
 		}, OnText: func(delta string) error {
-			streamed.WriteString(delta)
+			streamMu.Lock()
+			if streamFrozen || ctx.Err() != nil {
+				streamFrozen = true
+				streamMu.Unlock()
+				if err := ctx.Err(); err != nil {
+					return err
+				}
+				return context.Canceled
+			}
+			streamMu.Unlock()
+			if !buffered && transport.TextDelta != nil {
+				if err := transport.TextDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: delta}); err != nil {
+					streamMu.Lock()
+					streamFrozen = true
+					streamMu.Unlock()
+					return err
+				}
+			}
+			streamMu.Lock()
+			if !streamFrozen {
+				streamed.WriteString(delta)
+			}
+			streamMu.Unlock()
 			c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelDelta, corelifecycle.RedactedEvent{
 				OutputLength: len(delta), ProviderID: providerID, ModelID: modelID,
 				Sensitive: map[string]any{"delta": delta},
 			})
-			if !buffered && transport.TextDelta != nil {
-				return transport.TextDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: delta})
-			}
 			return nil
 		}})
+		streamedText, thinkingText := freezeStream()
+		var deliveredText, deliveredThinking string
+		if !buffered {
+			deliveredText, deliveredThinking = streamedText, thinkingText
+		}
 		if callErr != nil {
 			c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelFailed, corelifecycle.RedactedEvent{
 				Outcome: lifecycleOutcome(ctx, callErr), ReasonCode: "provider_error",
 			})
 			err = fmt.Errorf("LLM call failed: %w", callErr)
-			return "", err
+			return "", c.retainAbortedPartialLocked(ctx, err, requestID, deliveredText, deliveredThinking)
 		}
 		if err := ctx.Err(); err != nil {
-			return "", err
+			return "", c.retainAbortedPartialLocked(ctx, err, requestID, deliveredText, deliveredThinking)
 		}
-		if resp == nil || streamed.String() != resp.Content {
+		if resp == nil || streamedText != resp.Content {
 			err = fmt.Errorf("LLM stream content mismatch")
 			c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseModelFailed, corelifecycle.RedactedEvent{
 				Outcome: corelifecycle.OutcomeFailed, ReasonCode: "stream_mismatch",
@@ -259,10 +308,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			})
 			return "", err
 		}
-		content, reasoningView, deliveryErr := c.prepareAssistantDelivery(ctx, modelMeta, resp.Content, thinking.String())
+		content, reasoningView, deliveryErr := c.prepareAssistantDelivery(ctx, modelMeta, resp.Content, thinkingText)
 		if deliveryErr != nil {
-			err = deliveryErr
-			return "", err
+			return "", c.retainAbortedPartialLocked(ctx, deliveryErr, requestID, deliveredText, deliveredThinking)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", c.retainAbortedPartialLocked(ctx, err, requestID, deliveredText, deliveredThinking)
 		}
 		resp.Content = content
 		assistantMsg := llm.Message{
@@ -272,12 +323,12 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		var outputBudget *toolOutputBudget
 		if len(resp.ToolCalls) > 0 {
 			notice := ""
-			if len(resp.ToolCalls) == 1 && repeats == doomLoopRepeats-1 {
-				notice = doomLoopNotice
+			if loopGuard.mayWarnNext() {
+				notice = doomLoopNoticeReserve
 			}
 			outputBudget, err = c.newToolOutputBudget(ctx, preflight, resp.Usage, assistantMsg, notice)
 			if err != nil {
-				return "", err
+				return "", c.retainAbortedPartialLocked(ctx, err, requestID, deliveredText, deliveredThinking)
 			}
 		}
 		var pendingSteers []SteerMessage
@@ -301,23 +352,37 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				c.retainTurnReasoning(turnReasoning, assistantMsg, resp, 1)
 			}
 		}
-		if buffered && transport.ThinkingDelta != nil && reasoningView != "" {
-			if callbackErr := transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: reasoningView}); callbackErr != nil {
-				return "", callbackErr
+		retainUncommittedReply := func(err error) error {
+			if len(resp.ToolCalls) == 0 {
+				return err
 			}
+			return c.retainAbortedPartialLocked(ctx, err, requestID, deliveredText, deliveredThinking)
 		}
-		if buffered && transport.TextDelta != nil && content != "" {
-			if callbackErr := transport.TextDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: content}); callbackErr != nil {
-				err = callbackErr
-				return "", err
+		if buffered {
+			if err := ctx.Err(); err != nil {
+				return "", retainUncommittedReply(err)
 			}
+			if transport.ThinkingDelta != nil && reasoningView != "" {
+				if callbackErr := transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: reasoningView}); callbackErr != nil {
+					return "", retainUncommittedReply(callbackErr)
+				}
+			}
+			deliveredThinking = reasoningView
+			if err := ctx.Err(); err != nil {
+				return "", retainUncommittedReply(err)
+			}
+			if transport.TextDelta != nil && content != "" {
+				if callbackErr := transport.TextDelta(ChatTextDelta{ResponseIndex: responseIndex, Delta: content}); callbackErr != nil {
+					return "", retainUncommittedReply(callbackErr)
+				}
+			}
+			deliveredText = content
 		}
 		if transport.ResponseCompleted != nil {
 			if callbackErr := transport.ResponseCompleted(ChatResponse{
 				ResponseIndex: responseIndex, Content: content, HasToolCalls: len(resp.ToolCalls) > 0,
 			}); callbackErr != nil {
-				err = fmt.Errorf("complete LLM stream response: %w", callbackErr)
-				return "", err
+				return "", retainUncommittedReply(fmt.Errorf("complete LLM stream response: %w", callbackErr))
 			}
 		}
 		c.publishLifecycle(ctx, modelMeta, corelifecycle.PhaseAssistantDelivered, corelifecycle.RedactedEvent{
@@ -333,21 +398,63 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 			if err != nil {
 				return "", err
 			}
-			repeats, previous = 0, toolStepSignature{}
+			loopGuard.Reset()
 			continue
-		}
-		if len(resp.ToolCalls) != 1 {
-			repeats = 0
 		}
 		batch := make([]llm.Message, 1, 1+len(resp.ToolCalls))
 		batch[0] = assistantMsg
 		evidence := make(map[int]*pendingToolOutput)
-		for _, call := range resp.ToolCalls {
+		for callIdx, call := range resp.ToolCalls {
 			if err := ctx.Err(); err != nil {
-				return "", err
+				return "", c.interruptToolBatchLocked(ctx, err, batch, evidence, deliveredText, deliveredThinking)
+			}
+			cleanArgs, forceApproval := c.prepareToolArgs(call.Name, call.Args)
+			preDecision := loopGuard.BeforeDispatch(call.Name, cleanArgs)
+			if preDecision.Action == doomLoopActionCircuitBreaker {
+				if len(batch) > 1 {
+					skipMsg := "tool call skipped: doom-loop circuit breaker triggered"
+					for _, skipped := range resp.ToolCalls[callIdx:] {
+						batch = append(batch, llm.Message{
+							Role: llm.RoleTool, ToolID: skipped.ID, Content: skipMsg, RequestID: requestID,
+						})
+					}
+					if err = c.saveToolBatch(ctx, batch, evidence); err != nil {
+						return "", err
+					}
+				}
+				summaryMeta := traceMeta.ChildMeta(corelifecycle.SourceMind).WithNode("mind")
+				summary, reasoning, deliveryErr := c.prepareAssistantDelivery(ctx, summaryMeta, doomLoopCircuitBreakerSummary(preDecision), "")
+				if deliveryErr != nil {
+					return "", deliveryErr
+				}
+				finalMsg := llm.Message{Role: llm.RoleAssistant, Content: summary, ReasoningContent: reasoning, RequestID: requestID}
+				if err = c.saveFinalReplyLocked(ctx, finalMsg); err != nil {
+					return "", err
+				}
+				if transport.ThinkingDelta != nil && reasoning != "" {
+					if callbackErr := transport.ThinkingDelta(ChatTextDelta{ResponseIndex: responseIndex + 1, Delta: reasoning}); callbackErr != nil {
+						return "", callbackErr
+					}
+				}
+				if transport.TextDelta != nil && summary != "" {
+					if callbackErr := transport.TextDelta(ChatTextDelta{ResponseIndex: responseIndex + 1, Delta: summary}); callbackErr != nil {
+						return "", callbackErr
+					}
+				}
+				if transport.ResponseCompleted != nil {
+					if callbackErr := transport.ResponseCompleted(ChatResponse{
+						ResponseIndex: responseIndex + 1, Content: summary, HasToolCalls: false,
+					}); callbackErr != nil {
+						return "", fmt.Errorf("complete LLM stream response: %w", callbackErr)
+					}
+				}
+				c.publishLifecycle(ctx, summaryMeta, corelifecycle.PhaseAssistantDelivered, corelifecycle.RedactedEvent{
+					OutputLength: len(summary), InputDigest: corelifecycle.HashString(summary),
+					ProviderID: providerID, ModelID: modelID, Sensitive: map[string]any{"content": summary},
+				})
+				return summary, nil
 			}
 			outputState.callSeq++
-			cleanArgs, forceApproval := c.prepareToolArgs(call.Name, call.Args)
 			if c.Debug {
 				c.publish(events.LevelDebug, events.TypeToolCall, fmt.Sprintf("%s(%s)", call.Name, corelifecycle.HashDigest(cleanArgs)))
 			}
@@ -371,19 +478,13 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 					transport.ToolProgress(ChatToolProgress{Tool: call.Name, Kind: progress.Kind, Data: progress.Data})
 				})
 			}
-			result := c.executeToolWithMeta(toolCtx, call.Name, cleanArgs, forceApproval, input, toolMeta)
-			if len(resp.ToolCalls) == 1 {
-				signature := toolStepSignature{
-					name: call.Name, argsDigest: sha256.Sum256(cleanArgs),
-					success: result.Success, resultDigest: sha256.Sum256([]byte(toolResultText(result))),
-				}
-				if signature != previous {
-					previous, repeats = signature, 0
-				}
-				repeats++
-				if repeats == doomLoopRepeats {
-					outputState.loopNotices[outputState.callSeq] = true
-					repeats = 0
+			var result *executor.ToolResult
+			if preDecision.Action == doomLoopActionCritical {
+				result = &executor.ToolResult{Success: false, Error: doomLoopCriticalError(preDecision)}
+			} else {
+				result = c.executeToolWithMeta(toolCtx, call.Name, cleanArgs, forceApproval, input, toolMeta)
+				if postDecision := loopGuard.AfterDispatch(call.Name, cleanArgs, result); postDecision.Action == doomLoopActionWarning {
+					outputState.loopNotices[outputState.callSeq] = doomLoopWarningNotice(postDecision)
 				}
 			}
 			output, artifact := outputBudget.project(toolCtx, call, result)
@@ -410,6 +511,9 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 				CompactProjection: compact.ProjectToolResultInCatalog(c.Catalog(), call.Name, result, output, ref),
 			})
 		}
+		if err := ctx.Err(); err != nil {
+			return "", c.interruptToolBatchLocked(ctx, err, batch, evidence, deliveredText, deliveredThinking)
+		}
 		if err = c.saveToolBatch(ctx, batch, evidence); err != nil {
 			return "", err
 		}
@@ -420,9 +524,51 @@ func (c *Core) ChatWithTransport(ctx context.Context, input string, transport Ch
 		}
 		if applied > 0 {
 			input = steeredInput
-			repeats, previous = 0, toolStepSignature{}
+			loopGuard.Reset()
 		}
 	}
+}
+
+func (c *Core) interruptToolBatchLocked(ctx context.Context, cause error, batch []llm.Message, evidence map[int]*pendingToolOutput, content, reasoning string) error {
+	assistant := &batch[0]
+	if len(batch) == 1 {
+		return c.retainAbortedPartialLocked(ctx, cause, assistant.RequestID, content, reasoning)
+	}
+	assistant.Aborted = errors.Is(cause, context.Canceled)
+	for _, skipped := range assistant.ToolCalls[len(batch)-1:] {
+		batch = append(batch, llm.Message{
+			Role: llm.RoleTool, ToolID: skipped.ID, RequestID: assistant.RequestID,
+			Content: "tool call cancelled before execution: " + cause.Error(),
+		})
+	}
+	if err := c.saveToolBatch(context.WithoutCancel(ctx), batch, evidence); err != nil {
+		return fmt.Errorf("%w: %w", ErrAbortedHistoryWrite, err)
+	}
+	return cause
+}
+
+func (c *Core) retainAbortedPartialLocked(ctx context.Context, cause error, requestID, content, reasoning string) error {
+	if !errors.Is(cause, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
+		return cause
+	}
+	if !errors.Is(cause, context.Canceled) {
+		cause = context.Canceled
+	}
+	if strings.TrimSpace(content) == "" && strings.TrimSpace(reasoning) == "" {
+		return cause
+	}
+	// 中断保留的半截回复绝不携带未配对的 ToolCalls，避免破坏后续轮次的消息顺序。
+	partial := llm.Message{
+		Role:             llm.RoleAssistant,
+		Content:          content,
+		ReasoningContent: reasoning,
+		RequestID:        requestID,
+		Aborted:          true,
+	}
+	if err := c.saveFinalReplyLocked(ctx, partial); err != nil {
+		return fmt.Errorf("%w: %w", ErrAbortedHistoryWrite, err)
+	}
+	return cause
 }
 
 func (c *Core) retainTurnReasoning(turnReasoning map[int]llm.Message, message llm.Message, response *llm.LLMResponse, batchSize int) {

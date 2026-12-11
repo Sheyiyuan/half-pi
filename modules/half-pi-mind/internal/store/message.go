@@ -26,6 +26,7 @@ type Message struct {
 	ToolID            string
 	ToolCalls         string
 	CompactProjection string
+	Aborted           bool
 	ToolOutput        *ToolOutput // 仅在追加时携带，与消息同事务写入。
 	Seq               int
 	CreatedAt         time.Time
@@ -43,7 +44,7 @@ func (s *Store) GetContextMessages(sessionID string) ([]Message, error) {
 
 func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error) {
 	rows, err := s.db.Query(
-		`SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, seq, created_at
+		`SELECT id, session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, `+reasoningColumn+`, aborted, seq, created_at
 		 FROM messages WHERE session_id = ? ORDER BY seq`, sessionID,
 	)
 	if err != nil {
@@ -54,10 +55,12 @@ func (s *Store) getMessages(sessionID, reasoningColumn string) ([]Message, error
 	var messages []Message
 	for rows.Next() {
 		var m Message
+		var aborted int
 		var ca string
-		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ContextBlocks, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &m.Seq, &ca); err != nil {
+		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &m.Content, &m.ContextBlocks, &m.RequestID, &m.ToolID, &m.ToolCalls, &m.CompactProjection, &m.ReasoningContent, &aborted, &m.Seq, &ca); err != nil {
 			return nil, fmt.Errorf("scan message: %w", err)
 		}
+		m.Aborted = aborted != 0
 		m.CreatedAt = parseTime(ca)
 		messages = append(messages, m)
 	}
@@ -99,16 +102,26 @@ func (s *Store) AppendMessagesWithCompactPending(sessionID string, expectedLastS
 	return s.appendMessages(sessionID, expectedLastSeq, messages, pendingID, requestedEvent, nil)
 }
 
-// AppendMessagesWithFaceChatReply 将最终 assistant 消息与 Face Chat 历史检查点一同提交。
+// AppendMessagesWithFaceChatReply 原子提交最终回复及其回执检查点，或中断回复及其取消终态。
 func (s *Store) AppendMessagesWithFaceChatReply(sessionID string, expectedLastSeq int, messages []Message, principalID, requestID string) error {
 	if len(messages) == 0 || principalID == "" || requestID == "" {
 		return fmt.Errorf("Face Chat history checkpoint requires a principal, request and final message")
 	}
-	final := messages[len(messages)-1]
-	if final.Role != "assistant" || final.RequestID == "" {
+	index := len(messages) - 1
+	for index > 0 && messages[index].Role == "tool" {
+		index--
+	}
+	final := messages[index]
+	if final.Role != "assistant" || final.RequestID == "" || (!final.Aborted && index != len(messages)-1) {
 		return fmt.Errorf("Face Chat history checkpoint does not match final message")
 	}
 	checkpoint := FaceChatReceipt{PrincipalID: principalID, RequestID: requestID, ChatID: final.RequestID, HistorySeq: final.Seq}
+	if final.Aborted {
+		checkpoint.ResultStatus = protocol.FaceResultCancelled
+		checkpoint.ResultCode = protocol.FaceErrorCancelled
+		checkpoint.ResultError = "Chat was cancelled"
+		checkpoint.CompletedAt = time.Now().UTC()
+	}
 	_, err := s.appendMessages(sessionID, expectedLastSeq, messages, "", LifecycleEvent{}, &checkpoint)
 	return err
 }
@@ -147,16 +160,20 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		return CompactPendingResult{}, fmt.Errorf("message sequence conflict: got %d, expected %d", lastSeq, expectedLastSeq)
 	}
 	stmt, err := tx.Prepare(`INSERT INTO messages
-		(session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, seq)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+		(session_id, role, content, context_blocks, request_id, tool_id, tool_calls, compact_projection, reasoning_content, aborted, seq)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return CompactPendingResult{}, fmt.Errorf("prepare append messages: %w", err)
 	}
 	defer stmt.Close()
 	outcomesSaved := false
 	for _, message := range messages {
+		aborted := 0
+		if message.Aborted {
+			aborted = 1
+		}
 		if _, err := stmt.Exec(sessionID, message.Role, message.Content, message.ContextBlocks, message.RequestID, message.ToolID,
-			message.ToolCalls, message.CompactProjection, boundedMessageReasoning(message), message.Seq); err != nil {
+			message.ToolCalls, message.CompactProjection, boundedMessageReasoning(message), aborted, message.Seq); err != nil {
 			return CompactPendingResult{}, fmt.Errorf("append message: %w", err)
 		}
 		if message.ToolOutput != nil {
@@ -172,11 +189,17 @@ func (s *Store) appendMessages(sessionID string, expectedLastSeq int, messages [
 		}
 	}
 	if chatReply != nil {
-		update, err := tx.Exec(`UPDATE face_chat_receipts SET history_seq = ?
+		var completedAt int64
+		if !chatReply.CompletedAt.IsZero() {
+			completedAt = chatReply.CompletedAt.UnixMilli()
+		}
+		update, err := tx.Exec(`UPDATE face_chat_receipts
+			SET history_seq = ?, result_status = ?, result_code = ?, result_error = ?, completed_at = ?
 			WHERE principal_id = ? AND request_id = ? AND conversation_id = ?
 			AND COALESCE(NULLIF(chat_id, ''), request_id) = ?
 			AND history_seq = 0 AND completed_at = 0`,
-			chatReply.HistorySeq, chatReply.PrincipalID, chatReply.RequestID, sessionID, chatReply.ChatID)
+			chatReply.HistorySeq, chatReply.ResultStatus, chatReply.ResultCode, chatReply.ResultError, completedAt,
+			chatReply.PrincipalID, chatReply.RequestID, sessionID, chatReply.ChatID)
 		if err := requireFaceChatReceiptUpdate(update, err); err != nil {
 			return CompactPendingResult{}, err
 		}

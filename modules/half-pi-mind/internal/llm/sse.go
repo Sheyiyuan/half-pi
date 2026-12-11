@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -13,6 +14,9 @@ const (
 	maxProviderErrorBody = 64 << 10
 	maxStreamToolArgs    = 1 << 20
 )
+
+// errSSETerminal 让事件处理器在收到协议的结束标记时停止读取。
+var errSSETerminal = errors.New("SSE terminal event")
 
 type sseEvent struct {
 	Type string

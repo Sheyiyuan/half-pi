@@ -139,7 +139,8 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 			protocol.FaceFeatureContextCompaction, protocol.FaceFeatureToolVisibility,
 			protocol.FaceFeatureHandSelection, protocol.FaceFeaturePathCompletion,
 			protocol.FaceFeatureSkillReferences, protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
-			protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations:
+			protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations,
+			protocol.FaceFeatureChatAbortRetention, protocol.FaceFeatureHandSandbox:
 			nextFeatures[protocol.FaceFeature(feature)] = struct{}{}
 		}
 	}
@@ -203,6 +204,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
 		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis, protocol.FaceFeatureWork,
 		protocol.FaceFeatureWorkControl, protocol.FaceFeatureWorkCancel, protocol.FaceFeatureArtifacts, protocol.FaceFeatureHandsManage,
+		protocol.FaceFeatureChatAbortRetention, protocol.FaceFeatureHandSandbox,
 	} {
 		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
@@ -431,7 +433,7 @@ func (g *Gateway) handleConversationMessages(state *connection, identity protoco
 		g.failHistory(state, meta, err)
 		return
 	}
-	result.Messages, result.HasMore, err = g.historyMessagePage(request.ConversationID, request.BeforeSeq, limit, faceHistoryBudget-size-messagePaginationBytes, g.connectionHasFeature(state, protocol.FaceFeatureChatThinking))
+	result.Messages, result.HasMore, err = g.historyMessagePage(request.ConversationID, request.BeforeSeq, limit, faceHistoryBudget-size-messagePaginationBytes, g.historyView(state, identity))
 	if err != nil {
 		g.failHistory(state, meta, err)
 		return
@@ -521,8 +523,9 @@ func (g *Gateway) handleHandList(state *connection, identity protocol.FaceIdenti
 	peers := g.hub.PeersByType(hub.PeerHand)
 	sort.Slice(peers, func(i, j int) bool { return peers[i].ID < peers[j].ID })
 	result := protocol.HandListResult{Hands: make([]protocol.HandSummary, 0, len(peers))}
+	showSandbox := g.connectionHasFeature(state, protocol.FaceFeatureHandSandbox)
 	for _, peer := range peers {
-		result.Hands = append(result.Hands, projectStaticHand(peer))
+		result.Hands = append(result.Hands, projectStaticHand(peer, showSandbox))
 	}
 	g.sendResult(state, meta, protocol.FaceOperationHandList, result)
 }
@@ -548,7 +551,7 @@ func (g *Gateway) handleHandGet(state *connection, identity protocol.FaceIdentit
 		g.sendCommandFailure(state, meta, err, protocol.FaceErrorHandOffline, "Hand information is unavailable")
 		return
 	}
-	hand := projectStaticHand(peer)
+	hand := projectStaticHand(peer, g.connectionHasFeature(state, protocol.FaceFeatureHandSandbox))
 	hand.Hostname, hand.OS, hand.Tools = info.Host, info.OS, info.Tools
 	if hand.Tools == nil {
 		hand.Tools = []protocol.ToolInfo{}
@@ -881,11 +884,11 @@ func isCompactEvent(eventType protocol.FaceEventType) bool {
 	}
 }
 
-func projectStaticHand(peer *hub.Peer) protocol.HandSummary {
+func projectStaticHand(peer *hub.Peer, showSandbox bool) protocol.HandSummary {
 	hand := protocol.HandSummary{HandID: peer.ID, Connected: true, Tools: []protocol.ToolInfo{}}
 	if peer.Info != nil {
 		hand.Hostname, hand.OS, hand.Arch = peer.Info.Hostname, peer.Info.OS, peer.Info.Arch
-		if peer.Info.Sandbox != nil {
+		if showSandbox && peer.Info.Sandbox != nil {
 			sb := *peer.Info.Sandbox
 			hand.Sandbox = &sb
 		}
