@@ -1,14 +1,79 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import { ShieldAlert } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { FaceFeature } from "@half-pi/face-web-sdk";
+import { FaceFeature, type FaceSDKState } from "@half-pi/face-web-sdk";
 import { Slot } from "../../extensions/slots";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
 import { can, displayText, errorCode, errorMessage, ready, supports } from "../../sdk/presentation";
 import { ProjectionView, VerificationMetadata, Warnings } from "../tools/ProjectionView";
 
 type Decision = "allow_once" | "deny_once";
+type ProjectedFields = NonNullable<NonNullable<NonNullable<FaceSDKState["approvals"][string]>["request"]>["args"]>["fields"];
+
+const SECRET_DISCLOSURE_REASON = /\b(?:command )?may disclose an? injected secret\b/i;
+const VAULT_HANDLE_EXACT = /^vault:[a-z][a-z0-9_-]{1,63}$/i;
+const VAULT_HANDLE_GLOBAL = /\bvault:[a-z][a-z0-9_-]{1,63}\b/gi;
+
+interface InjectedSecretItem {
+  readonly key: string;
+  readonly label: string;
+  readonly kind: "env" | "file" | "handle";
+}
+
+function isSecretDisclosureReason(reason: string | undefined): boolean {
+  return typeof reason === "string" && SECRET_DISCLOSURE_REASON.test(reason);
+}
+
+function extractInjectedSecrets(fields: ProjectedFields | undefined, reason: string | undefined): InjectedSecretItem[] {
+  const items: InjectedSecretItem[] = [];
+  const seenKeys = new Set<string>();
+  const seenHandles = new Set<string>();
+
+  const pushBinding = (kind: "env" | "file", envName: string, rawHandle: unknown) => {
+    if (typeof rawHandle !== "string") return;
+    const handle = rawHandle.trim();
+    const cleanEnv = envName.trim();
+    if (!cleanEnv || !VAULT_HANDLE_EXACT.test(handle)) return;
+    const key = `${kind}:${cleanEnv}:${handle}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    seenHandles.add(handle.toLowerCase());
+    items.push({ key, label: `${cleanEnv} ← ${handle}`, kind });
+  };
+
+  if (fields) {
+    const collectGroup = (fieldName: "secrets" | "secret_files", kind: "env" | "file") => {
+      const group = fields[fieldName];
+      if (group?.state === "show" && typeof group.value === "object" && group.value !== null && !Array.isArray(group.value)) {
+        for (const [envName, handle] of Object.entries(group.value as Record<string, unknown>)) {
+          pushBinding(kind, envName, handle);
+        }
+      }
+      const prefix = `${fieldName}.`;
+      for (const [name, field] of Object.entries(fields)) {
+        if (name.startsWith(prefix) && field.state === "show") {
+          pushBinding(kind, name.slice(prefix.length), field.value);
+        }
+      }
+    };
+    collectGroup("secrets", "env");
+    collectGroup("secret_files", "file");
+  }
+
+  if (reason) {
+    for (const match of reason.matchAll(VAULT_HANDLE_GLOBAL)) {
+      const handle = match[0];
+      const normalized = handle.toLowerCase();
+      if (seenHandles.has(normalized)) continue;
+      seenHandles.add(normalized);
+      items.push({ key: `handle:${normalized}`, label: handle, kind: "handle" });
+    }
+  }
+
+  return items;
+}
 
 export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport = false, autoFocusHeading = true }: {
   approvalId: string;
@@ -54,6 +119,8 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
       ? projectedJustification.preview.trim() || undefined
       : undefined;
   const sandboxEscalate = projectedEscalate?.state === "show" && projectedEscalate.value === true;
+  const secretDisclosure = isSecretDisclosureReason(request?.reason);
+  const injectedSecrets = !summary ? extractInjectedSecrets(request?.args?.fields, request?.reason) : [];
   const targetNode = request?.target_node || undefined;
   const hand = request?.delegation?.hand_id ?? targetNode ?? (run?.conversationId === conversationId ? (run.change ?? run.summary)?.hand_id : undefined) ??
     (projectedHand?.state === "show" && typeof projectedHand.value === "string" ? projectedHand.value : undefined);
@@ -90,12 +157,19 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
     }
   }
 
-  return <article className="relative z-10 grid min-w-0 gap-3 rounded-xl border border-border border-s-[3px] border-s-hp-warning bg-card p-3.5 shadow-xs" aria-labelledby={headingId}>
+  return <article className={cn(
+    "relative z-10 grid min-w-0 gap-3 rounded-xl border border-s-[3px] bg-card p-3.5 shadow-xs",
+    secretDisclosure ? "border-hp-danger/40 border-s-destructive" : "border-border border-s-hp-warning",
+  )} aria-labelledby={headingId}>
     <header className="grid justify-items-start gap-1">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <h3 ref={heading} id={headingId} className="text-base font-semibold" tabIndex={-1} data-initial-focus>
           {request?.delegation || resolution?.delegation ? "委派证据单次审批" : request && !status ? "待单次审批" : "单次审批"}
         </h3>
+        {secretDisclosure && <Badge variant="danger" className="gap-1 border-hp-danger/40 px-1.5 py-0.5 text-xs">
+          <ShieldAlert size={13} className="shrink-0" aria-hidden="true" />
+          <span>高危 · 疑似探测密钥</span>
+        </Badge>}
         {sandboxEscalate && <Badge variant="warning" className="gap-1 border-hp-warning/40 px-1.5 py-0.5 text-xs">
           <ShieldAlert size={13} className="shrink-0" aria-hidden="true" />
           <span>申请沙箱提权</span>
@@ -114,8 +188,27 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
         {targetNode
           ? <><dt>目标设备</dt><dd>{displayText(targetNode)}</dd></>
           : hand && <><dt>目标 Hand</dt><dd>{displayText(hand)}</dd></>}
+        {injectedSecrets.length > 0 && <>
+          <dt>注入密钥</dt>
+          <dd className="flex flex-wrap items-center gap-1.5">
+            {injectedSecrets.map(item => <Badge key={item.key} variant="secondary" className="gap-1 px-1.5 py-0.5 font-mono text-xs font-normal">
+              <span>{displayText(item.label)}</span>
+              {item.kind === "file" && <span className="font-sans text-[11px] text-hp-text-muted">临时文件</span>}
+            </Badge>)}
+          </dd>
+        </>}
         <dt>触发原因</dt><dd>{displayText(request.reason)}</dd>
       </dl>
+      {secretDisclosure && <div role="note" aria-label="高危密钥探测警告"
+        className="grid min-w-0 gap-1 rounded-lg border border-hp-danger/40 bg-hp-danger-soft/70 px-3 py-2.5 text-sm">
+        <div className="flex items-center gap-1.5 font-semibold text-hp-danger">
+          <ShieldAlert size={15} className="shrink-0" aria-hidden="true" />
+          <span>此命令疑似直接打印、切片或读取注入的密钥</span>
+        </div>
+        <p className="m-0 min-w-0 whitespace-pre-wrap wrap-anywhere text-foreground">
+          批准后可能导致密钥明文或片段泄露给模型，请仔细核对下方命令后再决定。
+        </p>
+      </div>}
       {sandboxEscalate && <div role="note" aria-label="沙箱提权说明"
         className="grid min-w-0 gap-1 rounded-lg border border-hp-warning/40 bg-hp-warning-soft/60 px-3 py-2 text-sm">
         <div className="flex items-center gap-1.5 font-semibold text-hp-warning">
@@ -140,7 +233,7 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
     </footer> : request && canResolve ? <footer>
       <div className="evidence-actions">
         <Button variant="default" disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("deny_once")}>拒绝本次</Button>
-        <Button variant="primary" disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("allow_once")}>仅允许本次</Button>
+        <Button variant={secretDisclosure ? "destructive" : "primary"} disabled={sending || card.submitting || !ready(state)} onClick={() => void decide("allow_once")}>仅允许本次</Button>
       </div>
       {(sending || card.submitting) && <p role="status">等待 Mind 确认…</p>}
     </footer> : <p className="panel-empty">{request ? "当前身份没有裁决此审批的权限。" : "当前没有可读的审批详情。"}</p>}

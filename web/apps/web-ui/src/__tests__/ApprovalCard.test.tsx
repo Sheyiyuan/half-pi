@@ -197,4 +197,140 @@ test.each([undefined, false, "true"])("普通审批理由不能触发沙箱提�
   render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
   expect(screen.queryByText("申请沙箱提权")).not.toBeInTheDocument();
   expect(screen.queryByRole("note", { name: "沙箱提权说明" })).not.toBeInTheDocument();
+  expect(screen.queryByText("高危 · 疑似探测密钥")).not.toBeInTheDocument();
+  expect(screen.queryByRole("note", { name: "高危密钥探测警告" })).not.toBeInTheDocument();
+});
+
+test("疑似探测密钥审批突出显示高危徽章、红色警示框与危险边框，且可与沙箱提权并存", () => {
+  const disclosureRequest = {
+    ...request,
+    target_node: "prod-hand",
+    reason: "command may disclose an injected secret",
+    scan_warnings: [],
+    args: {
+      projection_version: "tool-display.v1",
+      bytes: 164,
+      truncated: false,
+      warnings: null,
+      fields: {
+        command: { state: "show" as const, value: "printf '%s' \"$SSH_KEY\" | cut -c1-11" },
+        secrets: { state: "show" as const, value: { SSH_KEY: "vault:prod_ssh_key" } },
+      },
+    },
+  };
+  const { sdk, patch } = sdkFixture({
+    ...phaseOnline,
+    capabilities: scopes,
+    approvals: { "approval-1": { request: disclosureRequest, conversationId: "conv-1", submitting: false } },
+  });
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+
+  const card = screen.getByRole("article", { name: "待单次审批" });
+  expect(card).toHaveClass("border-s-destructive");
+  expect(card).not.toHaveClass("border-s-hp-warning");
+  expect(screen.getByText("高危 · 疑似探测密钥")).toBeVisible();
+
+  const warningNote = screen.getByRole("note", { name: "高危密钥探测警告" });
+  expect(warningNote).toHaveTextContent("此命令疑似直接打印、切片或读取注入的密钥");
+  expect(warningNote).toHaveTextContent("批准后可能导致密钥明文或片段泄露给模型，请仔细核对下方命令后再决定。");
+
+  expect(screen.getByText("注入密钥").nextElementSibling).toHaveTextContent("SSH_KEY ← vault:prod_ssh_key");
+  expect(screen.getByText("printf '%s' \"$SSH_KEY\" | cut -c1-11")).toBeVisible();
+  expect(screen.getByRole("button", { name: "仅允许本次" })).toHaveClass("border-hp-danger");
+  expect(screen.queryByText("申请沙箱提权")).not.toBeInTheDocument();
+
+  // Combined secret disclosure + sandbox escalation preserves both warnings cleanly.
+  act(() => patch({
+    approvals: {
+      "approval-1": {
+        conversationId: "conv-1",
+        submitting: false,
+        request: {
+          ...disclosureRequest,
+          reason: "secret access requires explicit approval: vault:prod_ssh_key. command may disclose an injected secret",
+          args: {
+            ...disclosureRequest.args,
+            fields: {
+              ...disclosureRequest.args.fields,
+              sandbox_escalate: { state: "show" as const, value: true },
+              justification: { state: "show" as const, value: "调试宿主机 SSH 连通性" },
+            },
+          },
+        },
+      },
+    },
+  }));
+  expect(screen.getByText("高危 · 疑似探测密钥")).toBeVisible();
+  expect(screen.getByRole("note", { name: "高危密钥探测警告" })).toBeVisible();
+  expect(screen.getByText("申请沙箱提权")).toBeVisible();
+  expect(screen.getByRole("note", { name: "沙箱提权说明" })).toHaveTextContent("提权理由：调试宿主机 SSH 连通性");
+});
+
+test("常规密钥注入审批清晰展示句柄映射，且不会误报高危探测密钥警告", () => {
+  const normalVaultRequest = {
+    ...request,
+    target_node: "deploy-hand",
+    reason: "secret access requires explicit approval: vault:deploy_token",
+    scan_warnings: [],
+    args: {
+      projection_version: "tool-display.v1",
+      bytes: 210,
+      truncated: false,
+      warnings: null,
+      fields: {
+        command: { state: "show" as const, value: "./scripts/release.sh --env prod" },
+        secrets: { state: "show" as const, value: { DEPLOY_TOKEN: "vault:deploy_token" } },
+        secret_files: { state: "show" as const, value: { TLS_CERT: "vault:prod_tls_cert" } },
+      },
+    },
+  };
+  const { sdk, patch } = sdkFixture({
+    ...phaseOnline,
+    capabilities: scopes,
+    approvals: { "approval-1": { request: normalVaultRequest, conversationId: "conv-1", submitting: false } },
+  });
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+
+  const card = screen.getByRole("article", { name: "待单次审批" });
+  expect(card).toHaveClass("border-s-hp-warning");
+  expect(card).not.toHaveClass("border-s-destructive");
+  expect(screen.queryByText("高危 · 疑似探测密钥")).not.toBeInTheDocument();
+  expect(screen.queryByRole("note", { name: "高危密钥探测警告" })).not.toBeInTheDocument();
+
+  const injectedList = screen.getByText("注入密钥").nextElementSibling!;
+  expect(injectedList).toHaveTextContent("DEPLOY_TOKEN ← vault:deploy_token");
+  expect(injectedList).toHaveTextContent("TLS_CERT ← vault:prod_tls_cert");
+  expect(injectedList).toHaveTextContent("临时文件");
+  expect(screen.getByText("./scripts/release.sh --env prod")).toBeVisible();
+  expect(screen.getByRole("button", { name: "仅允许本次" })).toHaveClass("bg-primary");
+
+  // Sandbox-escalate-only approval also stays unaffected by secret-disclosure banner.
+  act(() => patch({
+    approvals: {
+      "approval-1": {
+        conversationId: "conv-1",
+        submitting: false,
+        request: {
+          ...request,
+          reason: "sandbox escalation requested: 需要挂载宿主机目录",
+          args: {
+            projection_version: "tool-display.v1",
+            bytes: 120,
+            truncated: false,
+            warnings: null,
+            fields: {
+              command: { state: "show" as const, value: "mount -l" },
+              sandbox_escalate: { state: "show" as const, value: true },
+              justification: { state: "show" as const, value: "需要挂载宿主机目录" },
+            },
+          },
+        },
+      },
+    },
+  }));
+  expect(screen.getByRole("article", { name: "待单次审批" })).toHaveClass("border-s-hp-warning");
+  expect(screen.getByText("申请沙箱提权")).toBeVisible();
+  expect(screen.queryByText("高危 · 疑似探测密钥")).not.toBeInTheDocument();
+  expect(screen.queryByRole("note", { name: "高危密钥探测警告" })).not.toBeInTheDocument();
+  expect(screen.queryByText("注入密钥")).not.toBeInTheDocument();
 });
