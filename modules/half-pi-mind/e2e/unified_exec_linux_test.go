@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -49,6 +50,12 @@ func TestUnifiedExecRealProcesses(t *testing.T) {
 	mind := startTestProcess(t, "unified-mind", binaries.mind, fixture.workDir, fixture.home)
 	ready := awaitReady(t, mind, func(value mindReady) bool { return value.Type == "mind.ready" })
 	writeHandConfig(t, fixture.handConfig, ready.HandURL, fixture.handCredential, fixture.workDir, filepath.Join(root, "tasks"))
+	// 显式关闭 OS 沙箱，固定验证无沙箱 Hand 在 yolo 模式下对 tty=true 的强制人工审批路径（不受宿主 bwrap 可用性影响）。
+	handCfgBytes, err := os.ReadFile(fixture.handConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, fixture.handConfig, string(handCfgBytes)+"\n[hand.sandbox]\nmode = \"danger-full-access\"\n", 0600)
 	hand := startTestProcess(t, "unified-hand", binaries.hand, fixture.workDir, fixture.home, "--config", fixture.handConfig)
 	awaitReady(t, hand, func(value handReady) bool { return value.Type == "hand.ready" && value.HandID == handID })
 	for _, label := range []string{"face-a", "face-c"} {
