@@ -140,6 +140,8 @@ type conversationState struct {
 	Reports           reportTimeline
 	Delegations       delegationTimeline
 	Works             workTimeline
+	Artifacts         map[string]protocol.ArtifactRef
+	ArtifactOrder     []string
 	RenderedMessages  map[int]renderedMessage
 	ExpandedTool      string
 	ToolViewports     map[string]toolViewportState
@@ -172,7 +174,8 @@ func newConversation(id string) *conversationState {
 		TaskLogs: make(map[string]*taskLog), TaskResults: make(map[string]*taskResult),
 		RenderedMessages: make(map[int]renderedMessage), ToolViewports: make(map[string]toolViewportState),
 		PathReferences: make(map[string]protocol.FacePathReference), SkillReferences: make(map[string]protocol.FaceSkillReference),
-		History: newInputHistory(), AtBottom: true,
+		Artifacts: make(map[string]protocol.ArtifactRef),
+		History:   newInputHistory(), AtBottom: true,
 	}
 }
 
@@ -277,15 +280,16 @@ type approvalModal struct {
 
 // Model 是 Half-Pi Face 的单一 Bubble Tea 状态模型。
 type Model struct {
-	ctx            context.Context
-	connector      client.Connector
-	conn           client.Connection
-	generation     uint64
-	state          connectionState
-	permanentError bool
-	retryAttempt   int
-	retryAt        time.Time
-	status         string
+	ctx                context.Context
+	connector          client.Connector
+	artifactDownloader client.ArtifactDownloader
+	conn               client.Connection
+	generation         uint64
+	state              connectionState
+	permanentError     bool
+	retryAttempt       int
+	retryAt            time.Time
+	status             string
 
 	width            int
 	height           int

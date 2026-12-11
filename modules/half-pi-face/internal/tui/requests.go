@@ -75,6 +75,7 @@ func (m *Model) requestCapabilities() (tea.Cmd, error) {
 			string(protocol.FaceFeatureWork),
 			string(protocol.FaceFeatureWorkControl),
 			string(protocol.FaceFeatureWorkCancel),
+			string(protocol.FaceFeatureArtifacts),
 		}},
 		pendingRequest{Operation: protocol.FaceOperationCapabilitiesGet})
 }
@@ -193,6 +194,9 @@ func (m *Model) requestSubscribe(conversationID, purpose string) (tea.Cmd, error
 	}
 	if m.delegationsAvailable() {
 		events = append(events, protocol.FaceEventDelegationChanged)
+	}
+	if m.hasFeature(protocol.FaceFeatureArtifacts) && m.hasScope(protocol.FaceArtifactScope) {
+		events = append(events, protocol.FaceEventArtifactReady)
 	}
 	var transients []protocol.FaceTransientType
 	if m.hasFeature(protocol.FaceFeatureChatStream) && m.hasScope(protocol.FaceScopeSessionsRead) {

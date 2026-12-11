@@ -335,6 +335,12 @@ func (m *Model) applyResult(value protocol.FaceResult) tea.Cmd {
 			conversation.CompactStatus, conversation.CompactKnown = data, true
 			conversation.Notice = compactStatusNotice(data)
 		}
+	case protocol.FaceOperationArtifactList:
+		data, err := decodeResult[protocol.FaceArtifactListResult](value.Data)
+		if err != nil {
+			return m.disconnect(err)
+		}
+		m.applyArtifactListResult(pending.ConversationID, data)
 	}
 	m.refreshViewport(false)
 	return nil
@@ -962,6 +968,11 @@ func (m *Model) applyEvent(event protocol.FaceEvent) tea.Cmd {
 		command, err := m.requestCompactStatus(event.ConversationID)
 		if err == nil {
 			return command
+		}
+	case protocol.FaceEventArtifactReady:
+		data, err := protocol.StrictDecode[protocol.FaceArtifactReadyEventData](event.Data)
+		if err == nil {
+			m.applyArtifactReadyEvent(conversation, data)
 		}
 	}
 	m.refreshViewport(true)

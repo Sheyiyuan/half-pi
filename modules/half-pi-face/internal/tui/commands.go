@@ -412,7 +412,78 @@ func defaultCommandSpecs() []CommandSpec {
 		{Name: "task", Description: "Inspect a durable task", Args: []ArgumentSpec{{Name: "task", Required: true, Complete: completeTasks}}, Scopes: []protocol.FaceScope{protocol.FaceScopeTasksRead}, Execute: commandTask},
 		{Name: "task-log", Description: "Read durable task output", Args: []ArgumentSpec{{Name: "task", Required: true, Complete: completeTasks}, {Name: "offset"}, {Name: "limit"}}, Scopes: []protocol.FaceScope{protocol.FaceScopeTasksRead}, Execute: commandTaskLog},
 		{Name: "task-cancel", Description: "Cancel a durable task", Args: []ArgumentSpec{{Name: "task", Required: true, Complete: completeTasks}}, Scopes: []protocol.FaceScope{protocol.FaceScopeTasksRead, protocol.FaceScopeTasksCancel}, Execute: commandTaskCancel},
+		{Name: "artifact", Description: "List or save conversation artifacts",
+			Args: []ArgumentSpec{
+				{Name: "action", Complete: completeArtifactActions},
+				{Name: "artifact_id", Complete: completeArtifacts},
+				{Name: "target_path", Variadic: true},
+			},
+			Scopes:  []protocol.FaceScope{protocol.FaceArtifactScope},
+			Visible: (*Model).artifactsAvailable,
+			Execute: commandArtifact},
 	}
+}
+
+func completeArtifactActions(_ *Model, prefix string) []Completion {
+	actions := []struct {
+		name string
+		desc string
+	}{
+		{"list", "List artifacts in the current conversation"},
+		{"save", "Download an artifact to a local path"},
+	}
+	var result []Completion
+	for _, action := range actions {
+		if strings.HasPrefix(action.name, strings.ToLower(prefix)) {
+			result = append(result, Completion{Label: action.name, Description: action.desc, Insert: action.name})
+		}
+	}
+	return result
+}
+
+func completeArtifacts(model *Model, prefix string) []Completion {
+	conversation := model.activeConversation()
+	if conversation == nil {
+		return nil
+	}
+	var result []Completion
+	seen := make(map[string]struct{}, len(conversation.Artifacts))
+	appendIfMatch := func(ref protocol.ArtifactRef) {
+		if _, ok := seen[ref.ArtifactID]; ok {
+			return
+		}
+		if fuzzyMatch(ref.ArtifactID+" "+ref.Filename, prefix) {
+			seen[ref.ArtifactID] = struct{}{}
+			result = append(result, Completion{
+				Label:       ref.Filename,
+				Description: fmt.Sprintf("%s  %s", formatArtifactShortID(ref.ArtifactID), formatByteSize(ref.SizeBytes)),
+				Insert:      ref.ArtifactID,
+			})
+		}
+	}
+	for _, id := range conversation.ArtifactOrder {
+		if ref, ok := conversation.Artifacts[id]; ok {
+			appendIfMatch(ref)
+		}
+	}
+	for _, ref := range conversation.Artifacts {
+		appendIfMatch(ref)
+	}
+	return result
+}
+
+func commandArtifact(m *Model, command ParsedCommand) (tea.Cmd, error) {
+	if len(command.Args) == 0 || (len(command.Args) == 1 && command.Args[0] == "list") {
+		return m.requestArtifactList("")
+	}
+	if command.Args[0] == "save" && (len(command.Args) == 2 || len(command.Args) == 3) {
+		targetPath := ""
+		if len(command.Args) == 3 {
+			targetPath = command.Args[2]
+		}
+		return m.saveArtifact(command.Args[1], targetPath)
+	}
+	return nil, fmt.Errorf("usage: /artifact [list | save <artifact_id> [target_path]]")
 }
 
 func commandCompact(m *Model, command ParsedCommand) (tea.Cmd, error) {

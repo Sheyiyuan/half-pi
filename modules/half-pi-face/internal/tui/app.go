@@ -170,6 +170,24 @@ func (m *Model) Update(message tea.Msg) (tea.Model, tea.Cmd) { //nolint:gocyclo
 			m.exitArmedUntil = time.Time{}
 		}
 		return m, nil
+	case artifactDownloadResultMsg:
+		if msg.generation != m.generation {
+			return m, nil
+		}
+		var notice string
+		if msg.err != nil {
+			notice = formatArtifactDownloadError(msg.err)
+		} else {
+			notice = formatArtifactDownloadSuccess(msg.result)
+		}
+		m.status = notice
+		if conversation := m.conversations[msg.conversationID]; conversation != nil {
+			conversation.Notice = notice
+		} else if conversation := m.activeConversation(); conversation != nil {
+			conversation.Notice = notice
+		}
+		m.refreshViewport(false)
+		return m, nil
 	case tea.KeyMsg:
 		return m.handleKey(msg)
 	case tea.MouseMsg:
