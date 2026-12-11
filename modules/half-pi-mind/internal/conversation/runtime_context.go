@@ -20,8 +20,18 @@ import (
 func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.RemoteBridge, vaultSvc *vault.Service, allowLocalFallback bool, workDir string) func(context.Context) agentcore.RuntimeContextSnapshot {
 	return func(ctx context.Context) agentcore.RuntimeContextSnapshot {
 		snapshot, handPrincipalID := runtimeHandContext(ctx, bridge, allowLocalFallback, workDir)
-		if vaultSvc != nil && handPrincipalID != "" {
-			if metas, err := vaultSvc.ListForHand(snapshot.ActiveHandID, handPrincipalID); err == nil && len(metas) > 0 {
+		if vaultSvc != nil {
+			var (
+				metas []vault.SecretMeta
+				err   error
+			)
+			switch {
+			case handPrincipalID != "":
+				metas, err = vaultSvc.ListForHand(snapshot.ActiveHandID, handPrincipalID)
+			case snapshot.ActiveHandID == "":
+				metas, err = vaultSvc.ListGlobal()
+			}
+			if err == nil && len(metas) > 0 {
 				snapshot.AvailableSecrets = make([]agentcore.RuntimeSecret, 0, len(metas))
 				for _, m := range metas {
 					snapshot.AvailableSecrets = append(snapshot.AvailableSecrets, agentcore.RuntimeSecret{

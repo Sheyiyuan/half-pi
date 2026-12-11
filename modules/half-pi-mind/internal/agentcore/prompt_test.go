@@ -357,3 +357,24 @@ func TestWorkspaceContextAndModelToolsAreIncremental(t *testing.T) {
 	}
 	checkTools(true)
 }
+
+func TestRuntimeContextAvailableSecretsIncludesAntiProbeRule(t *testing.T) {
+	empty := runtimeContextBlock(RuntimeContextSnapshot{SecurityMode: "normal", HandStatus: "none"}, nil)
+	if strings.Contains(empty, "available_secrets") {
+		t.Fatalf("empty secrets rendered block: %s", empty)
+	}
+
+	rendered := runtimeContextBlock(RuntimeContextSnapshot{
+		SecurityMode: "normal",
+		HandStatus:   "none",
+		AvailableSecrets: []RuntimeSecret{
+			{Name: "api_token", Kind: "env", Description: `Token for <prod> & "ci"`},
+		},
+	}, nil)
+	if !strings.Contains(rendered, `<available_secrets rule="`+availableSecretsUsageRule+`">`) {
+		t.Fatalf("missing anti-probe rule on <available_secrets>:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, `<secret name="api_token" kind="env" description="Token for &lt;prod&gt; &amp; &#34;ci&#34;" />`) {
+		t.Fatalf("missing escaped secret entry:\n%s", rendered)
+	}
+}

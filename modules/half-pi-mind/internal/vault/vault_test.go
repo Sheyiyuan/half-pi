@@ -322,7 +322,14 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 	}
 	allowedResolved.Zero()
 
-	// ListForHand 过滤。
+	// ListGlobal 与 ListForHand 过滤。
+	globalList, err := svc.ListGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(globalList) != 1 || globalList[0].Name != "github_token" {
+		t.Fatalf("globalList = %+v", globalList)
+	}
 	prodList, err := svc.ListForHand("hand-prod", "9")
 	if err != nil {
 		t.Fatal(err)
@@ -403,6 +410,9 @@ func TestVaultRestrictedGrantRejectsReplacementCredential(t *testing.T) {
 		t.Fatalf("replacement credential visible secrets = %v, %v", list, err)
 	}
 	legacy := insertLegacyVaultSecret(t, db, svc.key, "legacy_token", []byte("legacy-secret"), []string{label})
+	if globals, err := svc.ListGlobal(); err != nil || len(globals) != 0 {
+		t.Fatalf("restricted and legacy restricted secrets leaked via ListGlobal: %+v, %v", globals, err)
+	}
 	if _, err := svc.ResolveForHand(legacy.Name, label, strconv.FormatInt(original.ID, 10), legacy.ID, legacy.Version); !errors.Is(err, ErrHandNotAllowed) {
 		t.Fatalf("legacy label-only grant resolved secret: %v", err)
 	}

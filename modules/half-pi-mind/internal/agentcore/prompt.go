@@ -208,6 +208,7 @@ func environmentContextBlocks(snapshot RuntimeContextSnapshot, history []llm.Mes
 
 const runtimeContextPrefix = "<runtime_context>\n<security_mode>"
 const workspaceInstructionsPrefix = `<workspace_instructions source="AGENTS.md"`
+const availableSecretsUsageRule = "Do not print, slice, encode, or probe injected secret values (e.g. echo/printf/head/cut/base64); pass handles strictly to target commands."
 
 func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message) string {
 	var block strings.Builder
@@ -259,7 +260,9 @@ func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message)
 		block.WriteString("</active_project>\n")
 	}
 	if len(snapshot.AvailableSecrets) > 0 {
-		block.WriteString("<available_secrets>\n")
+		block.WriteString("<available_secrets")
+		writeXMLAttr(&block, "rule", availableSecretsUsageRule)
+		block.WriteString(">\n")
 		for _, sec := range snapshot.AvailableSecrets {
 			block.WriteString("<secret")
 			writeXMLAttr(&block, "name", sec.Name)

@@ -10,6 +10,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 func init() {
@@ -37,6 +38,33 @@ type handEnvironment struct {
 	Arch     string `json:"arch"`
 	Hostname string `json:"hostname"`
 	WorkDir  string `json:"work_dir"`
+}
+
+type handSecretSummary struct {
+	Name           string `json:"name"`
+	Kind           string `json:"kind"`
+	Description    string `json:"description"`
+	RequireConfirm bool   `json:"require_confirm"`
+}
+
+func availableHandSecrets(vaultSvc *vault.Service, peer *hub.Peer) []handSecretSummary {
+	if vaultSvc == nil || peer == nil || peer.ID == "" || peer.PrincipalID == "" {
+		return nil
+	}
+	metas, err := vaultSvc.ListForHand(peer.ID, peer.PrincipalID)
+	if err != nil || len(metas) == 0 {
+		return nil
+	}
+	out := make([]handSecretSummary, 0, len(metas))
+	for _, meta := range metas {
+		out = append(out, handSecretSummary{
+			Name:           meta.Name,
+			Kind:           meta.Kind,
+			Description:    meta.Description,
+			RequireConfirm: meta.RequireConfirm,
+		})
+	}
+	return out
 }
 
 func peerEnvironment(peer *hub.Peer) handEnvironment {
@@ -76,7 +104,14 @@ func executeHand(ctx context.Context, args json.RawMessage) *executor.ToolResult
 		active = bridge.ActiveHand()
 	}
 	if params.Action == "select" && params.HandID == "" {
-		result := jsonToolResult(map[string]string{"active_hand": active})
+		var secrets []handSecretSummary
+		if active != "" && bridge.Hub != nil {
+			secrets = availableHandSecrets(bridge.Vault, bridge.Hub.PeerByType(hub.PeerHand, active))
+		}
+		result := jsonToolResult(struct {
+			ActiveHand       string              `json:"active_hand"`
+			AvailableSecrets []handSecretSummary `json:"available_secrets,omitempty"`
+		}{active, secrets})
 		result.CompactFacts = []executor.CompactFact{{Kind: "hand", HandID: active}}
 		return result
 	}
@@ -131,10 +166,11 @@ func executeHand(ctx context.Context, args json.RawMessage) *executor.ToolResult
 		custom := CustomHandToolNames(info.Tools)
 		result := jsonToolResult(struct {
 			handEnvironment
-			ActiveHand  string   `json:"active_hand"`
-			Status      string   `json:"status"`
-			CustomTools []string `json:"custom_tools"`
-		}{peerEnvironment(peer), params.HandID, "online", custom})
+			ActiveHand       string              `json:"active_hand"`
+			Status           string              `json:"status"`
+			CustomTools      []string            `json:"custom_tools"`
+			AvailableSecrets []handSecretSummary `json:"available_secrets,omitempty"`
+		}{peerEnvironment(peer), params.HandID, "online", custom, availableHandSecrets(bridge.Vault, peer)})
 		result.CompactFacts = []executor.CompactFact{{Kind: "hand", HandID: params.HandID, Status: "online", ToolNames: custom}}
 		return result
 	}
@@ -156,9 +192,10 @@ func executeHand(ctx context.Context, args json.RawMessage) *executor.ToolResult
 	environment.OS, environment.Hostname, environment.WorkDir = info.OS, info.Host, info.WorkDir
 	result := jsonToolResult(struct {
 		handEnvironment
-		ID    string        `json:"id"`
-		Tools []toolSummary `json:"tools"`
-	}{environment, params.HandID, tools})
+		ID               string              `json:"id"`
+		Tools            []toolSummary       `json:"tools"`
+		AvailableSecrets []handSecretSummary `json:"available_secrets,omitempty"`
+	}{environment, params.HandID, tools, availableHandSecrets(bridge.Vault, peer)})
 	result.CompactFacts = []executor.CompactFact{{Kind: "hand_info", HandID: params.HandID, Status: "online", ToolNames: names}}
 	return result
 }

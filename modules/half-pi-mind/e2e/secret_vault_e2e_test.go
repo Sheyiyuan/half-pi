@@ -269,7 +269,8 @@ func serveSecretVaultModel(
 				*leakedInPrompt = true
 			}
 		}
-		if msg.Role == "user" && strings.Contains(msg.Content, "<available_secrets>") &&
+		if msg.Role == "user" && strings.Contains(msg.Content, "<available_secrets ") &&
+			strings.Contains(msg.Content, "</available_secrets>") &&
 			strings.Contains(msg.Content, `name="test_env_secret"`) &&
 			strings.Contains(msg.Content, `name="test_file_secret"`) &&
 			strings.Contains(msg.Content, `name="confirm_secret"`) &&

@@ -327,6 +327,21 @@ func (s *Service) ResolveForHand(name, handID, principalID, expectedID string, e
 	}, nil
 }
 
+// ListGlobal 返回未限定特定 Hand 的全局可用密钥元数据清单（allowed_hands 为空）。
+func (s *Service) ListGlobal() ([]SecretMeta, error) {
+	all, err := s.List()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]SecretMeta, 0, len(all))
+	for _, meta := range all {
+		if len(meta.AllowedHands) == 0 {
+			out = append(out, meta)
+		}
+	}
+	return out, nil
+}
+
 // ListForHand 返回指定 Hand 可访问的密钥元数据清单（供 <runtime_context> 注入）。
 func (s *Service) ListForHand(handID, principalID string) ([]SecretMeta, error) {
 	all, err := s.List()

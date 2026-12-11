@@ -1,11 +1,13 @@
 package local
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 func TestHandToolControlPlane(t *testing.T) {
@@ -141,6 +144,211 @@ func TestHandToolControlPlane(t *testing.T) {
 			t.Errorf("invalid hand request %s succeeded", request)
 		}
 	}
+}
+
+func TestHandToolProjectsAvailableSecrets(t *testing.T) {
+	const (
+		alphaHand     = "hand-alpha"
+		betaHand      = "hand-beta"
+		replacedHand  = "hand-replaced"
+		alphaPlain    = "-----BEGIN KEY-----\nalpha-secret\n-----END KEY-----"
+		replacedPlain = "replaced-old-principal-secret"
+		globalPlain   = "ghp_global_secret_token_987654"
+	)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+
+	db, err := store.New(filepath.Join(t.TempDir(), "vault-hand.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	alphaCred, err := db.AddHandCredential(alphaHand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	betaCred, err := db.AddHandCredential(betaHand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldReplacedCred, err := db.AddHandCredential(replacedHand)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vaultSvc, err := vault.New(db, bytes.Repeat([]byte("m"), vault.MasterKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(vaultSvc.Close)
+
+	noConfirm := false
+	if _, err := vaultSvc.Set(vault.SetInput{
+		Name:           "alpha_ssh_key",
+		Kind:           vault.KindFile,
+		Description:    "Alpha SSH key",
+		Value:          []byte(alphaPlain),
+		AllowedHands:   []string{alphaHand},
+		RequireConfirm: &noConfirm,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vaultSvc.Set(vault.SetInput{
+		Name:         "replaced_token",
+		Kind:         vault.KindEnv,
+		Description:  "Bound to old replaced credential",
+		Value:        []byte(replacedPlain),
+		AllowedHands: []string{replacedHand},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 轮换 hand-replaced 凭据：标签相同但 PrincipalID 改变，旧受限密钥不得对新主体可见。
+	if err := db.RemoveHandCredential(oldReplacedCred.ID); err != nil {
+		t.Fatal(err)
+	}
+	newReplacedCred, err := db.AddHandCredential(replacedHand)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	principals := map[string]string{
+		alphaHand:    strconv.FormatInt(alphaCred.ID, 10),
+		betaHand:     strconv.FormatInt(betaCred.ID, 10),
+		replacedHand: strconv.FormatInt(newReplacedCred.ID, 10),
+	}
+
+	h := hub.New()
+	t.Cleanup(h.Close)
+	h.OnHandshake(func(key hub.PeerKey) (hub.Authentication, error) {
+		principal, ok := principals[key.Label]
+		if !ok {
+			return hub.Authentication{}, fmt.Errorf("unknown hand %q", key.Label)
+		}
+		return hub.Authentication{
+			Token:          "11111111111111111111111111111111",
+			ApplicationKey: testApplicationKey,
+			PrincipalID:    principal,
+		}, nil
+	})
+	runs := remoteexec.NewRegistry()
+	authority := remoteexec.NewAuthority(h, runs, nil)
+	t.Cleanup(func() { _ = authority.Close() })
+	h.OnMessage(authority.HandleHandMessage)
+
+	for _, label := range []string{alphaHand, betaHand, replacedHand} {
+		credential := testHandCredentials(label)
+		transport := &handControlTransport{
+			ctx:       ctx,
+			incoming:  make(chan protocol.Envelope, 2),
+			workspace: credential.Info.WorkDir,
+			created:   time.Now().UnixMilli(),
+			status:    protocol.TaskRunning,
+		}
+		go func(label string, cred protocol.HandInfo, tr *handControlTransport) {
+			_ = h.ServeTransport(ctx, hub.PeerKey{Type: hub.PeerHand, Label: label},
+				"11111111111111111111111111111111", testApplicationKey, &cred, tr)
+		}(label, *credential.Info, transport)
+		waitForTestHand(t, h, label)
+	}
+
+	var active string
+	bridge := &RemoteBridge{
+		Hub:           h,
+		Authority:     authority,
+		Vault:         vaultSvc,
+		ActiveHand:    func() string { return active },
+		SetActiveHand: func(id string) error { active = id; return nil },
+	}
+	toolCtx := WithRemoteBridge(ctx, bridge)
+	runtime := executor.NewToolRuntime(allowToolAuthorizer{}, nil)
+
+	callHand := func(payload string) map[string]any {
+		t.Helper()
+		res := runtime.Execute(toolCtx, executor.Invocation{Tool: "hand", Args: json.RawMessage(payload)})
+		if res.ExecutionOutcome != executor.ExecutionSucceeded {
+			t.Fatalf("hand(%s) failed: %s", payload, res.Output)
+		}
+		for _, secret := range []string{alphaPlain, replacedPlain, globalPlain} {
+			if strings.Contains(res.Output, secret) {
+				t.Fatalf("hand(%s) leaked plaintext secret: %s", payload, res.Output)
+			}
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(res.Output), &decoded); err != nil {
+			t.Fatalf("unmarshal hand(%s) output %q: %v", payload, res.Output, err)
+		}
+		return decoded
+	}
+
+	assertSecrets := func(decoded map[string]any, want []handSecretSummary) {
+		t.Helper()
+		raw, exists := decoded["available_secrets"]
+		if len(want) == 0 {
+			if exists {
+				t.Fatalf("expected available_secrets to be omitted when empty, got: %#v", raw)
+			}
+			return
+		}
+		if !exists {
+			t.Fatalf("missing available_secrets in %#v, want %+v", decoded, want)
+		}
+		items, ok := raw.([]any)
+		if !ok || len(items) != len(want) {
+			t.Fatalf("available_secrets = %#v, want %+v", raw, want)
+		}
+		for i, item := range items {
+			entry, ok := item.(map[string]any)
+			if !ok || len(entry) != 4 {
+				t.Fatalf("secret entry[%d] must have exact 4 metadata fields, got: %#v", i, item)
+			}
+			if entry["name"] != want[i].Name ||
+				entry["kind"] != want[i].Kind ||
+				entry["description"] != want[i].Description ||
+				entry["require_confirm"] != want[i].RequireConfirm {
+				t.Fatalf("secret entry[%d] = %#v, want %+v", i, entry, want[i])
+			}
+		}
+	}
+
+	// 1. 无全局密钥时：beta 与凭据被替换后的 replaced 均无可用密钥，必须省略 available_secrets。
+	assertSecrets(callHand(`{"action":"info","hand_id":"hand-beta"}`), nil)
+	assertSecrets(callHand(`{"action":"select","hand_id":"hand-beta"}`), nil)
+	assertSecrets(callHand(`{"action":"select"}`), nil)
+	assertSecrets(callHand(`{"action":"info","hand_id":"hand-replaced"}`), nil)
+	assertSecrets(callHand(`{"action":"select","hand_id":"hand-replaced"}`), nil)
+
+	// 2. alpha 拥有主体绑定的受限密钥：select 与 info 均返回无明文元数据。
+	alphaOnly := []handSecretSummary{
+		{Name: "alpha_ssh_key", Kind: vault.KindFile, Description: "Alpha SSH key", RequireConfirm: false},
+	}
+	assertSecrets(callHand(`{"action":"info","hand_id":"hand-alpha"}`), alphaOnly)
+	assertSecrets(callHand(`{"action":"select","hand_id":"hand-alpha"}`), alphaOnly)
+	assertSecrets(callHand(`{"action":"select"}`), alphaOnly)
+
+	// 3. 添加全局密钥后：alpha 返回受限+全局，beta 与 replaced 仅返回全局。
+	if _, err := vaultSvc.Set(vault.SetInput{
+		Name:        "global_token",
+		Kind:        vault.KindEnv,
+		Description: "Global token",
+		Value:       []byte(globalPlain),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	globalOnly := []handSecretSummary{
+		{Name: "global_token", Kind: vault.KindEnv, Description: "Global token", RequireConfirm: true},
+	}
+	alphaAndGlobal := []handSecretSummary{
+		{Name: "alpha_ssh_key", Kind: vault.KindFile, Description: "Alpha SSH key", RequireConfirm: false},
+		{Name: "global_token", Kind: vault.KindEnv, Description: "Global token", RequireConfirm: true},
+	}
+	assertSecrets(callHand(`{"action":"info","hand_id":"hand-alpha"}`), alphaAndGlobal)
+	assertSecrets(callHand(`{"action":"select","hand_id":"hand-alpha"}`), alphaAndGlobal)
+	assertSecrets(callHand(`{"action":"info","hand_id":"hand-beta"}`), globalOnly)
+	assertSecrets(callHand(`{"action":"select","hand_id":"hand-beta"}`), globalOnly)
+	assertSecrets(callHand(`{"action":"info","hand_id":"hand-replaced"}`), globalOnly)
 }
 
 type handControlTransport struct {
