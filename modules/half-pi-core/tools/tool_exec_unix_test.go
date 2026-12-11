@@ -39,13 +39,17 @@ func TestApprovedSandboxEscalationIsNoninteractive(t *testing.T) {
 	}
 }
 
-func TestExecChildHidesHandCredentials(t *testing.T) {
+func TestExecChildHidesHalfPiCredentials(t *testing.T) {
 	t.Setenv(security.HandTokenEnv, "test-token")
 	t.Setenv(security.HandApplicationKeyEnv, "test-application-key")
+	t.Setenv("HALF_PI_VAULT_KEY", "test-vault-key")
+	t.Setenv("HALF_PI_FACE_APPLICATION_KEY", "test-face-key")
+	t.Setenv("half_pi_vault_key_file", "test-key-file")
+	t.Setenv("HALF_PI_SERVICE_CREDENTIALS", "test-credentials")
 	t.Setenv("HALF_PI_TEST_PASSTHROUGH", "preserved")
 	tool, _ := executor.FindTool("exec_command")
 	ctx := WithExecSandbox(t.Context(), &spySandboxRunner{})
-	command := `test "${HAND_TOKEN+set}${HALF_PI_HAND_APPLICATION_KEY+set}" = "" && printf %s "$HALF_PI_TEST_PASSTHROUGH"`
+	command := `test "${HAND_TOKEN+set}${HALF_PI_HAND_APPLICATION_KEY+set}${HALF_PI_VAULT_KEY+set}${HALF_PI_FACE_APPLICATION_KEY+set}${half_pi_vault_key_file+set}${HALF_PI_SERVICE_CREDENTIALS+set}" = "" && printf %s "$HALF_PI_TEST_PASSTHROUGH"`
 	for _, tc := range []struct {
 		name string
 		args commandArgs

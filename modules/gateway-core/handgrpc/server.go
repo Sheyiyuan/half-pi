@@ -84,6 +84,7 @@ func (h *handServer) Connect(rpc wire.HandGateway_ConnectServer) error {
 	ctx, cancel := context.WithCancel(rpc.Context())
 	defer cancel()
 	stream := &serverStream{rpc: rpc, writer: newSender(ctx, cancel, rpc.Send), cancel: cancel}
+	stream.writer.clear = clearMindMessageSecrets
 	result := make(chan error, 1)
 	go func() { result <- h.attach(ctx, cred, stream) }()
 	select {

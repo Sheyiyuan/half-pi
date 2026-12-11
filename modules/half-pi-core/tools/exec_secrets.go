@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,10 @@ const (
 	SecretKindEnv = "env"
 	// SecretKindFile 表示将密钥写入 0600 临时文件，并将文件路径通过环境变量传给子进程。
 	SecretKindFile = "file"
+	// MaxExecSecretMappings 限制单次命令的密钥映射数量。
+	MaxExecSecretMappings = 16
+	// MaxExecSecretBytes 限制单次命令所有密钥映射的明文总字节数。
+	MaxExecSecretBytes = 1 << 20
 )
 
 // TransientSecret 描述单次命令执行期间由 Mind 瞬时下发的密钥载荷。
@@ -43,7 +48,7 @@ func ExtractExecSecretRefs(tool string, args json.RawMessage) ([]ExecSecretRef, 
 	}
 	var p commandArgs
 	if err := json.Unmarshal(args, &p); err != nil {
-		return nil, nil
+		return nil, fmt.Errorf("decode command secret references: %w", err)
 	}
 	if len(p.Secrets) == 0 && len(p.SecretFiles) == 0 {
 		return nil, nil
@@ -54,6 +59,10 @@ func ExtractExecSecretRefs(tool string, args json.RawMessage) ([]ExecSecretRef, 
 	if err := validateSecretArgs(p); err != nil {
 		return nil, err
 	}
+	return execSecretRefs(p), nil
+}
+
+func execSecretRefs(p commandArgs) []ExecSecretRef {
 	refs := make([]ExecSecretRef, 0, len(p.Secrets)+len(p.SecretFiles))
 	for envName, handle := range p.Secrets {
 		name, _ := security.ValidateSecretHandle(handle)
@@ -66,34 +75,106 @@ func ExtractExecSecretRefs(tool string, args json.RawMessage) ([]ExecSecretRef, 
 	sort.Slice(refs, func(i, j int) bool {
 		return refs[i].EnvName < refs[j].EnvName
 	})
-	return refs, nil
+	return refs
 }
 
 type transientSecretsContextKey struct{}
 
-// WithTransientSecrets 将本次命令执行使用的瞬时密钥绑定到上下文。
-func WithTransientSecrets(ctx context.Context, secrets []TransientSecret) context.Context {
-	return context.WithValue(ctx, transientSecretsContextKey{}, secrets)
+type transientSecretPayload struct {
+	mu      sync.Mutex
+	secrets []TransientSecret
 }
 
-// TransientSecretsFromContext 返回上下文中绑定的瞬时密钥列表。
-func TransientSecretsFromContext(ctx context.Context) []TransientSecret {
-	if ctx == nil {
+// WithTransientSecrets 将密钥明文的所有权交给一次性命令上下文。
+func WithTransientSecrets(ctx context.Context, secrets []TransientSecret) context.Context {
+	if len(secrets) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, transientSecretsContextKey{}, &transientSecretPayload{secrets: secrets})
+}
+
+func takeTransientSecrets(ctx context.Context) []TransientSecret {
+	p, _ := ctx.Value(transientSecretsContextKey{}).(*transientSecretPayload)
+	if p == nil {
 		return nil
 	}
-	secrets, _ := ctx.Value(transientSecretsContextKey{}).([]TransientSecret)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	secrets := p.secrets
+	p.secrets = nil
 	return secrets
 }
 
+// ClearTransientSecrets 清零尚未被命令接管的明文，包括执行前被拒绝或取消的调用。
+func ClearTransientSecrets(ctx context.Context) {
+	zeroTransientSecrets(takeTransientSecrets(ctx))
+}
+
+func zeroTransientSecrets(secrets []TransientSecret) {
+	for i := range secrets {
+		security.ZeroBytes(secrets[i].Value)
+		secrets[i].Value = nil
+	}
+}
+
+// ValidateExecTransientSecrets 校验命令的密钥引用与收到的明文载荷逐项一致。
+func ValidateExecTransientSecrets(tool string, args json.RawMessage, secrets []TransientSecret) error {
+	refs, err := ExtractExecSecretRefs(tool, args)
+	if err != nil {
+		return err
+	}
+	if len(secrets) > 0 && tool != "exec_command" {
+		return fmt.Errorf("transient secrets are only supported on exec_command")
+	}
+	return validateTransientSecrets(refs, secrets)
+}
+
+func validateTransientSecrets(refs []ExecSecretRef, secrets []TransientSecret) error {
+	if len(refs) != len(secrets) {
+		return fmt.Errorf("approved secret references and transient secret payloads must match one-to-one")
+	}
+	if len(refs) == 0 {
+		return nil
+	}
+	approved := make(map[string]ExecSecretRef, len(refs))
+	for _, ref := range refs {
+		key := execEnvNameKey(ref.EnvName)
+		if _, exists := approved[key]; exists {
+			return fmt.Errorf("duplicate secret env name %q", ref.EnvName)
+		}
+		approved[key] = ref
+	}
+	total := 0
+	for _, secret := range secrets {
+		key := execEnvNameKey(secret.EnvName)
+		want := ExecSecretRef{EnvName: secret.EnvName, SecretName: secret.SecretName, Kind: secret.Kind}
+		if ref, exists := approved[key]; !exists || ref != want {
+			return fmt.Errorf("transient secret payload does not match an approved reference")
+		}
+		delete(approved, key)
+		if len(secret.Value) < security.MinRedactionSecretBytes || len(secret.Value) > MaxExecSecretBytes-total {
+			return fmt.Errorf("transient secret payload size is outside allowed limits")
+		}
+		total += len(secret.Value)
+		if secret.Kind == SecretKindEnv && bytes.IndexByte(secret.Value, 0) >= 0 {
+			return fmt.Errorf("transient environment secret contains a NUL byte")
+		}
+	}
+	return nil
+}
+
 type secretFileRecord struct {
-	path string
+	name string
+	file *os.File
+	info os.FileInfo
 	size int
 }
 
 type preparedExecSecrets struct {
-	secrets       []TransientSecret
 	envVars       map[string]string
 	tempDir       string
+	dirInfo       os.FileInfo
+	root          *os.Root
 	files         []secretFileRecord
 	extraReadOnly []string
 	redactor      *security.SecretRedactor
@@ -105,7 +186,6 @@ func prepareExecSecrets(secrets []TransientSecret) (*preparedExecSecrets, error)
 		return nil, nil
 	}
 	p := &preparedExecSecrets{
-		secrets: secrets,
 		envVars: make(map[string]string, len(secrets)),
 	}
 	redactionList := make([]security.RedactionSecret, 0, len(secrets))
@@ -116,34 +196,25 @@ func prepareExecSecrets(secrets []TransientSecret) (*preparedExecSecrets, error)
 	}
 
 	for i, s := range secrets {
-		if err := security.ValidateSecretEnvName(s.EnvName); err != nil {
-			return fail(err)
-		}
-		if _, dup := p.envVars[s.EnvName]; dup {
-			return fail(fmt.Errorf("duplicate secret env name %q", s.EnvName))
-		}
 		redactionList = append(redactionList, security.RedactionSecret{
 			Name:  s.SecretName,
 			Value: s.Value,
 		})
+		key := execEnvNameKey(s.EnvName)
 		switch s.Kind {
 		case SecretKindEnv:
-			p.envVars[s.EnvName] = string(s.Value)
+			p.envVars[key] = s.EnvName + "=" + string(s.Value)
 		case SecretKindFile:
 			if p.tempDir == "" {
-				dir, err := createSecretTempDir()
-				if err != nil {
+				if err := p.openTempDir(); err != nil {
 					return fail(fmt.Errorf("create secret temp dir: %w", err))
 				}
-				p.tempDir = dir
-				p.extraReadOnly = append(p.extraReadOnly, dir)
 			}
-			filePath := filepath.Join(p.tempDir, fmt.Sprintf("sec-%d", i))
-			if err := writeSecretFile(filePath, s.Value); err != nil {
+			name := fmt.Sprintf("sec-%d", i)
+			if err := p.writeSecretFile(name, s.Value); err != nil {
 				return fail(fmt.Errorf("write secret file for %q: %w", s.EnvName, err))
 			}
-			p.files = append(p.files, secretFileRecord{path: filePath, size: len(s.Value)})
-			p.envVars[s.EnvName] = filePath
+			p.envVars[key] = s.EnvName + "=" + filepath.Join(p.tempDir, name)
 		default:
 			return fail(fmt.Errorf("unsupported transient secret kind %q", s.Kind))
 		}
@@ -153,37 +224,73 @@ func prepareExecSecrets(secrets []TransientSecret) (*preparedExecSecrets, error)
 	return p, nil
 }
 
-func writeSecretFile(path string, value []byte) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+func (p *preparedExecSecrets) openTempDir() (retErr error) {
+	dir, err := createSecretTempDir()
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(value); err != nil {
-		_ = f.Close()
+	dir = filepath.Join(canonicalFilePath(filepath.Dir(dir)), filepath.Base(dir))
+	before, err := os.Lstat(dir)
+	if err != nil {
 		return err
 	}
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
+	if !before.IsDir() {
+		return fmt.Errorf("secret temp path is no longer a directory")
+	}
+	defer func() {
+		if retErr != nil {
+			if current, err := os.Lstat(dir); err == nil && os.SameFile(before, current) {
+				_ = os.Remove(dir)
+			}
+		}
+	}()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
 		return err
 	}
-	return f.Close()
+	info, err := root.Stat(".")
+	if err != nil {
+		_ = root.Close()
+		return err
+	}
+	if !os.SameFile(before, info) {
+		_ = root.Close()
+		return fmt.Errorf("secret temp directory changed while opening")
+	}
+	registerExecSecretDir(dir, info)
+	p.tempDir, p.root, p.dirInfo = dir, root, info
+	p.extraReadOnly = append(p.extraReadOnly, dir)
+	return nil
+}
+
+func (p *preparedExecSecrets) writeSecretFile(name string, value []byte) error {
+	file, info, err := openExecSecretFile(p.root, name)
+	if err != nil {
+		return err
+	}
+	p.files = append(p.files, secretFileRecord{name: name, file: file, info: info, size: len(value)})
+	if err := file.Chmod(0o600); err != nil {
+		return err
+	}
+	_, err = file.Write(value)
+	return err
 }
 
 func (p *preparedExecSecrets) applyEnv(cmd *exec.Cmd) {
 	if p == nil || len(p.envVars) == 0 {
 		return
 	}
-	env := security.WithoutHandCredentials(cmd.Environ())
+	env := cmd.Environ()
 	filtered := make([]string, 0, len(env)+len(p.envVars))
 	for _, entry := range env {
 		key, _, _ := strings.Cut(entry, "=")
-		if _, override := p.envVars[key]; override {
+		if _, override := p.envVars[execEnvNameKey(key)]; override {
 			continue
 		}
 		filtered = append(filtered, entry)
 	}
-	for k, v := range p.envVars {
-		filtered = append(filtered, k+"="+v)
+	for _, v := range p.envVars {
+		filtered = append(filtered, v)
 	}
 	cmd.Env = filtered
 }
@@ -194,38 +301,31 @@ func (p *preparedExecSecrets) Cleanup() {
 	}
 	p.cleanupOnce.Do(func() {
 		for _, rec := range p.files {
-			overwriteFileWithZeros(rec.path, rec.size)
+			overwriteFileWithZeros(rec.file, rec.size)
+			_ = rec.file.Close()
+			if current, err := p.root.Lstat(rec.name); err == nil && os.SameFile(rec.info, current) {
+				_ = p.root.Remove(rec.name)
+			}
+			unregisterExecSecretFile(rec.file)
 		}
-		if p.tempDir != "" {
-			_ = os.RemoveAll(p.tempDir)
-		}
-		for i := range p.secrets {
-			security.ZeroBytes(p.secrets[i].Value)
+		if p.root != nil {
+			_ = p.root.Close()
+			if current, err := os.Lstat(p.tempDir); err == nil && os.SameFile(p.dirInfo, current) {
+				_ = os.Remove(p.tempDir)
+			}
+			unregisterExecSecretDir(p.tempDir)
 		}
 	})
 }
 
-func overwriteFileWithZeros(path string, size int) {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
-	if size <= 0 {
-		if info, statErr := f.Stat(); statErr == nil && info.Size() > 0 {
-			size = int(info.Size())
+func overwriteFileWithZeros(file *os.File, size int) {
+	var zeros [4096]byte
+	for offset := 0; offset < size; {
+		n := min(size-offset, len(zeros))
+		if _, err := file.WriteAt(zeros[:n], int64(offset)); err != nil {
+			break
 		}
+		offset += n
 	}
-	if size > 0 {
-		zeros := make([]byte, min(size, 4096))
-		remaining := size
-		for remaining > 0 {
-			n := min(remaining, len(zeros))
-			if _, err := f.Write(zeros[:n]); err != nil {
-				break
-			}
-			remaining -= n
-		}
-	}
-	_ = f.Sync()
+	_ = file.Sync()
 }

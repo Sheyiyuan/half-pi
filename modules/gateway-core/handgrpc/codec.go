@@ -1,6 +1,7 @@
 package handgrpc
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 
@@ -44,7 +45,11 @@ func encodeMind(env protocol.Envelope) (*wire.MindMessage, error) {
 func decodeMind(msg *wire.MindMessage) (protocol.Envelope, error) {
 	switch body := msg.GetBody().(type) {
 	case *wire.MindMessage_Run:
-		return decodeRun(body.Run)
+		env, err := decodeRun(body.Run)
+		if err != nil {
+			clearMindMessageSecrets(msg)
+		}
+		return env, err
 	case *wire.MindMessage_RunCancel:
 		return newEnvelope(protocol.TypeRPCCancel, "", body.RunCancel)
 	case *wire.MindMessage_DeviceInfoRequest:
@@ -206,7 +211,7 @@ func encodeRun(env protocol.Envelope) (*wire.Run, error) {
 				EnvName:    s.EnvName,
 				SecretName: s.SecretName,
 				Kind:       s.Kind,
-				Value:      s.Value,
+				Value:      bytes.Clone(s.Value),
 			})
 		}
 	}
@@ -215,6 +220,13 @@ func encodeRun(env protocol.Envelope) (*wire.Run, error) {
 		DeadlineAt: body.DeadlineAt, Approval: body.Approval, Background: body.Background,
 		TransientSecrets: secrets,
 	}, nil
+}
+
+func clearMindMessageSecrets(msg *wire.MindMessage) {
+	for _, secret := range msg.GetRun().GetTransientSecrets() {
+		clear(secret.Value)
+		secret.Value = nil
+	}
 }
 
 func decodeRun(msg *wire.Run) (protocol.Envelope, error) {

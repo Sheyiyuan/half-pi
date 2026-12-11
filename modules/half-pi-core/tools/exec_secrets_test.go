@@ -3,6 +3,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
@@ -199,11 +202,52 @@ func TestExecCommandSecretFileInjectionAndCleanup(t *testing.T) {
 	}
 }
 
+func TestExecSecretRedactionPrecedesWhitespaceTrimming(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		command string
+		timeout int
+	}{
+		{"session", `printf '%s' "$TEST_SECRET"`, 0},
+		{"direct", `printf '%s' "$TEST_SECRET"`, 5},
+		{"direct stderr", `printf '%s' "$TEST_SECRET" >&2; exit 1`, 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mgr := NewSessionManager(SessionManagerConfig{})
+			t.Cleanup(mgr.Close)
+			ctx := WithTransientSecrets(WithSessionManager(t.Context(), mgr), []TransientSecret{{
+				EnvName: "TEST_SECRET", SecretName: "trailing_whitespace", Kind: SecretKindEnv, Value: []byte("abcde\n"),
+			}})
+			var progressMu sync.Mutex
+			var progress strings.Builder
+			ctx = executor.WithProgress(ctx, func(p executor.Progress) {
+				progressMu.Lock()
+				defer progressMu.Unlock()
+				progress.WriteString(p.Data)
+			})
+			args, err := json.Marshal(commandArgs{
+				Command: tc.command, Timeout: float64(tc.timeout), Secrets: map[string]string{"TEST_SECRET": "vault:trailing_whitespace"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := executeCommand(ctx, args, "")
+			progressMu.Lock()
+			defer progressMu.Unlock()
+			for _, got := range []string{result.Output + result.Error, progress.String()} {
+				if strings.Contains(got, "abcde") || !strings.Contains(got, "***REDACTED:trailing_whitespace***") {
+					t.Fatalf("output lost the exact redaction match: %+v", result)
+				}
+			}
+		})
+	}
+}
+
 func TestExecCommandDefenseInDepthRejectsDangerousTransientEnvAndTTY(t *testing.T) {
 	ctx := WithTransientSecrets(context.Background(), []TransientSecret{
 		{EnvName: "LD_PRELOAD", SecretName: "evil", Kind: SecretKindEnv, Value: []byte("/tmp/evil.so")},
 	})
-	res := executeCommand(ctx, json.RawMessage(`{"command":"echo hi","timeout":5}`), "")
+	res := executeCommand(ctx, json.RawMessage(`{"command":"echo hi","timeout":5,"secrets":{"LD_PRELOAD":"vault:evil"}}`), "")
 	if res.Success || !strings.Contains(res.Error, "forbidden secret env name") {
 		t.Fatalf("expected LD_PRELOAD rejection, got success=%v err=%q", res.Success, res.Error)
 	}
@@ -214,6 +258,155 @@ func TestExecCommandDefenseInDepthRejectsDangerousTransientEnvAndTTY(t *testing.
 	res = executeCommand(ttyCtx, json.RawMessage(`{"command":"echo hi","tty":true}`), "")
 	if res.Success || !strings.Contains(res.Error, "tty") {
 		t.Fatalf("expected tty rejection, got success=%v err=%q", res.Success, res.Error)
+	}
+}
+
+func TestSecretExecSessionClosesStdinAndAllowsPolling(t *testing.T) {
+	mgr := NewSessionManager(SessionManagerConfig{})
+	t.Cleanup(mgr.Close)
+	secret := []byte("stdin-test-secret")
+	ctx := WithTransientSecrets(WithSessionManager(t.Context(), mgr), []TransientSecret{{
+		EnvName: "SECRET", SecretName: "stdin_secret", Kind: SecretKindEnv, Value: secret,
+	}})
+	result := executeCommand(ctx, json.RawMessage(`{
+		"command":"if read -r line; then printf 'input received'; else printf 'stdin EOF'; fi; sleep 1; printf ' finished'",
+		"yield_time_ms":250,"secrets":{"SECRET":"vault:stdin_secret"}
+	}`), "")
+	session, ok := result.Data.(ExecSessionResult)
+	if !result.Success || !ok || !session.Running {
+		t.Fatalf("expected a live session, got %+v", result)
+	}
+	if !bytes.Equal(secret, make([]byte, len(secret))) {
+		t.Fatal("yielded session retained ownership of plaintext bytes")
+	}
+	for _, chars := range []string{"unexpected input\n", "\x03"} {
+		if _, err := mgr.WriteStdin(t.Context(), session.SessionID, chars, 0, 0); err == nil {
+			t.Fatal("secret-bearing session accepted nonempty stdin")
+		}
+	}
+	var output strings.Builder
+	output.WriteString(session.Output)
+	for range 3 {
+		poll, err := mgr.WriteStdin(t.Context(), session.SessionID, "", time.Second, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		output.WriteString(poll.Output)
+		if !poll.Running {
+			if poll.ExitCode == nil || *poll.ExitCode != 0 || output.String() != "stdin EOF finished" {
+				t.Fatalf("unexpected terminal poll %+v, output %q", poll, output.String())
+			}
+			return
+		}
+	}
+	t.Fatal("polls did not observe the secret command exit")
+}
+
+func TestSecretFileCleanupUsesOriginalFile(t *testing.T) {
+	for _, replacement := range []string{"symlink", "fifo"} {
+		t.Run(replacement, func(t *testing.T) {
+			value := []byte("file-secret-must-be-erased")
+			prepared, err := prepareExecSecrets([]TransientSecret{{EnvName: "SECRET_FILE", SecretName: "cleanup", Kind: SecretKindFile, Value: value}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(prepared.tempDir, "sec-0")
+			renamed := filepath.Join(prepared.tempDir, "renamed")
+			t.Cleanup(func() { _ = os.RemoveAll(prepared.tempDir) })
+			if err := os.Rename(path, renamed); err != nil {
+				t.Fatal(err)
+			}
+			other := filepath.Join(t.TempDir(), "other")
+			if err := os.WriteFile(other, []byte("keep original data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if replacement == "symlink" {
+				err = os.Symlink(other, path)
+			} else {
+				err = syscall.Mkfifo(path, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan struct{})
+			go func() {
+				prepared.Cleanup()
+				close(done)
+			}()
+			select {
+			case <-done:
+			case <-time.After(3 * time.Second):
+				t.Fatal("cleanup blocked on a replacement path")
+			}
+			erased, err := os.ReadFile(renamed)
+			if err != nil || !bytes.Equal(erased, make([]byte, len(value))) {
+				t.Fatalf("original file was not erased: err=%v", err)
+			}
+			untouched, err := os.ReadFile(other)
+			if err != nil || string(untouched) != "keep original data" {
+				t.Fatalf("cleanup changed an unrelated file: err=%v", err)
+			}
+		})
+	}
+}
+
+func TestNativeFilesCannotAccessActiveSecretFiles(t *testing.T) {
+	const value = "native-file-test-fixture"
+	prepared, err := prepareExecSecrets([]TransientSecret{{EnvName: "SECRET_FILE", SecretName: "native_read", Kind: SecretKindFile, Value: []byte(value)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(prepared.Cleanup)
+	path := filepath.Join(prepared.tempDir, "sec-0")
+	aliasDir, err := os.MkdirTemp(filepath.Dir(prepared.tempDir), "hp-native-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(aliasDir) })
+	symlink := filepath.Join(aliasDir, "alias-dir")
+	if err := os.Symlink(prepared.tempDir, symlink); err != nil {
+		t.Fatal(err)
+	}
+	hardlink := filepath.Join(aliasDir, "alias-file")
+	if err := os.Link(path, hardlink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(aliasDir, "public"), []byte("ordinary fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(tool, target string, recursive bool) *executor.ToolResult {
+		t.Helper()
+		args := map[string]any{"path": target, "recursive": recursive}
+		if tool == "grep" {
+			args["pattern"], args["output_mode"] = "fixture", "content"
+		}
+		callArgs, err := json.Marshal(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		definition, _ := executor.FindTool(tool)
+		return definition.Execute(t.Context(), callArgs)
+	}
+	for _, target := range []string{path, filepath.Join(symlink, "sec-0"), hardlink} {
+		for _, tool := range []string{"read_file", "grep"} {
+			result := call(tool, target, false)
+			if result.Success || !strings.Contains(result.Error, errExecSecretPath.Error()) {
+				t.Errorf("%s allowed credential path %q", tool, target)
+			}
+		}
+	}
+	if result := call("list_files", symlink, false); result.Success || !strings.Contains(result.Error, errExecSecretPath.Error()) {
+		t.Fatal("list_files allowed the credential directory")
+	}
+	for _, recursive := range []bool{false, true} {
+		result := call("list_files", aliasDir, recursive)
+		if !result.Success || strings.Contains(result.Output, "alias-") || !strings.Contains(result.Output, "public") {
+			t.Fatalf("unexpected listing for recursive=%v: %+v", recursive, result)
+		}
+	}
+	if result := call("grep", aliasDir, true); !result.Success || strings.Contains(result.Output, value) || !strings.Contains(result.Output, "ordinary fixture") {
+		t.Fatal("grep did not isolate the active credential from normal search results")
 	}
 }
 
@@ -243,7 +436,7 @@ func TestExecCommandSecretFilePassesExtraReadOnlyToSandbox(t *testing.T) {
 	ctx = WithTransientSecrets(ctx, []TransientSecret{
 		{EnvName: "CERT_FILE", SecretName: "tls_cert", Kind: SecretKindFile, Value: []byte("CERT_DATA_123456")},
 	})
-	res := executeCommand(ctx, json.RawMessage(`{"command":"test -r \"$CERT_FILE\"","timeout":5}`), "")
+	res := executeCommand(ctx, json.RawMessage(`{"command":"test -r \"$CERT_FILE\"","timeout":5,"secret_files":{"CERT_FILE":"vault:tls_cert"}}`), "")
 	if !res.Success {
 		t.Fatalf("expected success, got error=%q", res.Error)
 	}

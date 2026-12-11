@@ -214,9 +214,15 @@ func (p *grepPage) admitEntry() bool {
 }
 
 func walkGrepFiles(ctx context.Context, root, include string, visit func(string, *bufio.Reader) error) error {
+	if isExecSecretPath(root) {
+		return errExecSecretPath
+	}
 	info, err := os.Stat(root)
 	if err != nil {
 		return fmt.Errorf("检查搜索路径: %w", err)
+	}
+	if isExecSecretInfo(info) {
+		return errExecSecretPath
 	}
 	absolute, err := filepath.Abs(root)
 	if err != nil {
@@ -243,7 +249,7 @@ func walkGrepFiles(ctx context.Context, root, include string, visit func(string,
 		}
 		dirs = append(dirs, readIgnoreDirectory(ancestors[i]))
 	}
-	search := func(path, display string) error {
+	search := func(path, display string, followExplicitPath bool) error {
 		if include != "" {
 			name := filepath.Base(path)
 			if strings.ContainsRune(include, filepath.Separator) {
@@ -253,7 +259,10 @@ func walkGrepFiles(ctx context.Context, root, include string, visit func(string,
 				return nil
 			}
 		}
-		file, err := os.Open(path)
+		if followExplicitPath {
+			path = canonicalFilePath(path)
+		}
+		file, _, err := openRegularFile(path)
 		if err != nil {
 			return fmt.Errorf("打开搜索文件: %w", err)
 		}
@@ -272,7 +281,7 @@ func walkGrepFiles(ctx context.Context, root, include string, visit func(string,
 		if !info.Mode().IsRegular() || ignoredPath(dirs, absolute, false) {
 			return nil
 		}
-		err := search(absolute, root)
+		err := search(absolute, root, true)
 		if err == filepath.SkipAll {
 			return nil
 		}
@@ -301,6 +310,10 @@ func walkGrepFiles(ctx context.Context, root, include string, visit func(string,
 			return nil
 		}
 		if entry.IsDir() {
+			info, err := entry.Info()
+			if isExecSecretPath(path) || err == nil && isExecSecretInfo(info) {
+				return filepath.SkipDir
+			}
 			dirs = append(dirs, readIgnoreDirectory(path))
 			return nil
 		}
@@ -308,11 +321,11 @@ func walkGrepFiles(ctx context.Context, root, include string, visit func(string,
 			return nil
 		}
 		relative, _ := filepath.Rel(absolute, path)
-		err := search(path, filepath.Join(root, relative))
+		err := search(path, filepath.Join(root, relative), false)
 		if err == filepath.SkipAll || ctx.Err() != nil {
 			return err
 		}
-		if err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, os.ErrNotExist) {
+		if err != nil && !errors.Is(err, os.ErrPermission) && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, errExecSecretPath) {
 			return err
 		}
 		return nil

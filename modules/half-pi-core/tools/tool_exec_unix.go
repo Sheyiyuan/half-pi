@@ -10,6 +10,8 @@ import (
 
 const defaultShell = "sh"
 
+func execEnvNameKey(name string) string { return name }
+
 func shellFlag(shell string) string {
 	switch shell {
 	case "sh", "bash", "zsh":

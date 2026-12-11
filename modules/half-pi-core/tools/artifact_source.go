@@ -98,6 +98,10 @@ func OpenArtifactSource(workDir, sourcePath string) (*os.File, os.FileInfo, erro
 		file.Close()
 		return nil, nil, errors.New("发布路径在打开期间发生变化")
 	}
+	if isExecSecretInfo(current) {
+		file.Close()
+		return nil, nil, errExecSecretPath
+	}
 	return file, current, nil
 }
 

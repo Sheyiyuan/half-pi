@@ -10,6 +10,9 @@ var errNotRegularFile = errors.New("仅支持普通文件")
 
 // openRegularFile 以非阻塞方式打开普通文件，拒绝 FIFO、符号链接、套接字和设备节点。
 func openRegularFile(path string) (*os.File, os.FileInfo, error) {
+	if isExecSecretPath(path) {
+		return nil, nil, errExecSecretPath
+	}
 	linfo, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, err
@@ -42,6 +45,10 @@ func openRegularFileDescriptor(path string) (*os.File, os.FileInfo, error) {
 	if !info.Mode().IsRegular() {
 		file.Close()
 		return nil, nil, fmt.Errorf("%w: %s", errNotRegularFile, info.Mode().Type())
+	}
+	if isExecSecretInfo(info) {
+		file.Close()
+		return nil, nil, errExecSecretPath
 	}
 	return file, info, nil
 }

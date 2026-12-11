@@ -67,6 +67,7 @@ type execSession struct {
 	users     int
 	cmd       *exec.Cmd
 	tty       bool
+	pollOnly  bool
 	stdin     io.WriteCloser
 	stdout    io.ReadCloser
 	stderr    io.ReadCloser
@@ -145,6 +146,10 @@ func clampExecYieldTime(value, fallback time.Duration) time.Duration {
 
 // Start 启动进程并等待退出或让出会话；让出后的进程由管理器持有。
 func (m *SessionManager) Start(ctx context.Context, req ExecSessionRequest) (ExecSessionResult, error) {
+	if secrets := takeTransientSecrets(ctx); len(secrets) > 0 {
+		zeroTransientSecrets(secrets)
+		return ExecSessionResult{}, fmt.Errorf("transient secrets require authorized exec_command mappings")
+	}
 	p := commandArgs{
 		Command:         req.Command,
 		CWD:             req.CWD,
@@ -156,11 +161,11 @@ func (m *SessionManager) Start(ctx context.Context, req ExecSessionRequest) (Exe
 	if err := validateCommandArgs(&p, ""); err != nil {
 		return ExecSessionResult{}, err
 	}
-	return m.startCommand(ctx, p, req.TTY, req.YieldTime)
+	return m.startCommand(ctx, p, req.YieldTime, nil)
 }
 
-func (m *SessionManager) startCommand(ctx context.Context, p commandArgs, tty bool, yieldTime time.Duration) (ExecSessionResult, error) {
-	s, err := m.launch(ctx, p, tty)
+func (m *SessionManager) startCommand(ctx context.Context, p commandArgs, yieldTime time.Duration, secrets []TransientSecret) (ExecSessionResult, error) {
+	s, err := m.launch(ctx, p, secrets)
 	if err != nil {
 		return ExecSessionResult{}, err
 	}
@@ -187,15 +192,11 @@ func (m *SessionManager) startCommand(ctx context.Context, p commandArgs, tty bo
 	return s.snapshot(0, executor.FinalOutputLimit(ctx), true)
 }
 
-func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*execSession, error) {
+func (m *SessionManager) launch(ctx context.Context, p commandArgs, secrets []TransientSecret) (*execSession, error) {
 	if p.SandboxEscalate {
 		return nil, errSandboxEscalationSession
 	}
-	transientSecrets := TransientSecretsFromContext(ctx)
-	if tty && len(transientSecrets) > 0 {
-		return nil, errSecretTTYForbidden
-	}
-	prepared, err := prepareExecSecrets(transientSecrets)
+	prepared, err := prepareExecSecrets(secrets)
 	if err != nil {
 		return nil, err
 	}
@@ -269,12 +270,15 @@ func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*
 	}
 	now := time.Now()
 	s := &execSession{
-		id: id, cmd: cmd, tty: tty, started: now, lastUsed: now, users: 1,
+		id: id, cmd: cmd, tty: p.TTY, pollOnly: len(secrets) > 0, started: now, lastUsed: now, users: 1,
 		cleanup: cleanup, redactor: redactor,
 		removed: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{}),
-		poll: make(chan struct{}, 1), input: make(chan sessionInput),
+		poll:     make(chan struct{}, 1),
 		output:   sessionOutput{limit: m.cfg.MaxBufferBytes},
 		progress: &sessionProgress{ctx: ctx},
+	}
+	if !s.pollOnly {
+		s.input = make(chan sessionInput)
 	}
 	s.poll <- struct{}{}
 	if err := s.start(m.cfg.PTYStarter); err != nil {
@@ -312,6 +316,9 @@ func (m *SessionManager) WriteStdin(ctx context.Context, sessionID, chars string
 		return ExecSessionResult{}, fmt.Errorf("执行会话不存在或已被回收")
 	}
 	defer m.release(s)
+	if chars != "" && s.pollOnly {
+		return ExecSessionResult{}, fmt.Errorf("密钥执行会话仅支持轮询，stdin 已关闭")
+	}
 
 	yieldTime = clampExecYieldTime(yieldTime, 5*time.Second)
 	timer := time.NewTimer(yieldTime)
@@ -545,33 +552,43 @@ func (s *execSession) start(custom PTYStarter) error {
 		return nil
 	}
 
-	input, stdin, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer input.Close()
 	stdout, output, err := os.Pipe()
 	if err != nil {
-		stdin.Close()
 		return err
 	}
 	defer output.Close()
 	stderr, errorOutput, err := os.Pipe()
 	if err != nil {
-		stdin.Close()
 		stdout.Close()
 		return err
 	}
 	defer errorOutput.Close()
-	s.cmd.Stdin, s.cmd.Stdout, s.cmd.Stderr = input, output, errorOutput
+	var stdin *os.File
+	if !s.pollOnly {
+		var input *os.File
+		input, stdin, err = os.Pipe()
+		if err != nil {
+			stdout.Close()
+			stderr.Close()
+			return err
+		}
+		defer input.Close()
+		s.cmd.Stdin = input
+	}
+	s.cmd.Stdout, s.cmd.Stderr = output, errorOutput
 	terminate, err := startSessionPipes(s.cmd)
 	if err != nil {
-		stdin.Close()
+		if stdin != nil {
+			stdin.Close()
+		}
 		stdout.Close()
 		stderr.Close()
 		return err
 	}
-	s.stdin, s.stdout, s.stderr, s.terminate = stdin, stdout, stderr, terminate
+	if stdin != nil {
+		s.stdin = stdin
+	}
+	s.stdout, s.stderr, s.terminate = stdout, stderr, terminate
 	return nil
 }
 
@@ -585,26 +602,20 @@ func (s *execSession) run() {
 	if s.stderr != nil {
 		readers.Go(func() { s.readOutput(s.stderr, true) })
 	}
-	stopInput, inputStopped := make(chan struct{}), make(chan struct{})
-	go func() {
-		defer close(inputStopped)
-		for {
-			select {
-			case <-stopInput:
-				return
-			case req := <-s.input:
-				_, err := io.WriteString(s.stdin, req.chars)
-				req.done <- err
-			}
-		}
-	}()
+	var stopInput, inputStopped chan struct{}
+	if s.stdin != nil {
+		stopInput, inputStopped = make(chan struct{}), make(chan struct{})
+		go s.writeInput(stopInput, inputStopped)
+	}
 
 	waitErr := s.cmd.Wait()
 	end := time.Now()
 	s.kill()
-	close(stopInput)
-	if !s.tty {
-		_ = s.stdin.Close()
+	if stopInput != nil {
+		close(stopInput)
+		if !s.tty {
+			_ = s.stdin.Close()
+		}
 	}
 	// 即使子孙进程脱离原进程组并继承了管道，也为输出收尾设定上限。
 	drained := make(chan struct{})
@@ -617,7 +628,9 @@ func (s *execSession) run() {
 		<-drained
 	}
 	s.closeOutput()
-	<-inputStopped
+	if inputStopped != nil {
+		<-inputStopped
+	}
 	if s.cleanup != nil {
 		s.cleanup()
 	}
@@ -630,6 +643,19 @@ func (s *execSession) run() {
 	}
 	s.mu.Unlock()
 	close(s.done)
+}
+
+func (s *execSession) writeInput(stop <-chan struct{}, stopped chan<- struct{}) {
+	defer close(stopped)
+	for {
+		select {
+		case <-stop:
+			return
+		case req := <-s.input:
+			_, err := io.WriteString(s.stdin, req.chars)
+			req.done <- err
+		}
+	}
 }
 
 func (s *execSession) closeOutput() {

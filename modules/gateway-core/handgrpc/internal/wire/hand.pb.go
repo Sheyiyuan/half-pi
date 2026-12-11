@@ -1325,6 +1325,7 @@ type RunResult struct {
 	TaskStatus     string                 `protobuf:"bytes,7,opt,name=task_status,json=taskStatus,proto3" json:"task_status,omitempty"`
 	Blocks         []*ResultBlock         `protobuf:"bytes,8,rep,name=blocks,proto3" json:"blocks,omitempty"`
 	ProgressDigest string                 `protobuf:"bytes,9,opt,name=progress_digest,json=progressDigest,proto3" json:"progress_digest,omitempty"`
+	ExecSession    *ExecSessionResult     `protobuf:"bytes,10,opt,name=exec_session,json=execSession,proto3" json:"exec_session,omitempty"`
 	unknownFields  protoimpl.UnknownFields
 	sizeCache      protoimpl.SizeCache
 }
@@ -1420,6 +1421,13 @@ func (x *RunResult) GetProgressDigest() string {
 		return x.ProgressDigest
 	}
 	return ""
+}
+
+func (x *RunResult) GetExecSession() *ExecSessionResult {
+	if x != nil {
+		return x.ExecSession
+	}
+	return nil
 }
 
 type RunCancel struct {
@@ -2971,6 +2979,58 @@ func (x *ArtifactDownloadCommit) GetSha256() string {
 	return ""
 }
 
+type ExecSessionResult struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Exited        bool                   `protobuf:"varint,2,opt,name=exited,proto3" json:"exited,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ExecSessionResult) Reset() {
+	*x = ExecSessionResult{}
+	mi := &file_internal_wire_hand_proto_msgTypes[37]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ExecSessionResult) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ExecSessionResult) ProtoMessage() {}
+
+func (x *ExecSessionResult) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_wire_hand_proto_msgTypes[37]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ExecSessionResult.ProtoReflect.Descriptor instead.
+func (*ExecSessionResult) Descriptor() ([]byte, []int) {
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{37}
+}
+
+func (x *ExecSessionResult) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *ExecSessionResult) GetExited() bool {
+	if x != nil {
+		return x.Exited
+	}
+	return false
+}
+
 var File_internal_wire_hand_proto protoreflect.FileDescriptor
 
 const file_internal_wire_hand_proto_rawDesc = "" +
@@ -3079,7 +3139,7 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\acontent\x18\x03 \x01(\tR\acontent\x12\x14\n" +
 	"\x05bytes\x18\x04 \x01(\x03R\x05bytes\x12\x1c\n" +
 	"\ttruncated\x18\x05 \x01(\bR\ttruncated\x12\x1a\n" +
-	"\bwarnings\x18\x06 \x03(\tR\bwarnings\"\xa0\x02\n" +
+	"\bwarnings\x18\x06 \x03(\tR\bwarnings\"\xe6\x02\n" +
 	"\tRunResult\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x18\n" +
 	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x16\n" +
@@ -3090,7 +3150,9 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\vtask_status\x18\a \x01(\tR\n" +
 	"taskStatus\x123\n" +
 	"\x06blocks\x18\b \x03(\v2\x1b.halfpi.hand.v1.ResultBlockR\x06blocks\x12'\n" +
-	"\x0fprogress_digest\x18\t \x01(\tR\x0eprogressDigest\":\n" +
+	"\x0fprogress_digest\x18\t \x01(\tR\x0eprogressDigest\x12D\n" +
+	"\fexec_session\x18\n" +
+	" \x01(\v2!.halfpi.hand.v1.ExecSessionResultR\vexecSession\":\n" +
 	"\tRunCancel\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x16\n" +
 	"\x06reason\x18\x02 \x01(\tR\x06reason\"V\n" +
@@ -3217,7 +3279,10 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\x16ArtifactDownloadCommit\x12\x1f\n" +
 	"\vtotal_bytes\x18\x01 \x01(\x03R\n" +
 	"totalBytes\x12\x16\n" +
-	"\x06sha256\x18\x02 \x01(\tR\x06sha2562\x9b\x02\n" +
+	"\x06sha256\x18\x02 \x01(\tR\x06sha256\";\n" +
+	"\x11ExecSessionResult\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x16\n" +
+	"\x06exited\x18\x02 \x01(\bR\x06exited2\x9b\x02\n" +
 	"\vHandGateway\x12G\n" +
 	"\aConnect\x12\x1b.halfpi.hand.v1.HandMessage\x1a\x1b.halfpi.hand.v1.MindMessage(\x010\x01\x12]\n" +
 	"\x0eUploadArtifact\x12#.halfpi.hand.v1.ArtifactUploadChunk\x1a$.halfpi.hand.v1.ArtifactUploadResult(\x01\x12d\n" +
@@ -3235,7 +3300,7 @@ func file_internal_wire_hand_proto_rawDescGZIP() []byte {
 	return file_internal_wire_hand_proto_rawDescData
 }
 
-var file_internal_wire_hand_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
+var file_internal_wire_hand_proto_msgTypes = make([]protoimpl.MessageInfo, 38)
 var file_internal_wire_hand_proto_goTypes = []any{
 	(*HandMessage)(nil),             // 0: halfpi.hand.v1.HandMessage
 	(*MindMessage)(nil),             // 1: halfpi.hand.v1.MindMessage
@@ -3274,6 +3339,7 @@ var file_internal_wire_hand_proto_goTypes = []any{
 	(*ArtifactDownloadChunk)(nil),   // 34: halfpi.hand.v1.ArtifactDownloadChunk
 	(*ArtifactDownloadHeader)(nil),  // 35: halfpi.hand.v1.ArtifactDownloadHeader
 	(*ArtifactDownloadCommit)(nil),  // 36: halfpi.hand.v1.ArtifactDownloadCommit
+	(*ExecSessionResult)(nil),       // 37: halfpi.hand.v1.ExecSessionResult
 }
 var file_internal_wire_hand_proto_depIdxs = []int32{
 	2,  // 0: halfpi.hand.v1.HandMessage.hello:type_name -> halfpi.hand.v1.Hello
@@ -3304,23 +3370,24 @@ var file_internal_wire_hand_proto_depIdxs = []int32{
 	9,  // 25: halfpi.hand.v1.Run.background:type_name -> halfpi.hand.v1.BackgroundOptions
 	6,  // 26: halfpi.hand.v1.Run.transient_secrets:type_name -> halfpi.hand.v1.TransientSecret
 	13, // 27: halfpi.hand.v1.RunResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
-	18, // 28: halfpi.hand.v1.DeviceInfoResult.tools:type_name -> halfpi.hand.v1.ToolInfo
-	13, // 29: halfpi.hand.v1.TaskResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
-	30, // 30: halfpi.hand.v1.ArtifactUploadChunk.header:type_name -> halfpi.hand.v1.ArtifactUploadHeader
-	31, // 31: halfpi.hand.v1.ArtifactUploadChunk.commit:type_name -> halfpi.hand.v1.ArtifactUploadCommit
-	35, // 32: halfpi.hand.v1.ArtifactDownloadChunk.header:type_name -> halfpi.hand.v1.ArtifactDownloadHeader
-	36, // 33: halfpi.hand.v1.ArtifactDownloadChunk.commit:type_name -> halfpi.hand.v1.ArtifactDownloadCommit
-	0,  // 34: halfpi.hand.v1.HandGateway.Connect:input_type -> halfpi.hand.v1.HandMessage
-	29, // 35: halfpi.hand.v1.HandGateway.UploadArtifact:input_type -> halfpi.hand.v1.ArtifactUploadChunk
-	33, // 36: halfpi.hand.v1.HandGateway.DownloadArtifact:input_type -> halfpi.hand.v1.ArtifactDownloadRequest
-	1,  // 37: halfpi.hand.v1.HandGateway.Connect:output_type -> halfpi.hand.v1.MindMessage
-	32, // 38: halfpi.hand.v1.HandGateway.UploadArtifact:output_type -> halfpi.hand.v1.ArtifactUploadResult
-	34, // 39: halfpi.hand.v1.HandGateway.DownloadArtifact:output_type -> halfpi.hand.v1.ArtifactDownloadChunk
-	37, // [37:40] is the sub-list for method output_type
-	34, // [34:37] is the sub-list for method input_type
-	34, // [34:34] is the sub-list for extension type_name
-	34, // [34:34] is the sub-list for extension extendee
-	0,  // [0:34] is the sub-list for field type_name
+	37, // 28: halfpi.hand.v1.RunResult.exec_session:type_name -> halfpi.hand.v1.ExecSessionResult
+	18, // 29: halfpi.hand.v1.DeviceInfoResult.tools:type_name -> halfpi.hand.v1.ToolInfo
+	13, // 30: halfpi.hand.v1.TaskResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
+	30, // 31: halfpi.hand.v1.ArtifactUploadChunk.header:type_name -> halfpi.hand.v1.ArtifactUploadHeader
+	31, // 32: halfpi.hand.v1.ArtifactUploadChunk.commit:type_name -> halfpi.hand.v1.ArtifactUploadCommit
+	35, // 33: halfpi.hand.v1.ArtifactDownloadChunk.header:type_name -> halfpi.hand.v1.ArtifactDownloadHeader
+	36, // 34: halfpi.hand.v1.ArtifactDownloadChunk.commit:type_name -> halfpi.hand.v1.ArtifactDownloadCommit
+	0,  // 35: halfpi.hand.v1.HandGateway.Connect:input_type -> halfpi.hand.v1.HandMessage
+	29, // 36: halfpi.hand.v1.HandGateway.UploadArtifact:input_type -> halfpi.hand.v1.ArtifactUploadChunk
+	33, // 37: halfpi.hand.v1.HandGateway.DownloadArtifact:input_type -> halfpi.hand.v1.ArtifactDownloadRequest
+	1,  // 38: halfpi.hand.v1.HandGateway.Connect:output_type -> halfpi.hand.v1.MindMessage
+	32, // 39: halfpi.hand.v1.HandGateway.UploadArtifact:output_type -> halfpi.hand.v1.ArtifactUploadResult
+	34, // 40: halfpi.hand.v1.HandGateway.DownloadArtifact:output_type -> halfpi.hand.v1.ArtifactDownloadChunk
+	38, // [38:41] is the sub-list for method output_type
+	35, // [35:38] is the sub-list for method input_type
+	35, // [35:35] is the sub-list for extension type_name
+	35, // [35:35] is the sub-list for extension extendee
+	0,  // [0:35] is the sub-list for field type_name
 }
 
 func init() { file_internal_wire_hand_proto_init() }
@@ -3370,7 +3437,7 @@ func file_internal_wire_hand_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_wire_hand_proto_rawDesc), len(file_internal_wire_hand_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   37,
+			NumMessages:   38,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

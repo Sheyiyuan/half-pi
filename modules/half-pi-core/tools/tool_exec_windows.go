@@ -5,11 +5,14 @@ package tools
 import (
 	"context"
 	"os/exec"
+	"strings"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 )
 
 const defaultShell = "powershell"
+
+func execEnvNameKey(name string) string { return strings.ToUpper(name) }
 
 func init() {
 	executor.Register(commandTool("exec_cmd", "cmd"))

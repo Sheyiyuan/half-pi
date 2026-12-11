@@ -134,6 +134,23 @@ func TestStreamRedactorChunkBoundaries(t *testing.T) {
 	}
 }
 
+func TestStreamRedactorRetainsOnlyPossibleSecretPrefix(t *testing.T) {
+	redactor := NewSecretRedactor([]RedactionSecret{
+		{Name: "short", Value: []byte("abc123")},
+		{Name: "long", Value: []byte("abc123xyz")},
+	})
+	stream := redactor.NewStream()
+	if got := stream.Write("前缀 abc123"); got != "前缀 " {
+		t.Fatalf("nonsecret prefix was buffered or possible match leaked: %q", got)
+	}
+	if got := stream.Write("xyz"); got != "***REDACTED:long***" {
+		t.Fatalf("complete split secret was not masked immediately: %q", got)
+	}
+	if tail := stream.Flush(); tail != "" {
+		t.Fatalf("unexpected tail: %q", tail)
+	}
+}
+
 func TestZeroBytes(t *testing.T) {
 	buf := []byte("super-secret-bytes")
 	ZeroBytes(buf)

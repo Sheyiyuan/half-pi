@@ -54,6 +54,12 @@ func listFilesExecute(ctx context.Context, args json.RawMessage) *executor.ToolR
 	if p.Path == "" {
 		p.Path = "."
 	}
+	if isExecSecretPath(p.Path) {
+		return &executor.ToolResult{Error: errExecSecretPath.Error()}
+	}
+	if info, err := os.Stat(p.Path); err == nil && isExecSecretInfo(info) {
+		return &executor.ToolResult{Error: errExecSecretPath.Error()}
+	}
 	if p.Limit <= 0 {
 		p.Limit = 200
 	}
@@ -182,10 +188,10 @@ func readDir(root string, pattern string) ([]fileEntry, error) {
 	var entries []fileEntry
 	for _, de := range dirEntries {
 		info, err := de.Info()
-		if err != nil {
+		name := filepath.Join(root, de.Name())
+		if err != nil || isExecSecretInfo(info) || de.Type()&os.ModeSymlink != 0 && isExecSecretPath(name) {
 			continue
 		}
-		name := filepath.Join(root, de.Name())
 		if pattern != "" {
 			if !de.IsDir() {
 				matched, _ := filepath.Match(pattern, de.Name())
@@ -255,6 +261,16 @@ func walkFiles(root string, pattern string) ([]fileEntry, error) {
 		if err != nil {
 			return nil // 跳过无法访问的目录
 		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if isExecSecretInfo(info) || d.Type()&os.ModeSymlink != 0 && isExecSecretPath(path) {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if path == root {
 			return nil
 		}
@@ -266,7 +282,6 @@ func walkFiles(root string, pattern string) ([]fileEntry, error) {
 				}
 			}
 		}
-		info, _ := d.Info()
 		entries = append(entries, fileEntry{
 			path:  path,
 			size:  info.Size(),

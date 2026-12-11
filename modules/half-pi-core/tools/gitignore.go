@@ -22,11 +22,7 @@ type ignoreDirectory struct {
 func readIgnoreDirectory(path string) ignoreDirectory {
 	dir := ignoreDirectory{path: path}
 	ignorePath := filepath.Join(path, ".gitignore")
-	info, err := os.Lstat(ignorePath)
-	if err != nil || !info.Mode().IsRegular() {
-		return dir
-	}
-	file, err := os.Open(ignorePath)
+	file, _, err := openRegularFile(ignorePath)
 	if err != nil {
 		return dir
 	}

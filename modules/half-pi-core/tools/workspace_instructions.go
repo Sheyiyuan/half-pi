@@ -28,7 +28,7 @@ func ReadWorkspaceInstructions(workDir string) string {
 	}
 	defer file.Close()
 	current, err := file.Stat()
-	if err != nil || !current.Mode().IsRegular() || !os.SameFile(info, current) {
+	if err != nil || !current.Mode().IsRegular() || !os.SameFile(info, current) || isExecSecretInfo(current) {
 		return ""
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxWorkspaceInstructionsBytes+1))

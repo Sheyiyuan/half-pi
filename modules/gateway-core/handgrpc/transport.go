@@ -83,12 +83,14 @@ func secureTLS(config *tls.Config) *tls.Config {
 }
 
 // sender 在每条流中串行写入。传输阻塞超时后关闭整条流，避免后续
-// 消息与已无法确认送达的消息争用写入顺序。
+// 消息与已无法确认送达的消息争用写入顺序。clear 清理由发送方拥有的
+// 消息缓冲；写入一旦开始，只有写协程可以在返回后清理。
 type sender[T any] struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 	gate   chan struct{}
 	write  func(T) error
+	clear  func(T)
 }
 
 func newSender[T any](ctx context.Context, cancel context.CancelFunc, write func(T) error) sender[T] {
@@ -98,6 +100,12 @@ func newSender[T any](ctx context.Context, cancel context.CancelFunc, write func
 func (s *sender[T]) send(ctx context.Context, message T) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
+	writeStarted := false
+	defer func() {
+		if !writeStarted && s.clear != nil {
+			s.clear(message)
+		}
+	}()
 
 	select {
 	case s.gate <- struct{}{}:
@@ -116,8 +124,12 @@ func (s *sender[T]) send(ctx context.Context, message T) error {
 	}
 
 	result := make(chan error, 1)
+	writeStarted = true
 	go func() {
 		err := s.write(message)
+		if s.clear != nil {
+			s.clear(message)
+		}
 		<-s.gate
 		result <- err
 	}()

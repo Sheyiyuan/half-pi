@@ -10,7 +10,8 @@ import (
 	"unicode/utf8"
 )
 
-const minRedactionSecretLen = 6
+// MinRedactionSecretBytes 是可由密钥脱敏器保护的最小明文字节数。
+const MinRedactionSecretBytes = 6
 
 var (
 	secretNamePattern    = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
@@ -105,7 +106,7 @@ func NewSecretRedactor(secrets []RedactionSecret) *SecretRedactor {
 	seen := make(map[string]struct{})
 	var patterns []redactionPattern
 	add := func(pattern, replacement string) {
-		if len(pattern) < minRedactionSecretLen {
+		if len(pattern) < MinRedactionSecretBytes {
 			return
 		}
 		if _, dup := seen[pattern]; dup {
@@ -115,7 +116,7 @@ func NewSecretRedactor(secrets []RedactionSecret) *SecretRedactor {
 		patterns = append(patterns, redactionPattern{pattern: pattern, replacement: replacement})
 	}
 	addVariants := func(val, replacement string) {
-		if len(val) < minRedactionSecretLen {
+		if len(val) < MinRedactionSecretBytes {
 			return
 		}
 		rawBytes := []byte(val)
@@ -128,7 +129,7 @@ func NewSecretRedactor(secrets []RedactionSecret) *SecretRedactor {
 	}
 
 	for _, s := range secrets {
-		if len(s.Value) < minRedactionSecretLen {
+		if len(s.Value) < MinRedactionSecretBytes {
 			continue
 		}
 		label := s.Name
@@ -138,7 +139,7 @@ func NewSecretRedactor(secrets []RedactionSecret) *SecretRedactor {
 		replacement := "***REDACTED:" + label + "***"
 		raw := string(s.Value)
 		addVariants(raw, replacement)
-		if trimmed := strings.TrimSpace(raw); trimmed != raw && len(trimmed) >= minRedactionSecretLen {
+		if trimmed := strings.TrimSpace(raw); trimmed != raw && len(trimmed) >= MinRedactionSecretBytes {
 			addVariants(trimmed, replacement)
 		}
 	}
@@ -167,11 +168,14 @@ func NewSecretRedactor(secrets []RedactionSecret) *SecretRedactor {
 	return r
 }
 
-func (r *SecretRedactor) matchAt(s string, pos int) (string, int, bool) {
-	candidates := r.byFirstByte[s[pos]]
-	for _, p := range candidates {
-		if strings.HasPrefix(s[pos:], p.pattern) {
-			return p.replacement, len(p.pattern), true
+func (r *SecretRedactor) matchStreamPrefix(s string) (replacement string, size int, pending bool) {
+	for _, p := range r.byFirstByte[s[0]] {
+		if strings.HasPrefix(s, p.pattern) {
+			return p.replacement, len(p.pattern), false
+		}
+		// 候选按长度降序；较长候选未确定前不能消耗较短匹配。
+		if len(s) < len(p.pattern) && strings.HasPrefix(p.pattern, s) {
+			return "", 0, true
 		}
 	}
 	return "", 0, false
@@ -198,7 +202,7 @@ func (r *SecretRedactor) NewStream() *StreamRedactor {
 	return &StreamRedactor{redactor: r}
 }
 
-// StreamRedactor 维护 maxPatternLen-1 字节的滑动尾缓冲以对流式输出执行脱敏。
+// StreamRedactor 保留仍可能匹配的尾部或未完整的 UTF-8 字符，对流式输出执行脱敏。
 type StreamRedactor struct {
 	redactor *SecretRedactor
 	buf      string
@@ -213,15 +217,15 @@ func (s *StreamRedactor) Write(chunk string) string {
 		return ""
 	}
 	s.buf += chunk
-	maxLen := s.redactor.maxPatternLen
-	if len(s.buf) < maxLen {
-		return ""
-	}
 	var out strings.Builder
 	i := 0
 	lastMatchEnd := 0
-	for i <= len(s.buf)-maxLen {
-		if rep, matchLen, ok := s.redactor.matchAt(s.buf, i); ok {
+	for i < len(s.buf) {
+		rep, matchLen, pending := s.redactor.matchStreamPrefix(s.buf[i:])
+		if pending {
+			break
+		}
+		if matchLen > 0 {
 			out.WriteString(rep)
 			lastMatchEnd = out.Len()
 			i += matchLen

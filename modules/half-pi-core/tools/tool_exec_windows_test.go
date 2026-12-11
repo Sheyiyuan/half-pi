@@ -20,6 +20,17 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 )
 
+func TestWindowsExecSecretEnvNamesRejectCaseCollisions(t *testing.T) {
+	args := json.RawMessage(`{"command":"echo check","secrets":{"MyCredential":"vault:env_value"},"secret_files":{"MYCREDENTIAL":"vault:file_value"}}`)
+	secrets := []TransientSecret{
+		{EnvName: "MyCredential", SecretName: "env_value", Kind: SecretKindEnv, Value: []byte("env-secret")},
+		{EnvName: "MYCREDENTIAL", SecretName: "file_value", Kind: SecretKindFile, Value: []byte("file-secret")},
+	}
+	if err := ValidateExecTransientSecrets("exec_command", args, secrets); err == nil || !strings.Contains(err.Error(), "duplicate secret env name") {
+		t.Fatalf("case-insensitive duplicate accepted: %v", err)
+	}
+}
+
 func TestRunCommandCancelsWindowsProcessTree(t *testing.T) {
 	childPIDFile := t.TempDir() + `\child.pid`
 	pidFile := t.TempDir() + `\grandchild.pid`

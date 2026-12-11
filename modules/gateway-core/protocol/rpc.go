@@ -117,17 +117,24 @@ type RPCProgress struct {
 	Data  string       `json:"data"`
 }
 
+// ExecSessionResult 是 Hand 进程管理器确认的会话及其退出状态。
+type ExecSessionResult struct {
+	ID     string `json:"id"`
+	Exited bool   `json:"exited,omitempty"`
+}
+
 // RPCResult 是 Hand 执行工具后的最终返回。
 type RPCResult struct {
-	RunID          string            `json:"run_id"`
-	Success        bool              `json:"success"`
-	Output         string            `json:"output,omitempty"`
-	Error          string            `json:"error,omitempty"`
-	Truncated      bool              `json:"truncated,omitempty"`
-	TaskID         string            `json:"task_id,omitempty"`
-	TaskStatus     TaskStatus        `json:"task_status,omitempty"`
-	Blocks         []ToolResultBlock `json:"blocks,omitempty"`
-	ProgressDigest string            `json:"progress_digest,omitempty"`
+	RunID          string             `json:"run_id"`
+	Success        bool               `json:"success"`
+	Output         string             `json:"output,omitempty"`
+	Error          string             `json:"error,omitempty"`
+	Truncated      bool               `json:"truncated,omitempty"`
+	TaskID         string             `json:"task_id,omitempty"`
+	TaskStatus     TaskStatus         `json:"task_status,omitempty"`
+	Blocks         []ToolResultBlock  `json:"blocks,omitempty"`
+	ProgressDigest string             `json:"progress_digest,omitempty"`
+	ExecSession    *ExecSessionResult `json:"exec_session,omitempty"`
 }
 
 // RPCCancel 请求 Hand 取消指定 run。
@@ -324,6 +331,16 @@ func ValidateRPCResult(msg RPCResult) error {
 		}
 		if !validTaskStatus(msg.TaskStatus) {
 			return fmt.Errorf("unknown task status %q", msg.TaskStatus)
+		}
+	}
+	if msg.ExecSession != nil {
+		id := msg.ExecSession.ID
+		var decoded [16]byte
+		if len(id) != hex.EncodedLen(len(decoded)) || msg.TaskID != "" {
+			return fmt.Errorf("invalid exec_session metadata")
+		}
+		if _, err := hex.Decode(decoded[:], []byte(id)); err != nil {
+			return fmt.Errorf("invalid exec_session metadata")
 		}
 	}
 	if len(msg.Blocks) > MaxFaceResultBlocks {

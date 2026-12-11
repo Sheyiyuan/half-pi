@@ -236,3 +236,37 @@ func TestTransientSecretsRoundtripAndDigestExclusion(t *testing.T) {
 		t.Fatalf("secret[1] mismatch: %+v", decodedRPC.TransientSecrets[1])
 	}
 }
+
+func TestExecSessionMetadataProtobufRoundtrip(t *testing.T) {
+	for _, exited := range []bool{false, true} {
+		want := protocol.ExecSessionResult{ID: "00112233445566778899aabbccddeeff", Exited: exited}
+		env, err := protocol.NewEnvelope("", protocol.TypeRPCResult, protocol.RPCResult{RunID: "run", Success: true, ExecSession: &want})
+		if err != nil {
+			t.Fatal(err)
+		}
+		encoded, err := encodeHand(*env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := proto.Marshal(encoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frame wire.HandMessage
+		if err := proto.Unmarshal(data, &frame); err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeHand(&frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := protocol.DecodePayload[protocol.RPCResult](&decoded)
+		if err != nil || got.ExecSession == nil || *got.ExecSession != want || protocol.ValidateRPCResult(got) != nil {
+			t.Fatalf("invalid session metadata roundtrip: %+v, %v", got, err)
+		}
+		got.ExecSession.ID = "invalid"
+		if err := protocol.ValidateRPCResult(got); err == nil {
+			t.Fatal("invalid session ID accepted")
+		}
+	}
+}

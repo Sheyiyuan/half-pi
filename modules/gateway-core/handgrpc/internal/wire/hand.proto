@@ -143,6 +143,7 @@ message RunResult {
   string task_status = 7;
   repeated ResultBlock blocks = 8;
   string progress_digest = 9;
+  ExecSessionResult exec_session = 10;
 }
 
 message RunCancel {
@@ -299,4 +300,9 @@ message ArtifactDownloadHeader {
 message ArtifactDownloadCommit {
   int64 total_bytes = 1;
   string sha256 = 2;
+}
+
+message ExecSessionResult {
+  string id = 1;
+  bool exited = 2;
 }

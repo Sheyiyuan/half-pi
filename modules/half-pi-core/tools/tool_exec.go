@@ -197,6 +197,9 @@ func validateSecretArgs(p commandArgs) error {
 	if p.TTY {
 		return errSecretTTYForbidden
 	}
+	if len(p.Secrets)+len(p.SecretFiles) > MaxExecSecretMappings {
+		return fmt.Errorf("exec_command supports at most %d secret mappings", MaxExecSecretMappings)
+	}
 	for envName, handle := range p.Secrets {
 		if err := security.ValidateSecretEnvName(envName); err != nil {
 			return err
@@ -227,6 +230,8 @@ func execYieldMillis(value int64) time.Duration {
 }
 
 func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string) *executor.ToolResult {
+	transientSecrets := takeTransientSecrets(ctx)
+	defer zeroTransientSecrets(transientSecrets)
 	p, err := parseCommandArgs(args, fixedShell)
 	if err != nil {
 		return &executor.ToolResult{Error: err.Error()}
@@ -235,13 +240,15 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 	if background && p.TTY {
 		return &executor.ToolResult{Error: DurableTTYError}
 	}
-	transientSecrets := TransientSecretsFromContext(ctx)
 	if p.TTY && len(transientSecrets) > 0 {
 		return &executor.ToolResult{Error: errSecretTTYForbidden.Error()}
 	}
+	if err := validateTransientSecrets(execSecretRefs(p), transientSecrets); err != nil {
+		return &executor.ToolResult{Error: err.Error()}
+	}
 	legacyTimeout := p.Timeout > 0 && p.YieldTimeMs == 0 && !p.TTY
 	if !background && !legacyTimeout && !p.SandboxEscalate {
-		session, err := SessionManagerFromContext(ctx).startCommand(ctx, p, p.TTY, execYieldMillis(p.YieldTimeMs))
+		session, err := SessionManagerFromContext(ctx).startCommand(ctx, p, execYieldMillis(p.YieldTimeMs), transientSecrets)
 		if err != nil {
 			return &executor.ToolResult{Error: err.Error()}
 		}
@@ -287,19 +294,13 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 	if err != nil {
 		msg := fmt.Sprintf("执行失败: %v", err)
 		if stderr.Len() > 0 {
-			msg += "\n" + strings.TrimSpace(stderr.String())
+			msg += "\n" + strings.TrimSpace(redactor.RedactString(stderr.String()))
 		}
-		if redactor != nil {
-			msg = redactor.RedactString(msg)
-		}
-		return &executor.ToolResult{Error: msg}
+		return &executor.ToolResult{Error: redactor.RedactString(msg)}
 	}
-	output := strings.TrimSpace(stdout.String())
+	output := strings.TrimSpace(redactor.RedactString(stdout.String()))
 	if stderr.Len() > 0 {
-		output = strings.TrimSpace(output + "\n" + stderr.String())
-	}
-	if redactor != nil {
-		output = redactor.RedactString(output)
+		output = strings.TrimSpace(redactor.RedactString(output + "\n" + stderr.String()))
 	}
 	return &executor.ToolResult{Success: true, Output: output}
 }
