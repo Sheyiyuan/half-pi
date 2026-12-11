@@ -63,6 +63,7 @@ type Gateway struct {
 	delegationGrant     func(context.Context, string, string, []string) (delegation.Grant, error)
 	ruleAnalysisEnabled bool
 	workEnabled         bool
+	secretVerifyLimiter *secretVerifyLimiter
 
 	mu          sync.Mutex
 	connections map[*hub.Peer]*connection
@@ -131,6 +132,7 @@ func New(config Config) (*Gateway, error) {
 		delegations: config.Delegations, delegationAllowed: config.DelegationAllowed, delegationGrant: config.DelegationGrant,
 		ruleAnalysisEnabled: config.RuleAnalysisEnabled,
 		workEnabled:         config.WorkEnabled,
+		secretVerifyLimiter: newSecretVerifyLimiter(),
 	}
 	gateway.chats.store = config.Store
 	if _, err := rand.Read(gateway.cursorKey[:]); err != nil {

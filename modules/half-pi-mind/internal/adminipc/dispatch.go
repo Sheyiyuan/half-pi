@@ -119,7 +119,7 @@ func (s *Server) dispatch(req Request) (any, error) {
 		if _, err := decodeParams[emptyParams](req.Params); err != nil {
 			return nil, err
 		}
-		return s.service.ListSecrets()
+		return s.service.ListSecrets(meta)
 	case "secret.verify":
 		params, err := decodeParams[management.SecretVerifyParams](req.Params)
 		defer clear(params.Candidate)

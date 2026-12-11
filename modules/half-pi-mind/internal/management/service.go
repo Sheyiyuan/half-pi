@@ -158,6 +158,7 @@ func ExpandProfile(profile string) ([]protocol.FaceScope, error) {
 			protocol.FaceScopeApprove,
 			protocol.FaceScopeHandsRead,
 			protocol.FaceScopeHandsManage,
+			protocol.FaceScopeSecretsManage,
 			protocol.FaceScopeTasksRead,
 			protocol.FaceScopeTasksCancel,
 			protocol.FaceScopePathsComplete,

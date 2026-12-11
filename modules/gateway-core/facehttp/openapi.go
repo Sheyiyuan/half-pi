@@ -54,6 +54,10 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceHandCredentialList:      protocol.FaceHandCredentialList{},
 	protocol.TypeFaceHandAdd:                 protocol.FaceHandAdd{},
 	protocol.TypeFaceHandRemove:              protocol.FaceHandRemove{},
+	protocol.TypeFaceSecretList:              protocol.FaceSecretList{},
+	protocol.TypeFaceSecretUpsert:            protocol.FaceSecretUpsert{},
+	protocol.TypeFaceSecretVerify:            protocol.FaceSecretVerify{},
+	protocol.TypeFaceSecretDelete:            protocol.FaceSecretDelete{},
 	protocol.TypeFacePathComplete:            protocol.FacePathComplete{},
 	protocol.TypeFaceReportList:              protocol.FaceReportList{},
 	protocol.TypeFaceRuleAnalysisSet:         protocol.FaceRuleAnalysisSet{},
@@ -89,6 +93,10 @@ var commandResultPayloads = map[string]any{
 	protocol.TypeFaceHandCredentialList: protocol.FaceHandCredentialListResult{},
 	protocol.TypeFaceHandAdd:            protocol.FaceHandAddResult{},
 	protocol.TypeFaceHandRemove:         protocol.FaceHandRemoveResult{},
+	protocol.TypeFaceSecretList:         protocol.FaceSecretListResult{},
+	protocol.TypeFaceSecretUpsert:       protocol.FaceSecretUpsertResult{},
+	protocol.TypeFaceSecretVerify:       protocol.FaceSecretVerifyResult{},
+	protocol.TypeFaceSecretDelete:       protocol.FaceSecretDeleteResult{},
 
 	protocol.TypeFaceModelList:               protocol.FaceModelListResult{},
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderView{},
@@ -339,6 +347,9 @@ func commandOperation(typ string, dto reflect.Type) object {
 		case protocol.TypeFaceHandCredentialList, protocol.TypeFaceHandAdd, protocol.TypeFaceHandRemove:
 			operation["x-face-feature"] = protocol.FaceFeatureHandsManage
 			operation["x-face-scope"] = protocol.FaceScopeHandsManage
+		case protocol.TypeFaceSecretList, protocol.TypeFaceSecretUpsert, protocol.TypeFaceSecretVerify, protocol.TypeFaceSecretDelete:
+			operation["x-face-feature"] = protocol.FaceFeatureSecrets
+			operation["x-face-scope"] = protocol.FaceScopeSecretsManage
 		default:
 			operation["x-face-feature"] = protocol.FaceFeatureModels
 		}

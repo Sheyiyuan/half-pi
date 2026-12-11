@@ -22,6 +22,7 @@ var validFaceScopes = map[protocol.FaceScope]struct{}{
 	protocol.FaceScopeApprove:       {},
 	protocol.FaceScopeHandsRead:     {},
 	protocol.FaceScopeHandsManage:   {},
+	protocol.FaceScopeSecretsManage: {},
 	protocol.FaceScopeTasksRead:     {},
 	protocol.FaceScopeTasksCancel:   {},
 	protocol.FaceScopePathsComplete: {},
@@ -46,6 +47,14 @@ func (s *Store) FaceIdentityByLabel(label string) (*protocol.FaceIdentity, error
 		return nil, nil
 	}
 	return scanFaceIdentity(s.db.QueryRow(`SELECT id, label, scopes FROM face_tokens WHERE label = ?`, label))
+}
+
+// FaceIdentityByID 按数字主键返回不含凭据秘密的 Face 身份；不存在时返回 nil。
+func (s *Store) FaceIdentityByID(id int64) (*protocol.FaceIdentity, error) {
+	if id <= 0 {
+		return nil, nil
+	}
+	return scanFaceIdentity(s.db.QueryRow(`SELECT id, label, scopes FROM face_tokens WHERE id = ?`, id))
 }
 
 func scanFaceIdentity(row *sql.Row) (*protocol.FaceIdentity, error) {

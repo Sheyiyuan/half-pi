@@ -119,7 +119,7 @@ func runSecretList(args []string, output io.Writer) error {
 		return usage("unsupported format %q", *format)
 	}
 	result, err := callManaged("secret.list", map[string]any{}, func(svc *management.Service, meta management.RequestMeta) (any, error) {
-		return svc.ListSecrets()
+		return svc.ListSecrets(meta)
 	})
 	if err != nil {
 		return err

@@ -67,6 +67,10 @@ func TestOpenAPIWorkspaceCommands(t *testing.T) {
 		protocol.TypeFaceHandCredentialList: protocol.FaceFeatureHandsManage,
 		protocol.TypeFaceHandAdd:            protocol.FaceFeatureHandsManage,
 		protocol.TypeFaceHandRemove:         protocol.FaceFeatureHandsManage,
+		protocol.TypeFaceSecretList:         protocol.FaceFeatureSecrets,
+		protocol.TypeFaceSecretUpsert:       protocol.FaceFeatureSecrets,
+		protocol.TypeFaceSecretVerify:       protocol.FaceFeatureSecrets,
+		protocol.TypeFaceSecretDelete:       protocol.FaceFeatureSecrets,
 	} {
 		path, ok := CommandPath(command)
 		post := spec.Paths[path].Post

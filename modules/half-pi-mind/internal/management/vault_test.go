@@ -93,7 +93,7 @@ func TestManagementVaultLifecycleAndSecretFreeAudits(t *testing.T) {
 		t.Fatalf("saved = %+v", saved)
 	}
 
-	list, err := svc.ListSecrets()
+	list, err := svc.ListSecrets(meta)
 	if err != nil {
 		t.Fatalf("ListSecrets: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestManagementVaultFailClosedWhenUnavailable(t *testing.T) {
 	if !errors.As(err, &mgmtErr) || mgmtErr.Code != "vault_unavailable" {
 		t.Fatalf("expected vault_unavailable, got %#v", err)
 	}
-	if _, err := svc.ListSecrets(); !errors.As(err, &mgmtErr) || mgmtErr.Code != "vault_unavailable" {
+	if _, err := svc.ListSecrets(meta); !errors.As(err, &mgmtErr) || mgmtErr.Code != "vault_unavailable" {
 		t.Fatalf("ListSecrets expected vault_unavailable, got %#v", err)
 	}
 	assertNoSecretInAudits(t, dbPath, "secret-should-not-leak")

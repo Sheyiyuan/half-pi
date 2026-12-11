@@ -85,7 +85,15 @@ const (
 	// TypeFaceHandAdd 请求创建新的 Hand 凭据。
 	TypeFaceHandAdd = "face.hand.add"
 	// TypeFaceHandRemove 请求撤销指定的 Hand 凭据。
-	TypeFaceHandRemove   = "face.hand.remove"
+	TypeFaceHandRemove = "face.hand.remove"
+	// TypeFaceSecretList 请求列出保险箱密钥元数据（不含明文）。
+	TypeFaceSecretList = "face.secret.list"
+	// TypeFaceSecretUpsert 请求写入或轮换保险箱密钥。
+	TypeFaceSecretUpsert = "face.secret.upsert"
+	// TypeFaceSecretVerify 请求核验保险箱密钥候选值。
+	TypeFaceSecretVerify = "face.secret.verify"
+	// TypeFaceSecretDelete 请求删除指定保险箱密钥。
+	TypeFaceSecretDelete = "face.secret.delete"
 	TypeFacePathComplete = "face.path.complete"
 	TypeFaceSkillList    = "face.skill.list"
 	TypeFaceTaskList     = "face.task.list"
@@ -120,7 +128,9 @@ const (
 	FaceScopeApprove       FaceScope = "face:approve"
 	FaceScopeHandsRead     FaceScope = "face:hands:read"
 	// FaceScopeHandsManage 允许 Face 列出、创建和撤销 Hand 凭据。
-	FaceScopeHandsManage   FaceScope = "face:hands:manage"
+	FaceScopeHandsManage FaceScope = "face:hands:manage"
+	// FaceScopeSecretsManage 允许 Face 列出、写入、核验和删除保险箱密钥元数据与凭据。
+	FaceScopeSecretsManage FaceScope = "face:secrets:manage"
 	FaceScopeTasksRead     FaceScope = "face:tasks:read"
 	FaceScopeTasksCancel   FaceScope = "face:tasks:cancel"
 	FaceScopePathsComplete FaceScope = "face:paths:complete"
@@ -154,6 +164,8 @@ const (
 	FaceFeatureArtifacts FaceFeature = "artifacts.v1"
 	// FaceFeatureHandsManage 协商 Hand 凭据管理能力。
 	FaceFeatureHandsManage FaceFeature = "hands_manage.v1"
+	// FaceFeatureSecrets 协商保险箱密钥只写管理能力。
+	FaceFeatureSecrets FaceFeature = "secrets.v1"
 )
 
 // FaceProfile 是凭据的用户角色。observer 永远不能请求透明工具详情。
@@ -223,6 +235,7 @@ const (
 	FaceErrorHandOffline          FaceErrorCode = "hand_offline"
 	FaceErrorLogUnavailable       FaceErrorCode = "log_unavailable"
 	FaceErrorBusy                 FaceErrorCode = "busy"
+	FaceErrorRateLimited          FaceErrorCode = "rate_limited"
 	FaceErrorCancelled            FaceErrorCode = "cancelled"
 	FaceErrorTimeout              FaceErrorCode = "timeout"
 	FaceErrorInternal             FaceErrorCode = "internal_error"
@@ -327,7 +340,15 @@ const (
 	// FaceOperationHandAdd 标识创建 Hand 凭据的操作。
 	FaceOperationHandAdd FaceOperation = "hand.add"
 	// FaceOperationHandRemove 标识撤销 Hand 凭据的操作。
-	FaceOperationHandRemove          FaceOperation = "hand.remove"
+	FaceOperationHandRemove FaceOperation = "hand.remove"
+	// FaceOperationSecretList 标识列出保险箱密钥元数据的操作。
+	FaceOperationSecretList FaceOperation = "secret.list"
+	// FaceOperationSecretUpsert 标识写入或轮换保险箱密钥的操作。
+	FaceOperationSecretUpsert FaceOperation = "secret.upsert"
+	// FaceOperationSecretVerify 标识核验保险箱密钥的操作。
+	FaceOperationSecretVerify FaceOperation = "secret.verify"
+	// FaceOperationSecretDelete 标识删除保险箱密钥的操作。
+	FaceOperationSecretDelete        FaceOperation = "secret.delete"
 	FaceOperationPathComplete        FaceOperation = "path.complete"
 	FaceOperationSkillList           FaceOperation = "skill.list"
 	FaceOperationTaskList            FaceOperation = "task.list"

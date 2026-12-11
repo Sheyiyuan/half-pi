@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 )
 
 // ErrVaultSecretNotFound 表示指定名称的保险箱密钥不存在。
@@ -13,6 +17,9 @@ var ErrVaultSecretNotFound = errors.New("vault secret not found")
 
 // ErrVaultSecretConflict 表示保险箱密钥版本或标识冲突。
 var ErrVaultSecretConflict = errors.New("vault secret conflict")
+
+// ErrSecretManagementForbidden 表示 Face 主体缺少密钥管理权限。
+var ErrSecretManagementForbidden = errors.New("face principal lacks secret management scope")
 
 // VaultSecretRecord 是 vault_secrets 表中单条加密密钥记录。
 type VaultSecretRecord struct {
@@ -100,6 +107,10 @@ func (s *Store) UpsertVaultSecretAudited(record VaultSecretRecord, audit Managem
 		return VaultSecretRecord{}, err
 	}
 	defer tx.Rollback()
+
+	if err := authorizeSecretMutation(tx, audit); err != nil {
+		return VaultSecretRecord{}, err
+	}
 
 	var (
 		existingID        string
@@ -225,6 +236,10 @@ func (s *Store) DeleteVaultSecretAudited(name string, audit ManagementAudit) (Va
 	}
 	defer tx.Rollback()
 
+	if err := authorizeSecretMutation(tx, audit); err != nil {
+		return VaultSecretRecord{}, err
+	}
+
 	row := tx.QueryRow(`SELECT
 		id, name, description, kind, ciphertext, nonce,
 		verify_salt, verify_hash, version, allowed_hands, hand_principals, allowed_hosts,
@@ -260,6 +275,24 @@ func (s *Store) DeleteVaultSecretAudited(name string, audit ManagementAudit) (Va
 		return VaultSecretRecord{}, fmt.Errorf("commit vault secret delete: %w", err)
 	}
 	return existing, nil
+}
+
+func authorizeSecretMutation(tx *sql.Tx, audit ManagementAudit) error {
+	if audit.Source != "face" {
+		return nil
+	}
+	id, err := strconv.ParseInt(audit.FacePrincipalID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != audit.FacePrincipalID {
+		return ErrSecretManagementForbidden
+	}
+	identity, err := scanFaceIdentity(tx.QueryRow(`SELECT id, label, scopes FROM face_tokens WHERE id = ?`, id))
+	if err != nil {
+		return err
+	}
+	if identity == nil || !slices.Contains(identity.Scopes, protocol.FaceScopeSecretsManage) {
+		return ErrSecretManagementForbidden
+	}
+	return nil
 }
 
 type vaultSecretScanner interface {

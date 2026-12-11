@@ -2,7 +2,10 @@ package management
 
 import (
 	"errors"
+	"slices"
+	"strconv"
 
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
@@ -87,6 +90,12 @@ func (s *Service) SetSecret(meta RequestMeta, params SecretSetParams) (vault.Sec
 		kind = vault.KindEnv
 	}
 	audit := s.audit(meta, "secret.set", "secret", "", params.Name)
+	if authErr := s.authorizeFaceSecrets(meta); authErr != nil {
+		if auditErr := s.auditFailure(audit, authErr.Code, authErr); auditErr != nil {
+			return vault.SecretMeta{}, wrap("internal", "write failure audit", auditErr)
+		}
+		return vault.SecretMeta{}, authErr
+	}
 	v, vaultErr := s.activeVault()
 	if vaultErr != nil {
 		if auditErr := s.auditFailure(audit, vaultErr.Code, vaultErr); auditErr != nil {
@@ -115,7 +124,13 @@ func (s *Service) SetSecret(meta RequestMeta, params SecretSetParams) (vault.Sec
 }
 
 // ListSecrets 返回全部保险箱密钥的无秘密元数据清单。
-func (s *Service) ListSecrets() ([]vault.SecretMeta, error) {
+func (s *Service) ListSecrets(meta RequestMeta) ([]vault.SecretMeta, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if authErr := s.authorizeFaceSecrets(meta); authErr != nil {
+		return nil, authErr
+	}
 	v, vaultErr := s.activeVault()
 	if vaultErr != nil {
 		return nil, vaultErr
@@ -136,6 +151,12 @@ func (s *Service) VerifySecret(meta RequestMeta, name string, candidate []byte) 
 	defer s.mu.Unlock()
 
 	audit := s.audit(meta, "secret.verify", "secret", "", name)
+	if authErr := s.authorizeFaceSecrets(meta); authErr != nil {
+		if auditErr := s.auditFailure(audit, authErr.Code, authErr); auditErr != nil {
+			return SecretVerifyResult{}, wrap("internal", "write failure audit", auditErr)
+		}
+		return SecretVerifyResult{}, authErr
+	}
 	v, vaultErr := s.activeVault()
 	if vaultErr != nil {
 		if auditErr := s.auditFailure(audit, vaultErr.Code, vaultErr); auditErr != nil {
@@ -171,6 +192,12 @@ func (s *Service) RemoveSecret(meta RequestMeta, name string) (SecretRemoveResul
 	defer s.mu.Unlock()
 
 	audit := s.audit(meta, "secret.remove", "secret", "", name)
+	if authErr := s.authorizeFaceSecrets(meta); authErr != nil {
+		if auditErr := s.auditFailure(audit, authErr.Code, authErr); auditErr != nil {
+			return SecretRemoveResult{}, wrap("internal", "write failure audit", auditErr)
+		}
+		return SecretRemoveResult{}, authErr
+	}
 	v, vaultErr := s.activeVault()
 	if vaultErr != nil {
 		if auditErr := s.auditFailure(audit, vaultErr.Code, vaultErr); auditErr != nil {
@@ -190,8 +217,28 @@ func (s *Service) RemoveSecret(meta RequestMeta, name string) (SecretRemoveResul
 	return SecretRemoveResult{ID: removed.ID, Name: removed.Name}, nil
 }
 
+func (s *Service) authorizeFaceSecrets(meta RequestMeta) *Error {
+	if meta.Source != SourceFace {
+		return nil
+	}
+	id, err := strconv.ParseInt(meta.FacePrincipalID, 10, 64)
+	if err != nil || id <= 0 || strconv.FormatInt(id, 10) != meta.FacePrincipalID {
+		return errorf("forbidden", "face principal lacks %s scope", protocol.FaceScopeSecretsManage)
+	}
+	identity, err := s.store.FaceIdentityByID(id)
+	if err != nil {
+		return wrap("internal", "verify face principal scopes", err)
+	}
+	if identity == nil || !slices.Contains(identity.Scopes, protocol.FaceScopeSecretsManage) {
+		return errorf("forbidden", "face principal lacks %s scope", protocol.FaceScopeSecretsManage)
+	}
+	return nil
+}
+
 func mapVaultError(err error, fallbackMsg string) *Error {
 	switch {
+	case errors.Is(err, store.ErrSecretManagementForbidden):
+		return wrap("forbidden", err.Error(), err)
 	case errors.Is(err, vault.ErrInvalidSecret):
 		return wrap("invalid_argument", err.Error(), err)
 	case errors.Is(err, vault.ErrSecretNotFound), errors.Is(err, store.ErrVaultSecretNotFound):
