@@ -27,6 +27,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/skill"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 // ErrNotFound 表示 conversation 不存在。
@@ -51,6 +52,7 @@ type Config struct {
 	Authority                *remoteexec.Authority
 	Tasks                    *remoteexec.TaskService
 	Artifacts                *artifact.Service
+	Vault                    *vault.Service
 	MaxToolSteps             int
 	AllowLocalTools          bool
 	REPLMode                 bool
@@ -248,6 +250,7 @@ func (m *Manager) ExecuteDraftAuxiliary(ctx context.Context, name string, args j
 	}
 	core.SetTransientGroup(m.config.GroupID)
 	core.SetReviewer(m.config.Reviewer)
+	core.SetVault(m.config.Vault)
 	core.SetSkills(m.config.Skills)
 	core.SetApprover(m.config.Approvals)
 	core.SetAllowLocalTools(m.config.AllowLocalTools)
@@ -382,6 +385,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 		Authority: m.config.Authority,
 		Runs:      m.config.Authority.Registry,
 		Tasks:     m.config.Tasks,
+		Vault:     m.config.Vault,
 	}
 	exec := local.New(bridge)
 	exec.SetSkills(m.config.Skills)
@@ -405,6 +409,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 		return nil, fmt.Errorf("install conversation lifecycle: %w", err)
 	}
 	core.SetReviewer(m.config.Reviewer)
+	core.SetVault(m.config.Vault)
 	core.SetSkills(m.config.Skills)
 	core.SetApprover(m.config.Approvals)
 	core.SetAllowLocalTools(m.config.AllowLocalTools)
@@ -430,7 +435,7 @@ func (m *Manager) newActor(id string) (*Actor, error) {
 		workDir = group.WorkDir
 	}
 	core.SetArtifactService(m.config.Artifacts, workDir)
-	core.SetRuntimeContextProvider(runtimeContextProvider(m.config.Store, id, bridge, m.config.REPLMode && m.config.AllowLocalTools, workDir))
+	core.SetRuntimeContextProvider(runtimeContextProvider(m.config.Store, id, bridge, m.config.Vault, m.config.REPLMode && m.config.AllowLocalTools, workDir))
 	workerCtx, workerStop := context.WithCancel(context.Background())
 	actor := &Actor{
 		core: core, bridge: bridge, compactor: m.compactor, runtime: m.runtime,

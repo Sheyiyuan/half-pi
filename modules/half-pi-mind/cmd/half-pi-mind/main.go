@@ -27,6 +27,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/statelock"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 func main() {
@@ -142,6 +143,15 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 			runErr = errors.Join(runErr, fmt.Errorf("close store: %w", err))
 		}
 	}()
+	var vaultSvc *vault.Service
+	var vaultInitErr error
+	if v, err := vault.NewFromKeyPath(db, vault.DefaultKeyPath(env.RunDir)); err != nil {
+		vaultInitErr = err
+		fmt.Fprintf(logs, "warning: initialize secret vault: %v (vault operations will fail closed)\n", err)
+	} else {
+		vaultSvc = v
+		defer vaultSvc.Close()
+	}
 	var faceGateway *facegateway.Gateway
 	artifacts, err := artifact.New(context.Background(), db, filepath.Join(env.DataDir, "artifacts"), artifact.Options{
 		MaxFileBytes: cfg.Artifacts.MaxFileBytes, MaxConversationBytes: cfg.Artifacts.MaxConversationBytes,
@@ -234,7 +244,7 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	}
 	unsubscribeDelegations := db.SubscribeDelegations(delegationScheduler.NotifyState)
 	defer unsubscribeDelegations()
-	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService, artifacts, replMode)
+	conversations, err := newConversationManager(env, cfg, db, bus, approvalBroker, authority, taskService, artifacts, vaultSvc, replMode)
 	if err != nil {
 		return fmt.Errorf("initialize conversation runtime: %w", err)
 	}
@@ -289,6 +299,11 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 		PID: os.Getpid(), StartedAt: startedAt, Mode: mode, HubEnabled: cfg.Server.Enabled,
 	}
 	managementService := management.New(db, wsHub, managementRuntime)
+	if vaultInitErr != nil {
+		managementService.SetVaultError(vaultInitErr)
+	} else {
+		managementService.SetVault(vaultSvc)
+	}
 	faceGateway.SetManagementService(managementService)
 	adminServer, err := adminipc.Start(env.ControlEndpoint, managementService)
 	if err != nil {

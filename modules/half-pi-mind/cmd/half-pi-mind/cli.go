@@ -24,6 +24,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/statelock"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 type cliError struct {
@@ -39,7 +40,7 @@ func isManagementCommand(args []string) bool {
 		return false
 	}
 	switch args[0] {
-	case "config", "face", "hand", "status", "ready", "peers", "work":
+	case "config", "face", "hand", "secret", "status", "ready", "peers", "work":
 		return true
 	default:
 		return false
@@ -57,6 +58,8 @@ func runCLI(args []string, output, logs io.Writer) error {
 		return runCredentialCLI("face", args[1:], output, logs)
 	case "hand":
 		return runCredentialCLI("hand", args[1:], output, logs)
+	case "secret":
+		return runSecretCLI(args[1:], output, logs)
 	case "work":
 		return runWorkCLI(args[1:], output)
 	case "status":
@@ -502,7 +505,7 @@ func callManaged(operation string, params any, offline func(*management.Service,
 	}
 	var unavailable *adminipc.UnavailableError
 	if !errors.As(ipcErr, &unavailable) {
-		if strings.HasSuffix(operation, ".add") || strings.HasSuffix(operation, ".remove") || operation == "work.cancel" {
+		if strings.HasSuffix(operation, ".add") || strings.HasSuffix(operation, ".remove") || strings.HasSuffix(operation, ".set") || operation == "work.cancel" {
 			return nil, &cliError{code: "result_unknown", exit: 5, msg: fmt.Sprintf("management IPC result is unknown: %v", ipcErr)}
 		}
 		return nil, &cliError{code: "control_unavailable", exit: 5, msg: fmt.Sprintf("management IPC protocol failed: %v", ipcErr)}
@@ -531,6 +534,12 @@ func callOffline(env *setup.Env, requestID string, fn func(*management.Service, 
 	}
 	defer db.Close()
 	service := management.New(db, nil, management.Runtime{Mode: "offline_cli", HubEnabled: false})
+	if v, vaultErr := vault.NewFromKeyPath(db, vault.DefaultKeyPath(initialized.RunDir)); vaultErr != nil {
+		service.SetVaultError(vaultErr)
+	} else {
+		defer v.Close()
+		service.SetVault(v)
+	}
 	result, err := fn(service, management.RequestMeta{RequestID: requestID, Source: management.SourceOfflineCLI})
 	if err != nil {
 		return nil, cliFromManagement(err)

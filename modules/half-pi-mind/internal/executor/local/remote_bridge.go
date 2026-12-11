@@ -10,6 +10,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 const maxTrackedExecSessions = 256
@@ -20,6 +21,7 @@ type RemoteBridge struct {
 	Authority     *remoteexec.Authority
 	Runs          *remoteexec.Registry
 	Tasks         *remoteexec.TaskService
+	Vault         *vault.Service
 	ActiveHand    func() string
 	SessionID     func() string
 	Mode          func() string

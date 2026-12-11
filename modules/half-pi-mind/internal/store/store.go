@@ -460,6 +460,9 @@ func (s *Store) migrate() error {
 	if err := s.migrateArtifacts(); err != nil {
 		return err
 	}
+	if err := s.migrateVaultSecrets(); err != nil {
+		return err
+	}
 
 	if err := s.addColumnIfNotExists("sessions", "active_hand", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate active_hand: %w", err)

@@ -22,6 +22,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/skill"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 // Core 是 agent core 的主体。
@@ -259,6 +260,11 @@ func (c *Core) SetApprover(a Approver) {
 // SetReviewer 设置与会话模型隔离的安全 Reviewer。
 func (c *Core) SetReviewer(reviewer mindlifecycle.Reviewer) {
 	c.authorizer.SetReviewer(reviewer)
+}
+
+// SetVault 绑定 Mind 保险箱服务以执行密钥预检与强制确认。
+func (c *Core) SetVault(v *vault.Service) {
+	c.authorizer.SetVault(v)
 }
 
 // SetModelIdentity 设置只用于脱敏生命周期和审计关联的 provider/model 标识。

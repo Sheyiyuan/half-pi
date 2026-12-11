@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 const defaultPolicyVersion = "v1"
@@ -37,6 +40,7 @@ type MindAuthorizer struct {
 	policyVersion  string
 	reviewObserver ReviewObserver
 	catalog        *coreexec.Catalog
+	vault          *vault.Service
 }
 
 // ReviewObserver 接收独立 Reviewer 的脱敏生命周期事实。
@@ -107,6 +111,13 @@ func (a *MindAuthorizer) SetCatalog(catalog *coreexec.Catalog) {
 	a.mu.Unlock()
 }
 
+// SetVault 绑定保险箱服务实例，用于执行前密钥元数据校验与强制确认。
+func (a *MindAuthorizer) SetVault(v *vault.Service) {
+	a.mu.Lock()
+	a.vault = v
+	a.mu.Unlock()
+}
+
 // Authorize 实现 executor.Authorizer。
 func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenInvocation) (authorization coreexec.Authorization) {
 	a.mu.Lock()
@@ -117,6 +128,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	reviewObserver := a.reviewObserver
 	policyVersion := a.policyVersion
 	authorizerCatalog := a.catalog
+	vaultSvc := a.vault
 	catalog := authorizerCatalog
 	if catalog == nil {
 		catalog = coreexec.DefaultCatalog()
@@ -204,7 +216,19 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 	}
 	sensitivePublication := mode == "review" && frozen.Tool == "publish_file" && decision == coreexec.DecisionConfirm
-	hardForceUser := frozen.ForceUserApproval || sandboxEscalate || ttyForceUser || sensitivePublication
+	secretForceUser, secretReason, secretErrCode, secretErrMsg := evaluateSecretAccess(frozen, vaultSvc)
+	if secretErrCode != "" {
+		return denyAuthorization(secretErrMsg, secretErrCode)
+	}
+	if secretForceUser {
+		decision = coreexec.DecisionConfirm
+		if reason != "" {
+			reason += "; " + secretReason
+		} else {
+			reason = secretReason
+		}
+	}
+	hardForceUser := frozen.ForceUserApproval || sandboxEscalate || ttyForceUser || sensitivePublication || secretForceUser
 	needsUser := hardForceUser
 	reasonCode := "policy_allow"
 	if reason == "" && hardForceUser {
@@ -459,6 +483,43 @@ func reviewerMetadata(reviewer Reviewer, policyVersion string) ReviewVerdict {
 		metadata.Profile = provided.Profile
 	}
 	return metadata
+}
+
+func evaluateSecretAccess(frozen coreexec.FrozenInvocation, vaultSvc *vault.Service) (forceUser bool, reason, errCode, errMsg string) {
+	refs, err := tools.ExtractExecSecretRefs(frozen.Tool, frozen.Args)
+	if err != nil {
+		return false, "", "invalid_secret_args", err.Error()
+	}
+	if len(refs) == 0 {
+		return false, "", "", ""
+	}
+	if vaultSvc == nil {
+		return false, "", "vault_unavailable", "secret vault is unavailable"
+	}
+	var confirmHandles []string
+	for _, ref := range refs {
+		meta, err := vaultSvc.GetMeta(ref.SecretName)
+		if err != nil {
+			return false, "", "secret_not_found", fmt.Sprintf("secret %q lookup failed: %v", ref.SecretName, err)
+		}
+		if meta.Kind != ref.Kind {
+			return false, "", "secret_kind_mismatch", fmt.Sprintf("secret %q kind is %q, expected %q", ref.SecretName, meta.Kind, ref.Kind)
+		}
+		if !meta.AllowsHand(frozen.TargetNode) {
+			return false, "", "secret_hand_denied", fmt.Sprintf("secret %q is not allowed on hand %q", ref.SecretName, frozen.TargetNode)
+		}
+		if meta.RequireConfirm {
+			forceUser = true
+			handle := "vault:" + ref.SecretName
+			if !slices.Contains(confirmHandles, handle) {
+				confirmHandles = append(confirmHandles, handle)
+			}
+		}
+	}
+	if forceUser {
+		reason = "secret access requires explicit approval: " + strings.Join(confirmHandles, ", ")
+	}
+	return forceUser, reason, "", ""
 }
 
 func denyAuthorization(reason, code string) coreexec.Authorization {

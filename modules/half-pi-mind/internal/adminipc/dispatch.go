@@ -108,6 +108,29 @@ func (s *Server) dispatch(req Request) (any, error) {
 			return nil, err
 		}
 		return s.service.RemoveFace(meta, selector, value)
+	case "secret.set":
+		params, err := decodeParams[management.SecretSetParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.SetSecret(meta, params)
+	case "secret.list":
+		if _, err := decodeParams[emptyParams](req.Params); err != nil {
+			return nil, err
+		}
+		return s.service.ListSecrets()
+	case "secret.verify":
+		params, err := decodeParams[management.SecretVerifyParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.VerifySecret(meta, params.Name, []byte(params.Candidate))
+	case "secret.remove":
+		params, err := decodeParams[management.SecretRemoveParams](req.Params)
+		if err != nil {
+			return nil, err
+		}
+		return s.service.RemoveSecret(meta, params.Name)
 	default:
 		return nil, managementError("invalid_argument", "unknown operation")
 	}

@@ -146,6 +146,13 @@ type RuntimeProjectWorkspace struct {
 	Label   string
 }
 
+// RuntimeSecret 是模型运行上下文中当前 Hand 可用的保险箱密钥元数据（不含明文）。
+type RuntimeSecret struct {
+	Name        string
+	Kind        string
+	Description string
+}
+
 // RuntimeContextSnapshot 描述用户轮次开始时的安全模式和默认工作环境。
 type RuntimeContextSnapshot struct {
 	ProjectID                   string
@@ -161,6 +168,7 @@ type RuntimeContextSnapshot struct {
 	ActiveWorkspaceDir          string
 	Sandbox                     string
 	CustomTools                 []string
+	AvailableSecrets            []RuntimeSecret
 	WorkspaceInstructions       string
 	WorkspaceInstructionsDigest string
 }
@@ -249,6 +257,19 @@ func runtimeContextBlock(snapshot RuntimeContextSnapshot, history []llm.Message)
 			block.WriteString(" />\n")
 		}
 		block.WriteString("</active_project>\n")
+	}
+	if len(snapshot.AvailableSecrets) > 0 {
+		block.WriteString("<available_secrets>\n")
+		for _, sec := range snapshot.AvailableSecrets {
+			block.WriteString("<secret")
+			writeXMLAttr(&block, "name", sec.Name)
+			writeXMLAttr(&block, "kind", sec.Kind)
+			if sec.Description != "" {
+				writeXMLAttr(&block, "description", sec.Description)
+			}
+			block.WriteString(" />\n")
+		}
+		block.WriteString("</available_secrets>\n")
 	}
 	block.WriteString("</runtime_context>")
 	if block.String() == lastContextBlock(history, runtimeContextPrefix, "</runtime_context>") {

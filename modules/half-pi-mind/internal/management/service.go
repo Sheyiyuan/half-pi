@@ -16,6 +16,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/config"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 const (
@@ -50,11 +51,13 @@ type Runtime struct {
 
 // Service 是本地管理操作的共享入口。
 type Service struct {
-	store *store.Store
-	hub   *hub.Hub
-	rt    Runtime
-	mu    sync.Mutex
-	rtMu  sync.RWMutex
+	store    *store.Store
+	hub      *hub.Hub
+	vault    *vault.Service
+	vaultErr error
+	rt       Runtime
+	mu       sync.Mutex
+	rtMu     sync.RWMutex
 }
 
 // New 创建管理服务。

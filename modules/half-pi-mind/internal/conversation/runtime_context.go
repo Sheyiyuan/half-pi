@@ -14,11 +14,24 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/executor/local"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
-func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.RemoteBridge, allowLocalFallback bool, workDir string) func(context.Context) agentcore.RuntimeContextSnapshot {
+func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.RemoteBridge, vaultSvc *vault.Service, allowLocalFallback bool, workDir string) func(context.Context) agentcore.RuntimeContextSnapshot {
 	return func(ctx context.Context) agentcore.RuntimeContextSnapshot {
 		snapshot := runtimeHandContext(ctx, bridge, allowLocalFallback, workDir)
+		if vaultSvc != nil && snapshot.ActiveHandID != "" && snapshot.HandStatus != "local" {
+			if metas, err := vaultSvc.ListForHand(snapshot.ActiveHandID); err == nil && len(metas) > 0 {
+				snapshot.AvailableSecrets = make([]agentcore.RuntimeSecret, 0, len(metas))
+				for _, m := range metas {
+					snapshot.AvailableSecrets = append(snapshot.AvailableSecrets, agentcore.RuntimeSecret{
+						Name:        m.Name,
+						Kind:        m.Kind,
+						Description: m.Description,
+					})
+				}
+			}
+		}
 		session, err := db.GetSession(sessionID)
 		if err != nil || session == nil {
 			return snapshot

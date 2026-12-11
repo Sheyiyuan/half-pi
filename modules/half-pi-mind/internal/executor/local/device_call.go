@@ -8,17 +8,20 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/requestctx"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 // ExecuteWorkspaceToolOnHand 通过 Mind ToolRuntime 审批绑定到指定 Hand 的工作环境调用。
@@ -202,9 +205,34 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 	}()
 	sandboxEscalate, _ := tools.IsSandboxEscalateCommand(params.Tool, cleanArgs)
+	secretRefs, secretErr := tools.ExtractExecSecretRefs(params.Tool, cleanArgs)
+	if secretErr != nil {
+		return &executor.ToolResult{Error: secretErr.Error()}
+	}
+	var secretForceApproval bool
+	if len(secretRefs) > 0 {
+		if bridge.Vault == nil {
+			return &executor.ToolResult{Error: "密钥保险箱不可用"}
+		}
+		for _, ref := range secretRefs {
+			meta, err := bridge.Vault.GetMeta(ref.SecretName)
+			if err != nil {
+				return &executor.ToolResult{Error: fmt.Sprintf("校验密钥 %q 失败: %v", ref.SecretName, err)}
+			}
+			if meta.Kind != ref.Kind {
+				return &executor.ToolResult{Error: fmt.Sprintf("密钥 %q 类型为 %q，不能作为 %q 注入", ref.SecretName, meta.Kind, ref.Kind)}
+			}
+			if !meta.AllowsHand(handID) {
+				return &executor.ToolResult{Error: fmt.Sprintf("密钥 %q 不允许在 Hand %q 上使用", ref.SecretName, handID)}
+			}
+			if meta.RequireConfirm {
+				secretForceApproval = true
+			}
+		}
+	}
 	handSandboxed := handHasActiveSandbox(peer.Info)
 	ttyForceApproval := tty && !handSandboxed
-	forceApproval := sandboxEscalate || ttyForceApproval || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	forceApproval := sandboxEscalate || ttyForceApproval || secretForceApproval || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
 	if requestctx.Auxiliary(ctx) && forceApproval {
 		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
 	}
@@ -246,6 +274,8 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		rpc.Args = frozenArgs
 		return protocol.RPCApprovalDigest(rpc, handID)
 	})
+	var redactorMu sync.RWMutex
+	var secretRedactor *security.SecretRedactor
 	var approvalExpired bool
 	if remotePrepared == nil {
 		confirmation.Blocked, confirmation.Reason = true, terminal.Output
@@ -261,6 +291,12 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 		digest = remotePrepared.Frozen().ApprovalDigest
 		unbindProgress := bridge.Authority.BindProgressPolicy(runID, func(observation remoteexec.ProgressObservation) bool {
+			redactorMu.RLock()
+			r := secretRedactor
+			redactorMu.RUnlock()
+			if r != nil {
+				observation.Progress.Data = r.RedactString(observation.Progress.Data)
+			}
 			progress := executor.Progress{
 				Kind: string(observation.Progress.Kind), Data: observation.Progress.Data,
 			}
@@ -393,6 +429,57 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		defer revoke()
 	}
 
+	if len(secretRefs) > 0 {
+		if bridge.Vault == nil {
+			const reason = "密钥保险箱不可用"
+			if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, reason); rejectErr != nil {
+				return remoteRunFailure(bridge, runID, fmt.Sprintf("记录保险箱不可用失败: %v", rejectErr))
+			}
+			return &executor.ToolResult{Error: reason}
+		}
+		resolved := make([]vault.ResolvedSecret, 0, len(secretRefs))
+		defer func() {
+			for i := range resolved {
+				resolved[i].Zero()
+			}
+			for i := range rpc.TransientSecrets {
+				security.ZeroBytes(rpc.TransientSecrets[i].Value)
+				rpc.TransientSecrets[i].Value = nil
+			}
+		}()
+		redactionList := make([]security.RedactionSecret, 0, len(secretRefs))
+		for _, ref := range secretRefs {
+			sec, resolveErr := bridge.Vault.ResolveForHand(ref.SecretName, handID)
+			if resolveErr != nil {
+				if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, resolveErr.Error()); rejectErr != nil {
+					return remoteRunFailure(bridge, runID, fmt.Sprintf("记录密钥解析失败: %v", rejectErr))
+				}
+				return &executor.ToolResult{Error: fmt.Sprintf("解析密钥 %q 失败: %v", ref.SecretName, resolveErr)}
+			}
+			resolved = append(resolved, sec)
+			if sec.Meta.Kind != ref.Kind {
+				msg := fmt.Sprintf("密钥 %q 类型为 %q，不能作为 %q 注入", ref.SecretName, sec.Meta.Kind, ref.Kind)
+				if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, msg); rejectErr != nil {
+					return remoteRunFailure(bridge, runID, fmt.Sprintf("记录密钥类型不匹配失败: %v", rejectErr))
+				}
+				return &executor.ToolResult{Error: msg}
+			}
+			rpc.TransientSecrets = append(rpc.TransientSecrets, protocol.TransientSecret{
+				EnvName:    ref.EnvName,
+				SecretName: ref.SecretName,
+				Kind:       ref.Kind,
+				Value:      sec.Value,
+			})
+			redactionList = append(redactionList, security.RedactionSecret{
+				Name:  ref.SecretName,
+				Value: sec.Value,
+			})
+		}
+		redactorMu.Lock()
+		secretRedactor = security.NewSecretRedactor(redactionList)
+		redactorMu.Unlock()
+	}
+
 	rpcEnv, err := protocol.NewEnvelope("", protocol.TypeRPC, rpc)
 	if err != nil {
 		if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectInvalidRequest, err.Error()); rejectErr != nil {
@@ -452,6 +539,17 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		requestRemoteCancel(bridge, runID, reason)
 	}
 	result := remoteRunResult(bridge, runID, handID, timeout)
+	redactorMu.RLock()
+	r := secretRedactor
+	redactorMu.RUnlock()
+	if r != nil && result != nil {
+		result.Output = r.RedactString(result.Output)
+		result.Error = r.RedactString(result.Error)
+		for i := range result.Blocks {
+			result.Blocks[i].Content = r.RedactString(result.Blocks[i].Content)
+			result.Blocks[i].Title = r.RedactString(result.Blocks[i].Title)
+		}
+	}
 	if !params.Background {
 		switch params.Tool {
 		case "exec_command":

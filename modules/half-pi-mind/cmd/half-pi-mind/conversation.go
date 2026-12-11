@@ -21,9 +21,10 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/skill"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
-func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService, artifacts *artifact.Service, replMode bool) (*conversation.Manager, error) {
+func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store, bus *events.EventBus, approvals *approval.Broker, authority *remoteexec.Authority, tasks *remoteexec.TaskService, artifacts *artifact.Service, vaultSvc *vault.Service, replMode bool) (*conversation.Manager, error) {
 	models := modelregistry.New(db)
 	ctx := context.Background()
 	if err := models.Seed(ctx, cfg.LLM); err != nil {
@@ -93,6 +94,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 		Reviewer: reviewer, Store: db, Bus: bus,
 		Skills: skills, SoulPath: env.SoulPath, Approvals: approvals, Authority: authority, Tasks: tasks,
 		Artifacts:       artifacts,
+		Vault:           vaultSvc,
 		MaxToolSteps:    cfg.Server.MaxToolSteps,
 		AllowLocalTools: allowLocalTools, REPLMode: replMode, EnableWebTools: cfg.Server.EnableWebTools,
 		DisableToolOutputCapture: cfg.Server.DisableToolOutputCapture, DisableReportContext: cfg.Server.DisableReportContext,
