@@ -25,7 +25,10 @@ test("Button applies variants, preserves native props and can render through a c
   </>);
   const save = screen.getByRole("button", { name: "Save" });
   expect(save).toHaveAttribute("type", "button");
-  expect(save).toHaveClass("bg-primary", "min-h-11", "tabular-nums", "max-md:min-w-11");
+  expect(save).toHaveClass(
+    "relative", "outline-none", "focus-visible:z-10", "focus-visible:outline-none",
+    "bg-primary", "min-h-11", "tabular-nums", "max-md:min-w-11",
+  );
   await user.click(save);
   expect(activate).toHaveBeenCalledOnce();
   const remove = screen.getByRole("button", { name: "Delete" });
@@ -35,6 +38,29 @@ test("Button applies variants, preserves native props and can render through a c
   expect(link).toHaveAttribute("href", "#details");
   expect(link).toHaveClass("border-hp-border-strong");
   expect(buttonVariants({ variant: "default", size: "icon-sm" })).toContain("bg-card");
+});
+
+test("Button and TabsTrigger elevate focus-visible z-index above adjacent hovered siblings while preserving explicit absolute positioning", () => {
+  render(<>
+    <Button className="absolute end-0.5">Floating</Button>
+    <Tabs defaultValue="first" orientation="vertical">
+      <TabsList aria-label="Categories">
+        <TabsTrigger value="first">First</TabsTrigger>
+        <TabsTrigger value="second">Second</TabsTrigger>
+      </TabsList>
+      <TabsContent value="first">Panel</TabsContent>
+    </Tabs>
+  </>);
+  const floating = screen.getByRole("button", { name: "Floating" });
+  expect(floating).toHaveClass("absolute", "focus-visible:z-10", "outline-none", "focus-visible:outline-none");
+  expect(floating).not.toHaveClass("relative");
+
+  const firstTab = screen.getByRole("tab", { name: "First" });
+  expect(firstTab).toHaveClass(
+    "relative", "outline-none", "focus-visible:z-10",
+    "focus-visible:outline-none", "focus-visible:shadow-[var(--hp-focus-ring)]",
+  );
+  expect(screen.getByRole("tabpanel", { name: "First" })).toHaveClass("outline-none", "focus-visible:outline-none");
 });
 
 test("Input and Textarea forward refs and retain native editable and readonly behavior", async () => {

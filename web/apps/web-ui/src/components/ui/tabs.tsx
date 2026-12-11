@@ -13,7 +13,7 @@ export const TabsList = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<type
 export const TabsTrigger = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef<typeof Primitive.Trigger>>(
   function TabsTrigger({ className, ...props }, ref) {
     return <Primitive.Trigger ref={ref} className={cn(
-      "inline-flex min-h-10 items-center gap-1.5 border-b-2 border-transparent px-2.5 py-1 text-sm font-medium text-hp-text-secondary hover:not-disabled:bg-accent focus-visible:shadow-[var(--hp-focus-ring)] disabled:opacity-60 data-[state=active]:border-hp-accent data-[state=active]:text-hp-accent-text max-md:min-h-11 max-md:min-w-11",
+      "relative inline-flex min-h-10 items-center gap-1.5 border-b-2 border-transparent px-2.5 py-1 text-sm font-medium text-hp-text-secondary outline-none hover:not-disabled:bg-accent focus-visible:z-10 focus-visible:shadow-[var(--hp-focus-ring)] focus-visible:outline-none disabled:opacity-60 data-[state=active]:border-hp-accent data-[state=active]:text-hp-accent-text max-md:min-h-11 max-md:min-w-11",
       className,
     )} {...props} />;
   },
@@ -21,6 +21,6 @@ export const TabsTrigger = forwardRef<HTMLButtonElement, ComponentPropsWithoutRe
 
 export const TabsContent = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof Primitive.Content>>(
   function TabsContent({ className, ...props }, ref) {
-    return <Primitive.Content ref={ref} className={cn("min-w-0 focus-visible:shadow-[var(--hp-focus-ring)]", className)} {...props} />;
+    return <Primitive.Content ref={ref} className={cn("min-w-0 outline-none focus-visible:shadow-[var(--hp-focus-ring)] focus-visible:outline-none", className)} {...props} />;
   },
 );

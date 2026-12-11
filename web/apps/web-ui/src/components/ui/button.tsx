@@ -6,7 +6,7 @@ import { cn } from "@/lib/utils";
 const quiet = "border-transparent bg-transparent text-hp-text-secondary hover:not-disabled:bg-accent hover:not-disabled:text-accent-foreground";
 
 export const buttonVariants = cva(
-  "inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border font-medium tabular-nums transition-colors focus-visible:shadow-[var(--hp-focus-ring)] disabled:cursor-default disabled:opacity-60 max-md:min-h-11 max-md:min-w-11 [&_svg]:shrink-0",
+  "relative inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md border font-medium tabular-nums outline-none transition-colors focus-visible:z-10 focus-visible:shadow-[var(--hp-focus-ring)] focus-visible:outline-none disabled:cursor-default disabled:opacity-60 max-md:min-h-11 max-md:min-w-11 [&_svg]:shrink-0",
   {
     variants: {
       variant: {
