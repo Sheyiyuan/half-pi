@@ -202,7 +202,7 @@ func (h *Hand) maxProgressSize() int64 {
 	return min(h.maxOutputSize(), int64(protocol.MaxRPCProgressBytes))
 }
 
-func (h *Hand) sendRPCReply(runID string, success bool, output, errMsg string, truncated bool, blocks []protocol.ToolResultBlock, progressDigest string) error {
+func (h *Hand) sendRPCReply(runID string, success bool, output, errMsg string, truncated bool, blocks []protocol.ToolResultBlock, progressDigest string, session *protocol.ExecSessionResult) error {
 	reply := protocol.RPCResult{
 		RunID:          runID,
 		Success:        success,
@@ -211,6 +211,7 @@ func (h *Hand) sendRPCReply(runID string, success bool, output, errMsg string, t
 		Truncated:      truncated,
 		Blocks:         blocks,
 		ProgressDigest: progressDigest,
+		ExecSession:    session,
 	}
 	return h.sendRPCMessage(protocol.TypeRPCResult, reply)
 }

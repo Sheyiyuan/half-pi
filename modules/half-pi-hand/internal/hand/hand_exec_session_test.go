@@ -58,7 +58,7 @@ func TestHandUnifiedExecRPC(t *testing.T) {
 	}
 	call(start)
 	match := regexp.MustCompile(`session_id=([a-f0-9]{32}) running=true`).FindStringSubmatch(result.Output)
-	if !result.Success || len(match) != 2 || !strings.Contains(result.Output, "ready") {
+	if !result.Success || len(match) != 2 || !strings.Contains(result.Output, "ready") || result.ExecSession == nil || result.ExecSession.Exited || result.ExecSession.ID != match[1] {
 		t.Fatalf("start result = %+v, rejection = %+v", result, rejection)
 	}
 	id := match[1]
@@ -93,7 +93,7 @@ func TestHandUnifiedExecRPC(t *testing.T) {
 		output += result.Output
 	}
 	if !result.Success || !strings.Contains(output, "got:hello") || !strings.Contains(result.Output, "running=false exit_code=0") ||
-		result.ProgressDigest == "" || result.ProgressDigest == awaitingInputDigest {
+		result.ProgressDigest == "" || result.ProgressDigest == awaitingInputDigest || result.ExecSession == nil || !result.ExecSession.Exited || result.ExecSession.ID != id {
 		t.Fatalf("interactive result = %+v, output = %q, rejection = %+v", result, output, rejection)
 	}
 

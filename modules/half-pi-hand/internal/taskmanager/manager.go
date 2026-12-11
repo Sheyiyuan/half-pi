@@ -62,7 +62,7 @@ type Task struct {
 // ExecuteFunc 执行已通过 Hand 守门的工具。
 type ExecuteFunc func(context.Context, executor.ProgressFunc) *executor.ToolResult
 
-type runningTask struct {
+type activeTask struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 }
@@ -77,7 +77,7 @@ type Manager struct {
 	sem         chan struct{}
 	mu          sync.Mutex
 	logsMu      sync.Mutex
-	running     map[string]*runningTask
+	active      map[string]*activeTask
 	logs        map[string]*sync.Mutex
 	wg          sync.WaitGroup
 	cleanupDone chan struct{}
@@ -127,7 +127,7 @@ func New(cfg Config) (_ *Manager, newErr error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	m := &Manager{db: db, dirLock: dirLock, cfg: cfg, sem: make(chan struct{}, cfg.MaxRunning), running: make(map[string]*runningTask), logs: make(map[string]*sync.Mutex), cleanupDone: make(chan struct{})}
+	m := &Manager{db: db, dirLock: dirLock, cfg: cfg, sem: make(chan struct{}, cfg.MaxRunning), active: make(map[string]*activeTask), logs: make(map[string]*sync.Mutex), cleanupDone: make(chan struct{})}
 	if err := m.migrate(); err != nil {
 		return nil, err
 	}
@@ -242,6 +242,11 @@ func (m *Manager) secureSQLiteFiles() error {
 
 // Start 持久化任务后异步执行。exact duplicate 返回已有任务且不再次执行。
 func (m *Manager) Start(rpc protocol.RPC, approvalDigest string, execute ExecuteFunc) (Task, bool, error) {
+	return m.StartWithFinalizer(rpc, approvalDigest, execute, nil)
+}
+
+// StartWithFinalizer 在任务新建成功时接管清理函数，包括任务在排队时取消的情况。
+func (m *Manager) StartWithFinalizer(rpc protocol.RPC, approvalDigest string, execute ExecuteFunc, finalize func()) (Task, bool, error) {
 	if rpc.Background == nil || rpc.Background.TaskID != rpc.RunID || !taskIDPattern.MatchString(rpc.RunID) {
 		return Task{}, false, fmt.Errorf("task_id must be 16 lowercase hexadecimal characters")
 	}
@@ -293,34 +298,38 @@ func (m *Manager) Start(rpc protocol.RPC, approvalDigest string, execute Execute
 		return Task{}, false, fmt.Errorf("insert task: %w", err)
 	}
 	task := Task{ID: rpc.RunID, Tool: rpc.Tool, Status: protocol.TaskPending, CreatedAt: now}
+	ctx, cancel := context.WithCancel(m.ctx)
+	active := &activeTask{cancel: cancel, done: make(chan struct{})}
+	m.active[task.ID] = active
 	m.wg.Add(1)
-	go m.run(task.ID, rpc.Tool, runtime, execute)
+	go m.run(ctx, active, task.ID, rpc.Tool, runtime, execute, finalize)
 	return task, true, nil
 }
 
-func (m *Manager) run(id, tool string, runtime time.Duration, execute ExecuteFunc) {
+func (m *Manager) run(ctx context.Context, active *activeTask, id, tool string, runtime time.Duration, execute ExecuteFunc, finalize func()) {
 	defer m.wg.Done()
+	defer m.removeActive(id, active)
+	defer active.cancel()
+	if finalize != nil {
+		defer finalize()
+	}
 	select {
 	case m.sem <- struct{}{}:
 		defer func() { <-m.sem }()
-	case <-m.ctx.Done():
-		m.finishRun(id, protocol.TaskLost, "Hand process stopped before task start", "[]", "task did not run")
+	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
+		status, reason := protocol.TaskCancelled, "cancelled before execution"
+		if m.ctx.Err() != nil {
+			status, reason = protocol.TaskLost, "Hand process stopped before task start"
+		}
+		m.finishRun(id, status, reason, "[]", "task did not run")
 		return
 	}
-	ctx, cancel := context.WithTimeout(m.ctx, runtime)
+	ctx, cancel := context.WithTimeout(ctx, runtime)
 	defer cancel()
-	running := &runningTask{cancel: cancel, done: make(chan struct{})}
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		m.finishRun(id, protocol.TaskLost, "Hand process stopped before task start", "[]", "task did not run")
-		return
-	}
-	m.running[id] = running
-	defer m.removeRunning(id, running)
 	started := time.Now().UnixMilli()
 	updateResult, err := m.db.Exec(`UPDATE tasks SET status = ?, started_at = max(created_at, ?) WHERE id = ? AND status = ?`, protocol.TaskRunning, started, id, protocol.TaskPending)
-	m.mu.Unlock()
 	if err != nil {
 		m.cfg.Logger.Error("mark task as running", "task_id", id, "error", err)
 		m.finishRun(id, protocol.TaskFailed, "could not record task start", "[]", "task did not run")
@@ -336,11 +345,14 @@ func (m *Manager) run(id, tool string, runtime time.Duration, execute ExecuteFun
 		return
 	}
 
-	result := execute(executor.WithFinalOutputLimit(ctx, m.cfg.MaxLogBytes), func(progress executor.Progress) {
-		if supportsProgress(tool) {
-			_ = m.appendLog(id, []byte(progress.Data))
-		}
-	})
+	var result *executor.ToolResult
+	if ctx.Err() == nil {
+		result = execute(executor.WithFinalOutputLimit(ctx, m.cfg.MaxLogBytes), func(progress executor.Progress) {
+			if supportsProgress(tool) {
+				_ = m.appendLog(id, []byte(progress.Data))
+			}
+		})
+	}
 	status, errMsg := protocol.TaskSucceeded, ""
 	if ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -366,11 +378,11 @@ func (m *Manager) run(id, tool string, runtime time.Duration, execute ExecuteFun
 	m.finishRun(id, status, errMsg, blocks, resultErr)
 }
 
-func (m *Manager) removeRunning(id string, running *runningTask) {
+func (m *Manager) removeActive(id string, active *activeTask) {
 	m.mu.Lock()
-	if m.running[id] == running {
-		delete(m.running, id)
-		close(running.done)
+	if m.active[id] == active {
+		delete(m.active, id)
+		close(active.done)
 	}
 	m.mu.Unlock()
 }
@@ -619,8 +631,8 @@ func (m *Manager) logPath(id string) string {
 // Cancel 幂等取消任务。
 func (m *Manager) Cancel(id string) (protocol.TaskCancelStatus, error) {
 	m.mu.Lock()
-	running := m.running[id]
-	if running == nil {
+	active := m.active[id]
+	if active == nil {
 		defer m.mu.Unlock()
 		task, err := m.Status(id)
 		if err == nil && task.Status == protocol.TaskPending {
@@ -633,12 +645,12 @@ func (m *Manager) Cancel(id string) (protocol.TaskCancelStatus, error) {
 		}
 		return cancellationOutcome(task, err)
 	}
-	running.cancel()
+	active.cancel()
 	m.mu.Unlock()
 	timer := time.NewTimer(1500 * time.Millisecond)
 	defer timer.Stop()
 	select {
-	case <-running.done:
+	case <-active.done:
 	case <-timer.C:
 	}
 	task, err := m.Status(id)
@@ -670,9 +682,6 @@ func (m *Manager) Close() error {
 	}
 	m.closed = true
 	m.cancel()
-	for _, running := range m.running {
-		running.cancel()
-	}
 	m.mu.Unlock()
 	select {
 	case <-waitGroupDone(&m.wg):

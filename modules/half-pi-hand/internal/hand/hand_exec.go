@@ -20,6 +20,7 @@ import (
 func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	rpc, err := protocol.DecodePayload[protocol.RPC](&env)
 	if err != nil {
+		zeroRPCTransientSecrets(env.TransientSecrets)
 		var header struct {
 			RunID string `json:"run_id"`
 		}
@@ -31,7 +32,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 	now := time.Now()
-	defer zeroRPCTransientSecrets(&rpc)
+	defer func() { zeroRPCTransientSecrets(rpc.TransientSecrets) }()
 	if err := protocol.ValidateRPC(rpc, now); err != nil {
 		code := protocol.RejectInvalidRequest
 		if rpc.DeadlineAt > 0 && rpc.DeadlineAt <= now.UnixMilli() {
@@ -40,11 +41,12 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		h.rejectRPC(rpc.RunID, code, err.Error())
 		return
 	}
-	if len(rpc.TransientSecrets) > 0 && rpc.Tool != "exec_command" {
-		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, "transient secrets are only supported on exec_command")
+	if len(rpc.TransientSecrets) > tools.MaxExecSecretMappings {
+		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, "too many transient secret payloads")
 		return
 	}
-	toolSecrets := cloneTransientSecrets(rpc.TransientSecrets)
+	toolSecrets := takeRPCTransientSecrets(&rpc)
+	defer func() { zeroToolTransientSecrets(toolSecrets) }()
 	transfer, err := takeArtifactTransfer(&rpc)
 	if err != nil {
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
@@ -54,6 +56,10 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	args, err := json.Marshal(rpc.Args)
 	if err != nil {
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, fmt.Sprintf("marshal args: %v", err))
+		return
+	}
+	if err := tools.ValidateExecTransientSecrets(rpc.Tool, args, toolSecrets); err != nil {
+		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
 		return
 	}
 
@@ -71,7 +77,6 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		Timeout: timeout, Background: background,
 	})
 	if prepared == nil {
-		zeroToolTransientSecrets(toolSecrets)
 		code := authorizer.rejection
 		if code == "" {
 			code = runtimeRejectCode(terminal.ErrorCode)
@@ -80,10 +85,11 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 	if rpc.Background != nil {
-		h.handleBackgroundRPC(rpc, prepared, toolSecrets)
+		backgroundSecrets := toolSecrets
+		toolSecrets = nil
+		h.handleBackgroundRPC(rpc, prepared, args, backgroundSecrets)
 		return
 	}
-	defer zeroToolTransientSecrets(toolSecrets)
 
 	execCtx, cancel := context.WithDeadline(ctx, time.UnixMilli(rpc.DeadlineAt))
 	accepted, err := h.acceptTask(rpc.RunID, rpc.Tool, cancel)
@@ -105,7 +111,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 			h.finishTask(rpc.RunID, taskCancelled)
 			return
 		}
-		if sendErr := h.sendRPCReply(rpc.RunID, false, "", err.Error(), false, nil, ""); sendErr != nil {
+		if sendErr := h.sendRPCReply(rpc.RunID, false, "", err.Error(), false, nil, "", nil); sendErr != nil {
 			fmt.Fprintf(os.Stderr, "send expired rpc result failed: %v\n", sendErr)
 		}
 		h.finishTask(rpc.RunID, taskDone)
@@ -121,6 +127,8 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	execCtx = h.bindSandboxContext(execCtx, rpc, args)
 	if len(toolSecrets) > 0 {
 		execCtx = tools.WithTransientSecrets(execCtx, toolSecrets)
+		toolSecrets = nil
+		defer tools.ClearTransientSecrets(execCtx)
 	}
 	if transfer != nil {
 		switch rpc.Tool {
@@ -153,10 +161,31 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 
-	if err := h.sendRPCReply(rpc.RunID, success, output, errMsg, truncated, protocolResultBlocks(runtimeResult.Blocks), runtimeResult.ProgressDigest); err != nil {
+	session := rpcExecSession(rpc, runtimeResult.Data)
+	if err := h.sendRPCReply(rpc.RunID, success, output, errMsg, truncated, protocolResultBlocks(runtimeResult.Blocks), runtimeResult.ProgressDigest, session); err != nil {
 		fmt.Fprintf(os.Stderr, "send rpc result failed: %v\n", err)
 	}
 	h.finishTask(rpc.RunID, taskDone)
+}
+
+func rpcExecSession(rpc protocol.RPC, data any) *protocol.ExecSessionResult {
+	if !isCommandTool(rpc.Tool) && rpc.Tool != "write_stdin" {
+		return nil
+	}
+	result, ok := data.(tools.ExecSessionResult)
+	if !ok {
+		return nil
+	}
+	if result.Running && result.SessionID != "" {
+		return &protocol.ExecSessionResult{ID: result.SessionID}
+	}
+	if rpc.Tool == "write_stdin" && result.ExitCode != nil {
+		id, _ := rpc.Args["session_id"].(string)
+		if id != "" {
+			return &protocol.ExecSessionResult{ID: id, Exited: true}
+		}
+	}
+	return nil
 }
 
 func runtimeRejectCode(errorCode string) protocol.RejectCode {
@@ -183,32 +212,29 @@ func (h *Hand) rejectApproval(runID string, err error) {
 	h.rejectRPC(runID, code, err.Error())
 }
 
-func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.PreparedExecution, toolSecrets []tools.TransientSecret) {
+func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.PreparedExecution, args json.RawMessage, toolSecrets []tools.TransientSecret) {
 	if h.taskManager == nil {
 		zeroToolTransientSecrets(toolSecrets)
+		prepared.Abort(context.Background(), "background_admission_unavailable")
 		h.rejectRPC(rpc.RunID, protocol.RejectInternalError, "background task manager is unavailable")
 		return
 	}
 	digest, err := protocol.RPCApprovalDigest(rpc, h.nodeID())
 	if err != nil {
 		zeroToolTransientSecrets(toolSecrets)
+		prepared.Abort(context.Background(), "background_digest_failed")
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
 		return
 	}
-	args, err := json.Marshal(rpc.Args)
-	if err != nil {
-		zeroToolTransientSecrets(toolSecrets)
-		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, fmt.Sprintf("marshal args: %v", err))
-		return
-	}
-	task, created, err := h.taskManager.Start(rpc, digest, func(ctx context.Context, progress executor.ProgressFunc) *executor.ToolResult {
-		defer zeroToolTransientSecrets(toolSecrets)
+	task, created, err := h.taskManager.StartWithFinalizer(rpc, digest, func(ctx context.Context, progress executor.ProgressFunc) *executor.ToolResult {
 		if supportsProgress(rpc.Tool) {
 			ctx = executor.WithProgress(ctx, progress)
 		}
 		ctx = h.bindSandboxContext(ctx, rpc, args)
 		if len(toolSecrets) > 0 {
 			ctx = tools.WithTransientSecrets(ctx, toolSecrets)
+			toolSecrets = nil
+			defer tools.ClearTransientSecrets(ctx)
 		}
 		result := prepared.Execute(ctx)
 		toolResult := &executor.ToolResult{Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...)}
@@ -218,6 +244,9 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 			toolResult.Error = result.Output
 		}
 		return toolResult
+	}, func() {
+		zeroToolTransientSecrets(toolSecrets)
+		prepared.Abort(context.Background(), "background_finished_without_execution")
 	})
 	if err != nil {
 		zeroToolTransientSecrets(toolSecrets)
@@ -360,33 +389,29 @@ func (h *Hand) toolPermissionRejection(name string) protocol.RejectCode {
 	return protocol.RejectAllowToolsMiss
 }
 
-func cloneTransientSecrets(in []protocol.TransientSecret) []tools.TransientSecret {
-	if len(in) == 0 {
+func takeRPCTransientSecrets(rpc *protocol.RPC) []tools.TransientSecret {
+	if len(rpc.TransientSecrets) == 0 {
 		return nil
 	}
-	out := make([]tools.TransientSecret, 0, len(in))
-	for _, s := range in {
-		val := make([]byte, len(s.Value))
-		copy(val, s.Value)
+	out := make([]tools.TransientSecret, 0, len(rpc.TransientSecrets))
+	for i, s := range rpc.TransientSecrets {
 		out = append(out, tools.TransientSecret{
 			EnvName:    s.EnvName,
 			SecretName: s.SecretName,
 			Kind:       s.Kind,
-			Value:      val,
+			Value:      s.Value,
 		})
-	}
-	return out
-}
-
-func zeroRPCTransientSecrets(rpc *protocol.RPC) {
-	if rpc == nil {
-		return
-	}
-	for i := range rpc.TransientSecrets {
-		security.ZeroBytes(rpc.TransientSecrets[i].Value)
 		rpc.TransientSecrets[i].Value = nil
 	}
 	rpc.TransientSecrets = nil
+	return out
+}
+
+func zeroRPCTransientSecrets(secrets []protocol.TransientSecret) {
+	for i := range secrets {
+		security.ZeroBytes(secrets[i].Value)
+		secrets[i].Value = nil
+	}
 }
 
 func zeroToolTransientSecrets(secrets []tools.TransientSecret) {

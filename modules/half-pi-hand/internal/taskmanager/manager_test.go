@@ -519,17 +519,21 @@ func TestManagerQueuedCancelNeverExecutes(t *testing.T) {
 	}
 	var executions atomic.Int32
 	queued := backgroundRPC("aaaaaaaaaaaaaaaa")
-	if _, _, err := m.Start(queued, "queued", func(context.Context, executor.ProgressFunc) *executor.ToolResult {
+	payload := []byte("queued transient data")
+	if _, _, err := m.StartWithFinalizer(queued, "queued", func(context.Context, executor.ProgressFunc) *executor.ToolResult {
 		executions.Add(1)
 		return &executor.ToolResult{Success: true}
-	}); err != nil {
+	}, func() { clear(payload) }); err != nil {
 		t.Fatal(err)
 	}
 	status, err := m.Cancel(queued.RunID)
+	close(block)
 	if err != nil || status != protocol.TaskCancelCancelled {
 		t.Fatalf("cancel = %v, %v", status, err)
 	}
-	close(block)
+	if !bytes.Equal(payload, make([]byte, len(payload))) {
+		t.Fatal("queued payload was not cleared before cancellation returned")
+	}
 	waitTerminal(t, m, first.RunID)
 	task := waitTerminal(t, m, queued.RunID)
 	if task.Status != protocol.TaskCancelled || executions.Load() != 0 {
