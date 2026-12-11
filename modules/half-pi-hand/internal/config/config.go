@@ -12,6 +12,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 const (
@@ -142,10 +143,10 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 
-	if v := os.Getenv("HAND_TOKEN"); v != "" {
+	if v := os.Getenv(security.HandTokenEnv); v != "" {
 		cfg.Server.Token = v
 	}
-	if v := os.Getenv("HALF_PI_HAND_APPLICATION_KEY"); v != "" {
+	if v := os.Getenv(security.HandApplicationKeyEnv); v != "" {
 		cfg.Server.ApplicationKey = v
 	}
 	if v := os.Getenv("HALF_PI_HAND_SERVER"); v != "" {

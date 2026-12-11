@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/config"
 )
 
@@ -55,6 +56,7 @@ func (h *Hand) checkAndSend(parent context.Context, m config.MonitorConfig) {
 
 	limit := h.monitorOutputLimit()
 	cmd := monitorShellCmd(ctx, m.Command)
+	cmd.Env = security.WithoutHandCredentials(cmd.Environ())
 	var stdout, stderr cappedBuffer
 	stdout.max = limit
 	stderr.max = limit

@@ -17,7 +17,55 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
+
+func TestApprovedSandboxEscalationIsNoninteractive(t *testing.T) {
+	manager := NewSessionManager(SessionManagerConfig{})
+	t.Cleanup(manager.Close)
+	ctx := WithSessionManager(WithSandboxEscalationApproved(t.Context()), manager)
+	tool, _ := executor.FindTool("exec_command")
+	result := tool.Execute(ctx, json.RawMessage(`{
+		"command":"if read -r line; then printf 'input received'; else sleep 1; printf 'stdin closed'; fi",
+		"sandbox_escalate":true,"justification":"one-shot test","yield_time_ms":250,"timeout":3
+	}`))
+	if !result.Success || result.Output != "stdin closed" || result.Data != nil {
+		t.Fatalf("escalated result = %+v, want complete command output with no session", result)
+	}
+	manager.mu.Lock()
+	defer manager.mu.Unlock()
+	if len(manager.entries) != 0 {
+		t.Fatalf("escalated command left %d reusable sessions", len(manager.entries))
+	}
+}
+
+func TestExecChildHidesHandCredentials(t *testing.T) {
+	t.Setenv(security.HandTokenEnv, "test-token")
+	t.Setenv(security.HandApplicationKeyEnv, "test-application-key")
+	t.Setenv("HALF_PI_TEST_PASSTHROUGH", "preserved")
+	tool, _ := executor.FindTool("exec_command")
+	ctx := WithExecSandbox(t.Context(), &spySandboxRunner{})
+	command := `test "${HAND_TOKEN+set}${HALF_PI_HAND_APPLICATION_KEY+set}" = "" && printf %s "$HALF_PI_TEST_PASSTHROUGH"`
+	for _, tc := range []struct {
+		name string
+		args commandArgs
+	}{
+		{"session", commandArgs{Command: command}},
+		{"synchronous", commandArgs{Command: command, Timeout: 2}},
+		{"escalated", commandArgs{Command: command, SandboxEscalate: true, Justification: "test only"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := json.Marshal(tc.args)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := tool.Execute(WithSandboxEscalationApproved(ctx), args)
+			if !result.Success || result.Output != "preserved" {
+				t.Fatalf("child did not receive the filtered environment: %+v", result)
+			}
+		})
+	}
+}
 
 func TestRunCommandCancellationStopsDescendants(t *testing.T) {
 	dir := t.TempDir()

@@ -152,6 +152,7 @@ type Result struct {
 	Data              any
 	Blocks            []ResultBlock
 	ErrorCode         string
+	ProgressDigest    string `json:"-"` // 经过交付校验的内部进展摘要。
 	CompactProjection CompactProjection
 }
 
@@ -471,6 +472,7 @@ func (p *PreparedExternal) Complete(ctx context.Context, result Result) Result {
 }
 
 func (rt *ToolRuntime) finish(ctx context.Context, frozen FrozenInvocation, authorization Authorization, result Result) Result {
+	originalOutput := result.Output
 	result = rt.transformResult(ctx, frozen, result)
 	details := frozen.catalogAuditDetails()
 	details["execution_outcome"] = result.ExecutionOutcome
@@ -487,6 +489,9 @@ func (rt *ToolRuntime) finish(ctx context.Context, frozen FrozenInvocation, auth
 		result.DeliveryOutcome = lifecycle.OutcomeFailed
 		result.ErrorCode = "terminal_audit_failed"
 		result.Output = "tool execution may have completed, but its terminal audit could not be recorded"
+	}
+	if result.DeliveryOutcome != lifecycle.OutcomeSucceeded || result.Output != originalOutput {
+		result.ProgressDigest = ""
 	}
 	rt.publishFinished(ctx, frozen, result)
 	return withCompactProjection(result)
@@ -596,6 +601,7 @@ func (rt *ToolRuntime) executeTool(ctx context.Context, tool Tool, frozen Frozen
 		Data:             toolResult.Data,
 		Blocks:           cloneResultBlocks(toolResult.Blocks),
 		ErrorCode:        errorCode,
+		ProgressDigest:   toolResult.ProgressDigest,
 		CompactProjection: CompactProjection{
 			ReasonCategory: toolResult.CompactReason,
 			CandidateFacts: append([]CompactFact(nil), toolResult.CompactFacts...),

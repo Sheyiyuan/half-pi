@@ -2,7 +2,12 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -74,4 +79,32 @@ func TestDangerFullAccessPassesThrough(t *testing.T) {
 	if wrapped != orig {
 		t.Fatalf("danger-full-access should return original cmd unchanged")
 	}
+}
+
+func TestSandboxRejectsWorkspaceInsideProtectedPath(t *testing.T) {
+	root := t.TempDir()
+	protected := filepath.Join(root, "protected")
+	child := filepath.Join(protected, "child")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, workspace, mask string) {
+		t.Helper()
+		_, err := New(t.Context(), Config{Mode: ModeWorkspaceWrite, WorkDir: workspace, MaskedPaths: []string{mask}})
+		if err == nil || !strings.Contains(err.Error(), "inside protected path") {
+			t.Fatalf("New with workDir %q and mask %q = %v", workspace, mask, err)
+		}
+	}
+	t.Run("equal", func(t *testing.T) { check(t, protected, protected) })
+	t.Run("descendant", func(t *testing.T) { check(t, child, protected) })
+	t.Run("canonical aliases", func(t *testing.T) {
+		alias := filepath.Join(root, "alias")
+		if err := os.Symlink(protected, alias); errors.Is(err, fs.ErrPermission) {
+			t.Skipf("symlink creation unavailable: %v", err)
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		check(t, filepath.Join(alias, "child"), protected)
+		check(t, child, alias)
+	})
 }

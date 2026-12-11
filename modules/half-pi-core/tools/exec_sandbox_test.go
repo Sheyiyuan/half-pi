@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -123,5 +124,23 @@ func TestExecSandboxWrappingAndEscalationApproval(t *testing.T) {
 	}
 	if runner.wrapped.Load() != 3 {
 		t.Fatalf("wrapped count after approved legacy exec = %d, want 3", runner.wrapped.Load())
+	}
+}
+
+func TestSandboxEscalationRejectsSessionAdmission(t *testing.T) {
+	tool, _ := executor.FindTool("exec_command")
+	args := json.RawMessage(`{"command":"echo hi","sandbox_escalate":true,"justification":"test only","tty":true}`)
+	if decision, reason := tool.Check(args); decision != executor.DecisionDeny || reason != errSandboxEscalationSession.Error() {
+		t.Fatalf("interactive escalation check = (%v, %q)", decision, reason)
+	}
+	ctx := WithSandboxEscalationApproved(t.Context())
+	if result := tool.Execute(ctx, args); result.Success || result.Error != errSandboxEscalationSession.Error() {
+		t.Fatalf("interactive escalation execution = %+v", result)
+	}
+	manager := NewSessionManager(SessionManagerConfig{})
+	t.Cleanup(manager.Close)
+	_, err := manager.Start(ctx, ExecSessionRequest{Command: "echo hi", SandboxEscalate: true, Justification: "test only"})
+	if !errors.Is(err, errSandboxEscalationSession) {
+		t.Fatalf("direct session admission = %v", err)
 	}
 }

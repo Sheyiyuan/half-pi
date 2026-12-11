@@ -10,6 +10,8 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/config"
 )
 
 func TestHandFileGuardRPC(t *testing.T) {
@@ -80,5 +82,73 @@ func TestHandFileGuardRPC(t *testing.T) {
 	}
 	if content, err := os.ReadFile(path); err != nil || string(content) != "external" {
 		t.Fatalf("file = %q, %v", content, err)
+	}
+}
+
+func TestHandReadOnlySandboxRejectsNativeWritesAtAdmission(t *testing.T) {
+	work := t.TempDir()
+	existing := filepath.Join(work, "existing.txt")
+	if err := os.WriteFile(existing, []byte("original"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	node := New(nil, &config.Config{Hand: config.HandConfig{WorkDir: work}})
+	node.SetSandbox(&spySandboxRunner{info: sandbox.Info{Mode: sandbox.ModeReadOnly, Available: true}})
+	t.Cleanup(node.closeLifecycle)
+
+	call := func(t *testing.T, rpc protocol.RPC, accepted bool) {
+		t.Helper()
+		var events []string
+		node.send = func(typ string, payload any) error {
+			events = append(events, typ)
+			switch typ {
+			case protocol.TypeRPCRejected:
+				rejection := payload.(protocol.RPCRejected)
+				if rejection.Code != protocol.RejectCheckFailed || !strings.Contains(rejection.Reason, "read-only sandbox mode") {
+					t.Fatalf("unexpected rejection: %+v", rejection)
+				}
+			case protocol.TypeRPCResult:
+				result := payload.(protocol.RPCResult)
+				if !result.Success || !strings.Contains(result.Output, "original") {
+					t.Fatalf("read should succeed: %+v", result)
+				}
+			}
+			return nil
+		}
+		env, err := protocol.NewEnvelope("", protocol.TypeRPC, rpc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		node.handleRPC(t.Context(), *env)
+		if accepted {
+			if len(events) != 2 || events[0] != protocol.TypeRPCAccepted || events[1] != protocol.TypeRPCResult {
+				t.Fatalf("read RPC events = %v", events)
+			}
+		} else if len(events) != 1 || events[0] != protocol.TypeRPCRejected {
+			t.Fatalf("native write must be rejected before acceptance, got events %v", events)
+		}
+	}
+
+	read := testRPC("read", "read_file", map[string]any{"path": existing}, time.Second)
+	call(t, read, true)
+	for tool, args := range map[string]map[string]any{
+		"write_file": {"path": filepath.Join(work, "new.txt"), "content": "changed", "require_not_exists": true},
+		"edit_file":  {"path": existing, "old_string": "original", "new_string": "changed"},
+	} {
+		t.Run(tool, func(t *testing.T) {
+			rpc := testRPC(tool, tool, args, time.Second)
+			rpc.Approval = signedApproval(t, rpc, node.nodeID())
+			call(t, rpc, false)
+		})
+	}
+	t.Run("fetch_artifact", func(t *testing.T) {
+		fetch := testArtifactFetchRPC(t, node.nodeID(), "fetch", "download.txt", "test-ticket", "art_file")
+		call(t, fetch, false)
+	})
+	entries, err := os.ReadDir(work)
+	if err != nil || len(entries) != 1 || entries[0].Name() != "existing.txt" {
+		t.Fatalf("mutating tool changed workspace entries: %v, %v", entries, err)
+	}
+	if content, err := os.ReadFile(existing); err != nil || string(content) != "original" {
+		t.Fatalf("mutating tool changed existing file: %q, %v", content, err)
 	}
 }

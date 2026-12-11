@@ -3,12 +3,14 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
@@ -21,6 +23,8 @@ const InteractiveExecWarning = "启动交互式终端会话：在 Phase 5 OS 沙
 
 // DurableTTYError 是持久后台任务与交互终端互斥的错误。
 const DurableTTYError = "durable 后台任务不支持 tty 交互模式"
+
+var errSandboxEscalationSession = errors.New("sandbox_escalate 不支持交互会话或 tty")
 
 // IsTTYCommand 判断命令工具的参数是否请求交互终端。
 func IsTTYCommand(name string, args json.RawMessage) bool {
@@ -66,7 +70,7 @@ type commandArgs struct {
 func commandTool(name, fixedShell string) executor.Tool {
 	properties := []executor.PropertySchema{
 		{Name: "command", Type: "string", Description: "要执行的 shell 命令"},
-		{Name: "timeout", Type: "number", Description: "传统同步执行的超时秒数（未请求 tty 或 yield_time_ms 时生效）"},
+		{Name: "timeout", Type: "number", Description: "同步执行的超时秒数（提权调用或未请求 tty、yield_time_ms 的普通调用）"},
 		{Name: "cwd", Type: "string", Description: "命令的工作目录"},
 	}
 	if fixedShell == "" {
@@ -76,8 +80,8 @@ func commandTool(name, fixedShell string) executor.Tool {
 	}
 	properties = append(properties,
 		executor.PropertySchema{Name: "tty", Type: "boolean", Description: "为该单个进程分配独立伪终端（PTY），用于交互式 REPL 或确认提示", Review: executor.ReviewInclude},
-		executor.PropertySchema{Name: "yield_time_ms", Type: "integer", Description: "同步等待毫秒数（默认 10000，范围 250–30000）；仍在运行时返回 session_id 供 write_stdin 使用", Review: executor.ReviewInclude},
-		executor.PropertySchema{Name: "sandbox_escalate", Type: "boolean", Description: "请求单次跳过 OS 沙箱执行命令（必须提供 justification 并经过显式批准）", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "yield_time_ms", Type: "integer", Description: "普通命令同步等待毫秒数（默认 10000，范围 250–30000）；仍在运行时返回 session_id 供 write_stdin 使用", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "sandbox_escalate", Type: "boolean", Description: "请求单次跳过 OS 沙箱执行命令（必须提供 justification 并经过显式批准；关闭 stdin，前台等待退出）", Review: executor.ReviewInclude},
 		executor.PropertySchema{Name: "justification", Type: "string", Description: "请求 sandbox_escalate 时的提权理由说明", Review: executor.ReviewInclude},
 	)
 	check := func(args json.RawMessage, checkPolicy func(string) (security.Decision, string)) (executor.Decision, string) {
@@ -89,8 +93,8 @@ func commandTool(name, fixedShell string) executor.Tool {
 		if p.Command == "" {
 			return executor.DecisionDeny, "command cannot be empty"
 		}
-		if p.SandboxEscalate && strings.TrimSpace(p.Justification) == "" {
-			return executor.DecisionDeny, "sandbox_escalate requires a non-empty justification"
+		if err := checkEscalationArgs(p); err != nil {
+			return executor.DecisionDeny, err.Error()
 		}
 		decision, reason := checkPolicy(p.Command)
 		switch {
@@ -136,8 +140,8 @@ func validateCommandArgs(p *commandArgs, fixedShell string) error {
 	if p.Command == "" {
 		return fmt.Errorf("command cannot be empty")
 	}
-	if p.SandboxEscalate && strings.TrimSpace(p.Justification) == "" {
-		return fmt.Errorf("sandbox_escalate requires a non-empty justification")
+	if err := checkEscalationArgs(*p); err != nil {
+		return err
 	}
 	if fixedShell != "" {
 		p.Shell = fixedShell
@@ -160,6 +164,19 @@ func validateCommandArgs(p *commandArgs, fixedShell string) error {
 	return nil
 }
 
+func checkEscalationArgs(p commandArgs) error {
+	if !p.SandboxEscalate {
+		return nil
+	}
+	if strings.TrimSpace(p.Justification) == "" {
+		return errors.New("sandbox_escalate requires a non-empty justification")
+	}
+	if p.TTY {
+		return errSandboxEscalationSession
+	}
+	return nil
+}
+
 func execYieldMillis(value int64) time.Duration {
 	if value == 0 {
 		return 0
@@ -177,7 +194,7 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 		return &executor.ToolResult{Error: DurableTTYError}
 	}
 	legacyTimeout := p.Timeout > 0 && p.YieldTimeMs == 0 && !p.TTY
-	if !background && !legacyTimeout {
+	if !background && !legacyTimeout && !p.SandboxEscalate {
 		session, err := SessionManagerFromContext(ctx).startCommand(ctx, p, p.TTY, execYieldMillis(p.YieldTimeMs))
 		if err != nil {
 			return &executor.ToolResult{Error: err.Error()}
@@ -192,6 +209,7 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 
 	cmd := platformCommand(p.Shell, shellFlag(p.Shell), p.Command)
 	cmd.Dir = p.CWD
+	// 保持 Stdin 为 nil，子进程从空设备读取，且不进入 SessionManager。
 	cmd, err = wrapExecCommand(ctx, cmd, p.SandboxEscalate)
 	if err != nil {
 		return &executor.ToolResult{Error: fmt.Sprintf("准备沙箱命令失败: %v", err)}
@@ -218,6 +236,9 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 }
 
 func sessionToolResult(session ExecSessionResult, showExit bool) *executor.ToolResult {
+	stable := session
+	stable.SessionID = "" // 新生成的会话 ID 和耗时不反映工具进展。
+	encoded, _ := json.Marshal(stable)
 	output := session.Output
 	duration := session.Duration.Milliseconds()
 	if session.Running {
@@ -227,7 +248,7 @@ func sessionToolResult(session ExecSessionResult, showExit bool) *executor.ToolR
 		output = fmt.Sprintf("[running=false exit_code=%d duration_ms=%d truncated=%t]\n%s",
 			*session.ExitCode, duration, session.Truncated, output)
 	}
-	result := &executor.ToolResult{Data: session, Success: session.Running || *session.ExitCode == 0}
+	result := &executor.ToolResult{Data: session, Success: session.Running || *session.ExitCode == 0, ProgressDigest: lifecycle.HashDigest(encoded)}
 	if result.Success {
 		result.Output = output
 	} else {

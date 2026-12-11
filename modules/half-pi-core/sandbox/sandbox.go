@@ -78,26 +78,19 @@ func DefaultConfig(workDir string) Config {
 	}
 }
 
-// DefaultMaskedPaths 返回宿主用户目录下默认应遮蔽的敏感目录路径（仅包含当前存在的路径）。
+// DefaultMaskedPaths 返回宿主用户目录下默认应遮蔽的敏感目录路径。
 func DefaultMaskedPaths() []string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		return nil
 	}
-	candidates := []string{
+	return []string{
 		filepath.Join(home, ".ssh"),
 		filepath.Join(home, ".aws"),
 		filepath.Join(home, ".gnupg"),
 		filepath.Join(home, ".kube"),
 		filepath.Join(home, ".half-pi"),
 	}
-	var existing []string
-	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
-			existing = append(existing, p)
-		}
-	}
-	return existing
 }
 
 // ParseMode 解析并校验沙箱模式字符串，空字符串默认为 ModeAuto。
@@ -128,6 +121,11 @@ func New(ctx context.Context, cfg Config) (*Sandbox, error) {
 	if err != nil {
 		return nil, err
 	}
+	if normalized.Mode != ModeDangerFullAccess {
+		if err := normalized.validateWorkspaceMasks(); err != nil {
+			return nil, err
+		}
+	}
 	return newPlatformSandbox(ctx, normalized)
 }
 
@@ -146,6 +144,9 @@ func (s *Sandbox) Wrap(cmd *exec.Cmd) (*exec.Cmd, error) {
 	}
 	if s == nil || !s.info.Available || s.info.Mode == ModeDangerFullAccess {
 		return cmd, nil
+	}
+	if err := s.cfg.validateWorkspaceMasks(); err != nil {
+		return nil, err
 	}
 	return s.wrapPlatform(cmd)
 }
@@ -203,6 +204,39 @@ func pathWithin(target, base string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+func (cfg Config) validateWorkspaceMasks() error {
+	if cfg.WorkDir == "" || len(cfg.MaskedPaths) == 0 {
+		return nil
+	}
+	workspace, err := canonicalSandboxPath(cfg.WorkDir)
+	if err != nil {
+		return fmt.Errorf("resolve sandbox workspace: %w", err)
+	}
+	for _, masked := range cfg.MaskedPaths {
+		protected, err := canonicalSandboxPath(masked)
+		if err != nil {
+			return fmt.Errorf("resolve sandbox masked path: %w", err)
+		}
+		if pathWithin(cfg.WorkDir, masked) || pathWithin(workspace, protected) {
+			return fmt.Errorf("sandbox workspace %q is inside protected path %q", cfg.WorkDir, masked)
+		}
+	}
+	return nil
+}
+
+// 解析已存在的路径前缀，使尚未创建的目标也能应用到其规范路径。
+func canonicalSandboxPath(path string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if !os.IsNotExist(err) || filepath.Dir(path) == path {
+		return resolved, err
+	}
+	parent, err := canonicalSandboxPath(filepath.Dir(path))
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, filepath.Base(path)), nil
 }
 
 func commandArgv(cmd *exec.Cmd) []string {

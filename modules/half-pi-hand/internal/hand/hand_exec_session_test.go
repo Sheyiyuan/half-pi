@@ -68,6 +68,19 @@ func TestHandUnifiedExecRPC(t *testing.T) {
 		t.Fatalf("blocked stdin = %+v, result = %+v", rejection, result)
 	}
 
+	for i := range 2 {
+		previous := result
+		call(testRPC(fmt.Sprintf("empty-stdin-%d", i), "write_stdin", map[string]any{
+			"session_id": id, "yield_time_ms": 100,
+		}, time.Second))
+		if !result.Success || result.ProgressDigest == "" || !strings.Contains(result.Output, "running=true") {
+			t.Fatalf("empty poll = %+v, rejection = %+v", result, rejection)
+		}
+		if i == 1 && (result.ProgressDigest != previous.ProgressDigest || result.Output == previous.Output) {
+			t.Fatalf("empty polls should keep digest despite changed elapsed display: %+v / %+v", previous, result)
+		}
+	}
+	awaitingInputDigest := result.ProgressDigest
 	call(testRPC("feed-stdin", "write_stdin", map[string]any{"session_id": id, "chars": "hello\n", "yield_time_ms": 300}, 5*time.Second))
 	output := result.Output
 	for attempt := range 3 {
@@ -79,7 +92,8 @@ func TestHandUnifiedExecRPC(t *testing.T) {
 		}, 5*time.Second))
 		output += result.Output
 	}
-	if !result.Success || !strings.Contains(output, "got:hello") || !strings.Contains(result.Output, "running=false exit_code=0") {
+	if !result.Success || !strings.Contains(output, "got:hello") || !strings.Contains(result.Output, "running=false exit_code=0") ||
+		result.ProgressDigest == "" || result.ProgressDigest == awaitingInputDigest {
 		t.Fatalf("interactive result = %+v, output = %q, rejection = %+v", result, output, rejection)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"os/exec"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 type execSandboxContextKey struct{}
@@ -39,6 +40,7 @@ func IsSandboxEscalationApproved(ctx context.Context) bool {
 }
 
 func wrapExecCommand(ctx context.Context, cmd *exec.Cmd, escalate bool) (*exec.Cmd, error) {
+	cmd.Env = security.WithoutHandCredentials(cmd.Environ())
 	runner := ExecSandboxFromContext(ctx)
 	if runner == nil {
 		return cmd, nil

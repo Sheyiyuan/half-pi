@@ -7,6 +7,7 @@ import (
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/sandbox"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 )
 
@@ -22,7 +23,7 @@ func (a *handAuthorizer) Authorize(ctx context.Context, frozen executor.FrozenIn
 		a.rejection = code
 		return handDeny("tool is not allowed by Hand policy", string(code))
 	}
-	_, decision, reason, found := executor.CheckTool(frozen.Tool, frozen.Args)
+	tool, decision, reason, found := a.hand.toolCatalog().CheckTool(frozen.Tool, frozen.Args)
 	if !found {
 		a.rejection = protocol.RejectUnknownTool
 		return handDeny(reason, string(a.rejection))
@@ -31,11 +32,20 @@ func (a *handAuthorizer) Authorize(ctx context.Context, frozen executor.FrozenIn
 		a.rejection = protocol.RejectCheckFailed
 		return handDeny(reason, string(a.rejection))
 	}
-	if isCommandTool(frozen.Tool) {
-		if _, err := a.hand.resolveSandbox(ctx); err != nil {
+	command := isCommandTool(frozen.Tool)
+	nativeWrite := tool.Annotations.Group == "fs" && tool.Annotations.Destructive
+	if command || nativeWrite {
+		runner, err := a.hand.resolveSandbox(ctx)
+		if err != nil {
 			a.rejection = protocol.RejectCheckFailed
 			return handDeny("sandbox unavailable: "+err.Error(), string(a.rejection))
 		}
+		if nativeWrite && runner != nil && runner.Info().Mode == sandbox.ModeReadOnly {
+			a.rejection = protocol.RejectCheckFailed
+			return handDeny("read-only sandbox mode forbids native filesystem writes", string(a.rejection))
+		}
+	}
+	if command {
 		if escalate, _ := tools.IsSandboxEscalateCommand(frozen.Tool, frozen.Args); escalate {
 			if !a.hand.escalationAllowed() {
 				a.rejection = protocol.RejectCheckFailed

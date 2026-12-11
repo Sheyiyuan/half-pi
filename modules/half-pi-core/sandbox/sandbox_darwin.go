@@ -8,9 +8,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 // Probe 探测当前 macOS 宿主是否可用 sandbox-exec Seatbelt 沙箱。
@@ -33,6 +34,7 @@ func ProbePath(ctx context.Context, _ string) error {
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, bin, "-p", "(version 1)(allow default)", "/usr/bin/true")
+	cmd.Env = security.WithoutHandCredentials(cmd.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -107,7 +109,10 @@ func (s *Sandbox) wrapPlatform(cmd *exec.Cmd) (*exec.Cmd, error) {
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("sandbox wrap: command has no executable")
 	}
-	profile := s.buildSeatbeltProfile()
+	profile, err := s.buildSeatbeltProfile()
+	if err != nil {
+		return nil, err
+	}
 	args := make([]string, 0, len(argv)+2)
 	args = append(args, "-p", profile)
 	args = append(args, argv...)
@@ -121,55 +126,4 @@ func (s *Sandbox) wrapPlatform(cmd *exec.Cmd) (*exec.Cmd, error) {
 	wrapped.SysProcAttr = cmd.SysProcAttr
 	wrapped.ExtraFiles = cmd.ExtraFiles
 	return wrapped, nil
-}
-
-func (s *Sandbox) buildSeatbeltProfile() string {
-	var buf strings.Builder
-	buf.WriteString("(version 1)\n")
-	buf.WriteString("(allow default)\n")
-	buf.WriteString("(deny file-write*)\n")
-	buf.WriteString("(allow file-write* (literal \"/dev/null\") (literal \"/dev/tty\") (regex #\"^/dev/ttys[0-9]+$\"))\n")
-
-	if s.info.Mode == ModeWorkspaceWrite {
-		buf.WriteString("(allow file-write* (subpath \"/tmp\") (subpath \"/private/tmp\") (subpath \"/var/folders\") (subpath \"/private/var/folders\"))\n")
-		if s.cfg.WorkDir != "" {
-			writeSubpathRule(&buf, "allow file-write*", s.cfg.WorkDir)
-			if resolved, err := filepath.EvalSymlinks(s.cfg.WorkDir); err == nil && resolved != s.cfg.WorkDir {
-				writeSubpathRule(&buf, "allow file-write*", resolved)
-			}
-		}
-	}
-
-	if !s.cfg.AllowNetwork {
-		buf.WriteString("(deny network*)\n")
-	}
-
-	for _, masked := range s.cfg.MaskedPaths {
-		if s.cfg.WorkDir != "" && (pathWithin(masked, s.cfg.WorkDir) || pathWithin(s.cfg.WorkDir, masked)) {
-			continue
-		}
-		if _, err := os.Stat(masked); err != nil {
-			continue
-		}
-		writeSubpathRule(&buf, "deny file-read* file-write*", masked)
-		if resolved, err := filepath.EvalSymlinks(masked); err == nil && resolved != masked {
-			writeSubpathRule(&buf, "deny file-read* file-write*", resolved)
-		}
-	}
-
-	return buf.String()
-}
-
-func writeSubpathRule(buf *strings.Builder, action, path string) {
-	buf.WriteString("(")
-	buf.WriteString(action)
-	buf.WriteString(" (subpath \"")
-	buf.WriteString(escapeSBPL(path))
-	buf.WriteString("\"))\n")
-}
-
-func escapeSBPL(s string) string {
-	s = strings.ReplaceAll(s, `\`, `\\`)
-	s = strings.ReplaceAll(s, `"`, `\"`)
-	return s
 }

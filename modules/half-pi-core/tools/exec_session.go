@@ -146,6 +146,7 @@ func (m *SessionManager) Start(ctx context.Context, req ExecSessionRequest) (Exe
 		Command:         req.Command,
 		CWD:             req.CWD,
 		Shell:           req.Shell,
+		TTY:             req.TTY,
 		SandboxEscalate: req.SandboxEscalate,
 		Justification:   req.Justification,
 	}
@@ -184,6 +185,9 @@ func (m *SessionManager) startCommand(ctx context.Context, p commandArgs, tty bo
 }
 
 func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*execSession, error) {
+	if p.SandboxEscalate {
+		return nil, errSandboxEscalationSession
+	}
 	m.launchMu.Lock()
 	defer m.launchMu.Unlock()
 

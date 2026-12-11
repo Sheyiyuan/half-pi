@@ -96,7 +96,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 			h.finishTask(rpc.RunID, taskCancelled)
 			return
 		}
-		if sendErr := h.sendRPCReply(rpc.RunID, false, "", err.Error(), false, nil); sendErr != nil {
+		if sendErr := h.sendRPCReply(rpc.RunID, false, "", err.Error(), false, nil, ""); sendErr != nil {
 			fmt.Fprintf(os.Stderr, "send expired rpc result failed: %v\n", sendErr)
 		}
 		h.finishTask(rpc.RunID, taskDone)
@@ -141,7 +141,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 
-	if err := h.sendRPCReply(rpc.RunID, success, output, errMsg, truncated, protocolResultBlocks(runtimeResult.Blocks)); err != nil {
+	if err := h.sendRPCReply(rpc.RunID, success, output, errMsg, truncated, protocolResultBlocks(runtimeResult.Blocks), runtimeResult.ProgressDigest); err != nil {
 		fmt.Fprintf(os.Stderr, "send rpc result failed: %v\n", err)
 	}
 	h.finishTask(rpc.RunID, taskDone)

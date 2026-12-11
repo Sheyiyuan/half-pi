@@ -52,8 +52,9 @@ func TestBuildBwrapArgs(t *testing.T) {
 	if !containsPair(args, "--tmpfs", maskedDir) {
 		t.Fatalf("maskedDir outside workDir must be mounted as tmpfs: %v", args)
 	}
-	if containsPair(args, "--tmpfs", insideWork) {
-		t.Fatalf("masked path inside workDir must not be masked: %v", args)
+	insideMask := slices.Index(args, insideWork)
+	if !containsPair(args, "--tmpfs", insideWork) || insideMask <= slices.Index(args, workDir) {
+		t.Fatalf("descendant mask must follow the workspace bind: %v", args)
 	}
 	if !containsPair(args, "--chdir", workDir) {
 		t.Fatalf("args must include --chdir workDir: %v", args)
@@ -165,10 +166,9 @@ func TestLinuxBwrapSandboxIntegration(t *testing.T) {
 		}
 	})
 
-	t.Run("masked sensitive directory is empty and hidden", func(t *testing.T) {
+	t.Run("masked workspace descendant is empty and hidden", func(t *testing.T) {
 		workDir := t.TempDir()
-		sensitiveParent := t.TempDir()
-		sensitiveDir := filepath.Join(sensitiveParent, ".secret-ssh")
+		sensitiveDir := filepath.Join(workDir, ".secret-ssh")
 		if err := os.MkdirAll(sensitiveDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -177,11 +177,10 @@ func TestLinuxBwrapSandboxIntegration(t *testing.T) {
 		}
 
 		sb, err := New(ctx, Config{
-			Mode:          ModeWorkspaceWrite,
-			WorkDir:       workDir,
-			AllowNetwork:  true,
-			ExtraReadOnly: []string{sensitiveParent},
-			MaskedPaths:   []string{sensitiveDir},
+			Mode:         ModeWorkspaceWrite,
+			WorkDir:      workDir,
+			AllowNetwork: true,
+			MaskedPaths:  []string{sensitiveDir},
 		})
 		if err != nil {
 			t.Fatalf("New: %v", err)

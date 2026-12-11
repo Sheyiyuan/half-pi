@@ -165,6 +165,9 @@
 2. **沙箱内降噪 + `justification` 单次提权**：
    - 在 `workspace-write` 沙箱启用时，工作区内的常规构建/测试/编辑可显著降低无意义确认弹窗。
    - 当命令因沙箱限制失败（如需要联网拉依赖或写入工作区外目录）时，模型可携带 `sandbox_escalate: true` 与 `justification`（说明提权理由）重新发起调用，由 Mind 向 Face 推送一次清晰的提权审批卡，单次放行且严格审计。
+   - 提权命令关闭 stdin、拒绝 `tty`，前台调用等待命令退出。提权命令不会返回可供 `write_stdin` 使用的会话。Hand 不向子进程传递连接令牌和应用层密钥。
+   - 工作区内的敏感目录仍会被遮蔽。沙箱拒绝以受保护目录或其子目录作为工作区。macOS 沙箱也对 `extra_ro_paths` 中的规范化路径禁止写入。
+   - 在 `read-only` 模式下，Hand 在接纳时拒绝会直接修改文件系统的内置工具，包括 `write_file`、`edit_file` 和 `fetch_artifact`。
 
 ---
 

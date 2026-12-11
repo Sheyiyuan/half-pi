@@ -33,7 +33,7 @@ func init() {
 	executor.Register(executor.Tool{
 		Name:           "fetch_artifact",
 		Description:    "将本会话中的产物（用户上传的附件或其他 Hand 通过 publish_file 发布的文件）保存为工作区内的新文件",
-		Annotations:    executor.ToolAnnotations{Group: "fs", WorkspaceBound: true},
+		Annotations:    executor.ToolAnnotations{Group: "fs", WorkspaceBound: true, Destructive: true},
 		DefaultConfirm: true,
 		Parameters: &executor.ObjectSchema{
 			Properties: []executor.PropertySchema{

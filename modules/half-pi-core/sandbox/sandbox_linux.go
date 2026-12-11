@@ -10,6 +10,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 // Probe 探测当前 Linux 宿主是否可用默认路径的 bwrap 创建隔离沙箱。
@@ -49,6 +51,7 @@ func ProbePath(ctx context.Context, bwrapPath string) error {
 		"--proc", "/proc",
 		"--", trueBin,
 	)
+	cmd.Env = security.WithoutHandCredentials(cmd.Environ())
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
@@ -176,17 +179,21 @@ func (s *Sandbox) buildBwrapArgs(cmd *exec.Cmd) ([]string, error) {
 	}
 
 	for _, masked := range s.cfg.MaskedPaths {
-		if s.cfg.WorkDir != "" && (pathWithin(masked, s.cfg.WorkDir) || pathWithin(s.cfg.WorkDir, masked)) {
+		fi, err := os.Stat(masked)
+		if os.IsNotExist(err) {
 			continue
 		}
-		fi, err := os.Stat(masked)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("inspect sandbox masked path: %w", err)
+		}
+		protected, err := canonicalSandboxPath(masked)
+		if err != nil {
+			return nil, fmt.Errorf("resolve sandbox masked path: %w", err)
 		}
 		if fi.IsDir() {
-			args = append(args, "--tmpfs", masked)
+			args = append(args, "--tmpfs", protected)
 		} else {
-			args = append(args, "--ro-bind", "/dev/null", masked)
+			args = append(args, "--ro-bind", "/dev/null", protected)
 		}
 	}
 

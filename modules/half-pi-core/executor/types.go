@@ -17,6 +17,7 @@ type ToolResult struct {
 	Data              any // 结构化输出，用于 Face 渲染（JSON 序列化）
 	Blocks            []ResultBlock
 	Error             string
+	ProgressDigest    string `json:"-"` // 工具在格式化前计算的稳定进展摘要，仅供重复调用检测。
 	CompactReason     string
 	CompactFacts      []CompactFact
 	CompactProjection CompactProjection
