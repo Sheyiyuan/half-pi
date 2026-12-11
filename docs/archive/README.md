@@ -29,5 +29,6 @@
 | [`super-agent-phase-c.md`](super-agent-phase-c.md) | Super-agent C 阶段（统一会话工具目录、绑定设备执行、大输出预算/分页召回、报告上下文）已经落地 |
 | [`super-agent-phase-d.md`](super-agent-phase-d.md) | Super-agent D 阶段（单设备只读委派、调度恢复、跨 Hand 只读 Work、接管/取消与显式审批）已经落地 |
 | [`super-agent-phase-e.md`](super-agent-phase-e.md) | Super-agent E 阶段（任务失败规则报告、显式授权自动分析与 `report-follow` 入口）已经落地 |
+| [`progress-phase1.md`](progress-phase1.md) | Phase 1 各模块已完成明细快照；现网代码认知由 AOCI（`aoci.code.txt`）与 [`wiki/`](../../wiki/) 维护，不再手工双写 |
 
 归档文档中的阶段性限制和未来时态应按其历史时间点理解；当前能力声明以活动文档和仓库代码为准。Windows ConPTY、macOS PTY 等尚未完成的发布环境验收继续由 [`AGENTS.md`](../../AGENTS.md) 跟踪，不会使已完成的实施规格重新成为活动文档。

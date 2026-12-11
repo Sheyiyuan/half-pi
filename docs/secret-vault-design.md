@@ -1,6 +1,6 @@
 # Half-Pi 密钥保险箱架构设计（Mind Secret Vault & Blind Hand Injection）
 
-> 2026-12-10 · 尚未实现的设计提案（架构规格）  
+> 2026-12-10 · 演进规格（Phase 1–2 已落地加固，Phase 3 HTTP 本地代理注入待实施）  
 > 关联现有契约：[`tool-suite-redesign.md`](tool-suite-redesign.md)、[`gateway-transport.md`](gateway-transport.md)、[`face-protocol.md`](face-protocol.md)、[`artifact-transfer-design.md`](artifact-transfer-design.md)
 
 ---

@@ -8,8 +8,7 @@
 
 | 文档 | 定位 |
 |---|---|
-| [`progress.md`](progress.md) | 各模块已完成功能明细（从 `AGENTS.md` 拆出） |
-| [`architecture-decisions.md`](architecture-decisions.md) | 历史架构决策记录（ADR，从 `AGENTS.md` 拆出） |
+| [`architecture-decisions.md`](architecture-decisions.md) | 历史架构决策记录（ADR）；现网能力以 AOCI（`aoci.code.txt`）与 [Wiki](../wiki/) 为准，早期 Phase 1 明细已归档至 [`archive/progress-phase1.md`](archive/progress-phase1.md) |
 | [`face-protocol.md`](face-protocol.md) | Face 正式协议、身份、鉴权、快照、审批和事件投影 |
 | [`tool-visibility.md`](tool-visibility.md) | Face revision 3 工具透明/摘要模式、展示策略、风险、恢复和客户端契约 |
 | [`face-tui-redesign.md`](face-tui-redesign.md) | Face TUI 已确认的信息架构、ASCII 线框、快捷键和交互契约 |
@@ -25,11 +24,11 @@
 | [`mcp-server.md`](mcp-server.md) | 尚未实现的 MCP server 提案：关闭 Agent 后向外部 Agent 暴露工具执行的信任模型与接入形态 |
 | [`super-agent-alignment.md`](super-agent-alignment.md) | 评估稿：从 dsh-superagent 引入执行终态报告、注意力语义、输出溢出与对账的取舍（A–E 实施计划已归档） |
 | [`device-worker.md`](device-worker.md) | 讨论稿：顶层 agent / 设备 worker / Hand 三层，设备工具命名空间、快慢路径、审批归属与事件归属 |
-| [`tool-suite-redesign.md`](tool-suite-redesign.md) | 演进规格：10 原语精简工具套组、先读后写守卫、Codex 风格交互终端与提示词重构（Phase 1–5a 已落地，Phase 5b Hand OS 沙箱待实施） |
+| [`tool-suite-redesign.md`](tool-suite-redesign.md) | 演进规格：10 原语精简工具套组、先读后写守卫、Codex 风格交互终端、提示词重构与 Hand OS 沙箱（Phase 1–5b 已全部落地验收） |
 | [`agent-toolkit-benchmark.md`](agent-toolkit-benchmark.md) | 横评调研：Claude Code、Codex CLI、DSH 与 Antigravity 工具包及系统提示词深度对比与 Half-Pi 体检 |
 | [`agent-runtime-reference.md`](agent-runtime-reference.md) | Agent 运行时工程模式、常见故障与 Half-Pi 落地优先级 |
 | [`artifact-transfer-design.md`](artifact-transfer-design.md) | 演进规格：Hand ↔ Mind ↔ Face 文件传输（Artifact 中转）架构、gRPC 分块流、鉴权二进制下载与安全预览（Phase 1–2 已落地） |
-| [`secret-vault-design.md`](secret-vault-design.md) | 尚未实现的设计提案：Mind 密钥保险箱（Secret Vault）、句柄注入、双向输出脱敏与 Phase 2 HTTP 代理注入架构 |
+| [`secret-vault-design.md`](secret-vault-design.md) | 演进规格：Mind 密钥保险箱（Secret Vault）、句柄盲注入、双向输出脱敏、`secrets.v1` Write-Only 管理（Phase 1–2 已落地加固，Phase 3 HTTP 代理注入待实施） |
 
 ## 维护约定
 

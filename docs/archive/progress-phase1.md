@@ -225,6 +225,7 @@
 - `chat_thinking.v1` / `chat_usage.v1`：思考流折叠投影与上下文用量/缓存命中实时回执
 - `projects.v1` / `settings.v1`：多 Hand 项目切换与工作区 `default_mode` / `review_model_id` 管理
 - `chat_steer.v1`：全栈活跃 Chat 轮次中途插话（Mid-turn Steer）
+- `secrets.v1`：Mind 密钥保险箱 Phase 1–2（AES-256-GCM 存储与 `vault_meta` 主密钥校验、CLI/IPC 二进制管理、Hand `TransientSecret` 句柄盲注入与 1:1 映射、`0600` 临时文件守卫隔离与单主清零、双向流式输出脱敏、`<available_secrets>` 在 `hand info/select` 及未选中 `runtime_context` 暴露、`face.secret.list/upsert/verify/delete` Write-Only 管理、WebUI Settings 保险箱面板与 `ApprovalCard` 高危披露审批高亮）
 - `artifacts.v1`：Hand ↔ Mind ↔ Face 双向文件传输、跨 Hand 中转、多模态看图与 UTF-8 文本审查（Phase 1–2）
 - **Agent Runtime P0 鲁棒性**：Doom-Loop Guard（基于稳定进度指纹的重复调用熔断，经完整 assistant delivery 管线输出）、Abort Partial Retention（保留已完成工具结果与已投递正文，partial 与 cancelled 回执同事务提交，按能力协商投影 `aborted`）与流式 Idle Watchdog（OpenAI/Anthropic/Gemini 流式空闲超时保护）
 - **Hand OS 级沙箱 Phase 5b 与全量安全审计 P0/P1 清零**：Linux `bwrap` / macOS Seatbelt 沙箱加固（显式子进程环境变量隔离、敏感子目录遮蔽、Unix socket 隔离、macOS `extra_ro_paths` 写保护、只读模式原生文件写入阻断、提权会话交互限制），并完成全量 Codex 安全审计 P0/P1 清零（含 durable task `hand_principal_id` 持久化与主体绑定、`write_stdin` 精确连接实例绑定防旧会话泄漏输入、跨平台非阻塞常规文件打开防 FIFO 竞争阻塞）
@@ -233,6 +234,7 @@
 - `half-pi-mind config init|path|validate|show`
 - `half-pi-mind face add|list|remove`，支持 `--scopes` 或 `--profile observer|operator`
 - `half-pi-mind hand add|list|remove`
+- `half-pi-mind secret set|list|verify|remove`（stdin 静默写入与恒定时间核验，无明文审计）
 - `half-pi-mind work cancel --id <work-id>` 按本地管理权限永久取消，在线与离线模式均写管理审计
 - `half-pi-mind status` / `peers`
 - Mind 运行时通过本地 IPC 调用进程内 `management.Service`；Mind 未运行时在取得状态锁后离线打开 Store

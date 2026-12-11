@@ -1,175 +1,74 @@
 # Half-Pi · 半派
 
-面向 AI 和开发者的项目规范、约定与进度追踪。
+面向 AI 和开发者的项目硬红线、协作 Skill 路由与未实现路线图。现网代码认知以 **AOCI（`aoci.code.txt`）** 为准，系统手册与教程见 [`wiki/`](wiki/)，协议与设计提案索引见 [`docs/README.md`](docs/README.md)。
 
 ---
 
-## 代码风格
+## 1. 代码风格与提交规范
 
-### Go 风格
-- 遵循 `gofmt` / `go vet`，不做例外
-- 零值语义优先：`var buf strings.Builder` 而非 `buf := new(strings.Builder)`
-- 导出的函数名、类型名使用中文注释；内部实现的零散注释中英文皆可，以清晰为准
-- error 包装使用 `fmt.Errorf("...: %w", err)`，不吞原始错误
-- 不要为没必要的场景写 defensive copy；只在确实需要隔离时深拷贝
-
-### 注释规范
-- 包注释写在 `package` 声明上方紧邻行，格式：`// Package xxx 做什么。`
-- 导出符号注释以符号名开头：`// Load 读取配置文件。`
-- TODO 统一格式：`// TODO(user): 描述。` 或者 `// TODO: 描述（含上下文）。`
-
-### import 分组
-```
-标准库
-
-外部依赖
-
-内部包（github.com/Sheyiyuan/half-pi/...）
-```
-用空行分隔，不加注释。
-
-### 文件组织
-- 一个文件一个核心概念（`tool_exec.go`、`tool_list_dir.go`）
-- 工具注册文件放 `internal/executor/local/tool_<name>.go`，通过 `init()` 自注册
-
-### 跨平台
-- 用 build tag + 文件名区分平台，不用运行时 `if runtime.GOOS`
-- Unix：`_unix.go` + `//go:build !windows`
-- Windows：`_windows.go` + `//go:build windows`
-- 原则：编译时决定实现，零运行时开销
+- **Go 风格**：严格遵守 `gofmt` / `go vet`；零值语义优先（`var buf strings.Builder`）；导出符号与包注释用中文（包注释紧邻 `package` 上方 `// Package xxx 做什么。`，导出符号以符号名开头）；error 用 `fmt.Errorf("...: %w", err)` 包装；不写无必要的 defensive copy。
+- **import 分组**：`标准库` / 空行 / `外部依赖` / 空行 / `github.com/Sheyiyuan/half-pi/...`，不加注释。
+- **文件与跨平台**：一个文件一个核心概念；跨平台用 build tag + 文件名（`_unix.go` `//go:build !windows` / `_windows.go` `//go:build windows`），不在热路径写运行时 `if runtime.GOOS`。
+- **提交规范**：每条 commit 只做一件事；格式 `<type>: <简短描述>`（`feat`/`fix`/`refactor`/`docs`/`chore`）；commit message 用英文，代码注释用中文；严禁提交密钥、`.env` 与二进制文件。
 
 ---
 
-## 项目约定
+## 2. 模块边界与架构红线
 
-### 模块结构（go.work 工作区）
-```
+```text
 half-pi/
 ├── go.work
 ├── modules/
-│   ├── gateway-core/    # 公共通信库（go.mod 独立）
-│   ├── half-pi-core/    # 共享核心（executor/security/events/tools）
-│   ├── half-pi-mind/    # Mind：智能核心 + Face HTTPS / Hand gRPC
-│   ├── half-pi-face/    # Face：用户交互（远程）
-│   └── half-pi-hand/    # Hand：远程执行节点
+│   ├── gateway-core/    # 通信协议与传输（Hand TLS gRPC / Face HTTPS+SSE / Hub）
+│   ├── half-pi-core/    # 共享核心（executor/security/sandbox/lifecycle/events/tools）
+│   ├── half-pi-mind/    # Mind：智能核心、状态权威与本地管理 CLI
+│   ├── half-pi-face/    # Face：TUI 与 Headless 客户端
+│   └── half-pi-hand/    # Hand：远程执行节点与 OS 沙箱
+├── web/                 # @half-pi/face-web-sdk 与纯静态 React WebUI SPA
+└── wiki/                # Astro/Starlight 架构手册与学习教程
 ```
 
-**依赖规则：** cross-module import 只能导入路径匹配 `github.com/Sheyiyuan/half-pi/modules/<module>` 的包。
-- `half-pi-core` 原则上零外部依赖，提供纯类型和工具基础设施；目前唯一例外是生成 unified diff 的纯 Go 库 `github.com/hexops/gotextdiff`（见 `docs/face-tui-redesign.md` §9），升级该依赖必须单独审查，不得借此放宽一般依赖规则
-- `half-pi-mind` 依赖 gateway-core + half-pi-core
-- `half-pi-hand` 依赖 gateway-core + half-pi-core
-- 所有本地模块通过 `replace` 指令指向本地路径
-
-### internal/ 边界
-`internal/` 下的包仅限同模块内 import。外部模块通过导出接口（如 `agentcore.Core`、`executor.ToolExecutor`）交互，不依赖 internal 实现细节。
-
-### 工具注册
-- 通用工具放 `modules/half-pi-core/tools/`，通过 `init()` + `executor.Register()` 自注册
-- Mind 特有工具放 `internal/executor/local/tool_<name>.go`
-- `Tool.Check` 用于执行前安全检查（可选）
-- `Tool.DefaultConfirm` 为 true 时每次调用需用户确认
-- 所有生产执行必须进入 `executor.ToolRuntime`；参数变换、schema 校验、freeze/digest、Authorizer、审计和执行不得拆成可绕过的两步
-- `executor.ToolRuntime` 是唯一生产工具执行入口；不存在 `Runner` 或 `SkipChecks` 旁路
-
-### 安全策略集成
-- 安全策略放 `modules/half-pi-core/security/`，不散落在各工具中
-- `exec_command` 同时提供兼容 `Check` 和基于会话克隆策略的 `PolicyCheck`
-- 新增敏感操作需同时更新 security 的黑/灰名单
-- 新增工具参数必须声明 Reviewer 投影策略；无法安全交给 Reviewer 的字段使用 `ReviewRequireUser`
-
-### 事件发布
-- Chat/model/tool/security 事实通过 lifecycle Registry 发布；`c.publish()` 只保留兼容调试展示
-- REPL / Face 层用 `bus.PublishSync()` 保证输出顺序
-- 新增事件类型时在 `event.go` 中定义常量
-- EventBus 不承担 Guard 或必需审计；普通 lifecycle Observer 异步、有界、fail open
+- **依赖边界**：跨 Go 模块只能导入 `github.com/Sheyiyuan/half-pi/modules/<module>` 公开包，`internal/` 严禁跨模块引用；`half-pi-core` 原则上零外部依赖（目前唯一已审查例外：`github.com/hexops/gotextdiff`，升级须单独审查）。
+- **唯一执行入口**：所有生产工具执行必须进入 `executor.ToolRuntime`（参数变换、schema 校验、freeze/digest、Authorizer、审批与必需审计不可拆分或绕过，不存在 `Runner` / `SkipChecks` 旁路）。
+- **安全与权限边界**：安全策略集中在 `modules/half-pi-core/security/`；新增工具参数必须声明 Reviewer 投影（不可安全审阅的字段用 `ReviewRequireUser`）；`strict`/hard deny、Hand 本地拒绝、`sandbox_escalate` 与 `require_confirm` 密钥披露均不可绕过；`EventBus` 不承担 Guard 或必需审计。
+- **首次运行约定**：`setup.Init()` 生成默认 `config.toml`（`0600`），不覆盖已有配置，`api_key` 留空。
 
 ---
 
-## 测试与构建
+## 3. 协作 Skills 搭配（`.agents/skills/`）
 
-### 运行测试
-```bash
-# 全部模块用 make
-make test
+按任务阶段按需读取配套 Skill（避免把细碎流程常驻在系统提示词中）：
 
-# 单独模块
-cd modules/half-pi-core && go test -race -count=1 ./...
-cd modules/gateway-core && go test -race -count=1 ./...
-cd modules/half-pi-mind && go test -race -count=1 ./...
-cd modules/half-pi-face && go test -race -count=1 ./...
-cd modules/half-pi-hand && go test -race -count=1 ./...
-```
-- 测试必须带 `-race`
-
-### 构建
-```bash
-make build        # 编译 mind/face/hand 到 bin/
-make run-mind     # 启动 Mind REPL（Face HTTPS 15707 / Hand gRPC 15708）
-make run-hand     # 启动 Hand（默认用 ~/.half-pi/hand/config.toml）
-make run-hand ARGS="--token <token> --application-key <key> --id <name>"  # Hand CLI 覆盖
-make test         # 运行全部 5 个模块的测试
-```
-
-### 首次运行约定
-- `setup.Init()` 生成默认 config.toml（`0600`），不覆盖已有配置
-- 配置中 `api_key` 留空，提示用户用环境变量或直接编辑
+| 阶段 / 场景 | 推荐 Skill | 用途 |
+| :--- | :--- | :--- |
+| **编码与方案设计** | [coding-principles](.agents/skills/coding-principles/SKILL.md) | 查根因、核对跨层契约与职责边界、评估阻塞与资源开销 |
+| **工具 / 安全 / 协议改动** | [half-pi-feature-checklist](.agents/skills/half-pi-feature-checklist/SKILL.md) | 工具自注册、10 原语红线、Reviewer 投影、Face feature/scope 协商检查清单 |
+| **交互与界面改动** | [product-interaction-design](.agents/skills/product-interaction-design/SKILL.md) | 明确默认值、空状态、错误恢复路径与 WebUI/TUI 验收行为 |
+| **交付前自查** | [change-self-review](.agents/skills/change-self-review/SKILL.md) | 对照基线复核回归、根因、同类入口与验证范围 |
+| **功能实测与本地联调** | [functional-testing](.agents/skills/functional-testing/SKILL.md) + [half-pi-dev-verify](.agents/skills/half-pi-dev-verify/SKILL.md) | 真实入口实测设计、`make test`（`-race`）、`web` 回归与 `make dev-live` 全栈联调 |
+| **独立代码审查（CR）** | [person-review](.agents/skills/person-review/SKILL.md) + [code-review](.agents/skills/code-review/SKILL.md) | 独立审视过度设计/上下游遗漏并按 P0/P1/P2 分级 |
+| **Wiki 手册与教程同步** | [half-pi-wiki-sync](.agents/skills/half-pi-wiki-sync/SKILL.md) | Astro/Starlight 样式约定、`coverage.md` 双覆盖同步与零断链构建验收 |
 
 ---
 
-## 提交规范
+## 4. 交付验证门槛
 
-- 每条 commit 只做一件事
-- 格式：`<type>: <简短描述>`
-  - `feat:` 新功能
-  - `fix:` 修 bug
-  - `refactor:` 重构（无功能变化）
-  - `docs:` 文档
-  - `chore:` 杂项（注释、依赖、构建）
-- commit message 用英文（方便国际协作），代码注释用中文
-- 不提交 `DEEPSEEK_API_KEY`、`.env`、二进制文件
+- Go 改动：`make test`（全部 5 个模块必须带 `-race`）与 `go vet ./...` 全绿。
+- Web 改动：`pnpm --dir web typecheck && pnpm --dir web test && pnpm --dir web build` 全绿。
+- Wiki 改动：`ASTRO_TELEMETRY_DISABLED=1 ./wiki/node_modules/.bin/astro build --root wiki` 0 错误、0 断链。
 
 ---
 
-## 开发进度
+## 5. 待完成路线图（Roadmap）
 
-### 当前状态摘要（Phase 1 完成度 ~98%）
+> 现网已实现能力由 AOCI 与 [`wiki/`](wiki/) 维护，此处仅追踪**尚未完成**的演进与验收项；设计提案详见 [`docs/README.md`](docs/README.md)。
 
-- **Mind / Hand / Face 核心闭环**：10 个核心对内原语（统一 `hand_id` 路由、Codex 风格 `exec_command`/`write_stdin` Unified Exec、双层先读后写 + SHA-256 校验、`hand` 控制面、`read_tool_output`、`view_skill`）、`PromptAssembler` 不可变静态前缀/尾部增量上下文与 Agent Runtime P0 鲁棒性（Doom-Loop Guard、Abort Partial Retention、流式 Idle Watchdog）已落地；Hand TLS gRPC + Face HTTPS/SSE、Approval Broker、Lifecycle/Outbox、SQLite 持久化、全屏 TUI 与本地管理 CLI 均已可用。
-- **安全策略**：四模式（strict/normal/review/yolo）、纯 Go Shell Token 前缀匹配与语法降级、`DefaultConfirm` 工作区编辑审阅、动态 `review_model_id` 与 **Hand OS 级沙箱 Phase 5b（已加固）**（Linux `bwrap` / macOS Seatbelt / `mode=auto` / `allow_network=true` 默认 + `sandbox_escalate`/`justification` 强制人工提权闭环、子进程凭据隔离与只读边界强制）已落地，并完成全量 Codex 安全审计 P0/P1 清零（含 durable task 主体绑定、exec session 连接级绑定及非阻塞常规文件打开）。
-- **Super-agent A–E**：恢复基础、可靠汇报、设备执行与上下文预算、单设备只读委派与跨 Hand Work、规则报告与 `report-follow` 已全部完成。
-- **WebUI Face & 近期协议**：`@half-pi/face-web-sdk` 与 `web-ui`（Tailwind v4 + shadcn/ui + `--hp-*` Design System Phases 1–5、Virtuoso 虚拟滚动、用户消息定位条、执行过程折叠块、统一工作区选择器、独立 Hand 管理页与草稿对话 Hand 工作区选择）已落地；`models.v1` + 实时模型发现、`hands_manage.v1`、`chat_thinking.v1`、`chat_usage.v1`、`projects.v1`、`settings.v1`、`chat_steer.v1`、`artifacts.v1`（Hand ↔ Mind ↔ Face 双向文件传输、跨 Hand 中转、多模态看图与 UTF-8 文本审查）及 Face Bearer 单 Token 多连接均已上线。
-- **详细记录**：已完成模块明细见 [`docs/progress.md`](docs/progress.md)；历史架构决策记录（ADR）见 [`docs/architecture-decisions.md`](docs/architecture-decisions.md)。
-
-#### 核心设计文档
-- [`docs/README.md`](docs/README.md) — 当前文档索引、归档入口与维护约定
-- [`docs/progress.md`](docs/progress.md) — 各模块已完成功能明细
-- [`docs/architecture-decisions.md`](docs/architecture-decisions.md) — 历史架构决策记录（ADR）
-- [`docs/face-protocol.md`](docs/face-protocol.md) / [`docs/ai-face-protocol.md`](docs/ai-face-protocol.md) — 统一 Face 协议与 Headless Agent 接入指南
-- [`docs/tool-suite-redesign.md`](docs/tool-suite-redesign.md) — 10 原语工具套组与 Hand OS 沙箱规划（Phase 1–5b 已全部落地验收）
-- [`docs/web-face-product.md`](docs/web-face-product.md) / [`docs/web-face-architecture.md`](docs/web-face-architecture.md) / [`docs/web-ui-design-system-todo.md`](docs/web-ui-design-system-todo.md) — WebUI Face 规格、纯静态 SPA / Web SDK 架构与设计系统演进
-- [`docs/role-product.md`](docs/role-product.md) / [`docs/role-architecture.md`](docs/role-architecture.md) — Role 职能/助理、长期记忆与多助理群聊设计（待实现）
-- [`docs/artifact-transfer-design.md`](docs/artifact-transfer-design.md) — Hand ↔ Mind ↔ Face Artifact 文件传输架构设计（Phase 1–2 已落地验收，Phase 3 体验增强待实施）
-- [`docs/secret-vault-design.md`](docs/secret-vault-design.md) — Mind 密钥保险箱与 Hand 盲注入架构设计（待实施）
-- [`docs/plugin-architecture.md`](docs/plugin-architecture.md) / [`docs/mcp-server.md`](docs/mcp-server.md) — 插件 runtime 与 MCP Server 提案（尚未实现）
-- [`docs/archive/README.md`](docs/archive/README.md) — 已完成（含 Super-agent A–E）、被替代或仅供决策追溯的设计文档索引
-
-#### ⏳ 待完成
-- [ ] Mind 密钥保险箱与 Hand 盲注入（`docs/secret-vault-design.md`，Phase 1 句柄注入+双向脱敏，Phase 2 代理注入+沙箱联动）
-- [ ] Role 体系、长期记忆与多助理群聊（`docs/role-product.md`、`docs/role-architecture.md`）及 WebUI Role 绑定视图（`roles.v1`）
-- [ ] Artifact 文件传输 Phase 3（TUI `/artifact list|save`、侧栏集中文件面板、传输进度条）
-- [ ] 按 `docs/plugin-architecture.md` 实现首版插件 runtime（优先 Outbox Observer / Webhook，再按需评估 Goja/WASM）
-- [ ] 按 `docs/mcp-server.md` 实现 MCP Server 模式（可选）
-- [ ] Windows 原生凭据/config/database ACL 发布环境验收
-- [ ] Windows ConPTY 与 macOS PTY 的全屏 TUI 及跨平台交互终端原生发布验收
-
----
-
-## 下一步
-
-1. 推进 Mind 密钥保险箱 Phase 1（`docs/secret-vault-design.md`：AES-256-GCM 存储、句柄盲注入与双向输出脱敏）
-2. 推进 Role 体系（`docs/role-product.md`、`docs/role-architecture.md`）与 WebUI Role 绑定视图
-3. 讨论并实现首版插件 runtime（`docs/plugin-architecture.md`）及按需评估 MCP Server（`docs/mcp-server.md`）
-4. 在发布环境验收 Windows 凭据/config/database ACL，并完成 Windows ConPTY 与 macOS PTY 的全屏 TUI、沙箱及交互终端原生发布验收
+- [ ] **Role 体系、长期记忆与多助理群聊（R1–R4）**（`docs/role-product.md`、`docs/role-architecture.md`）及 WebUI Role 绑定视图（`roles.v1`）
+- [ ] **Mind 密钥保险箱 Phase 3**：HTTP 本地代理注入与禁网沙箱联动（`docs/secret-vault-design.md` §7–8）
+- [ ] **Artifact 文件传输 Phase 3**：TUI `/artifact list|save`、WebUI 侧栏集中文件面板与传输进度条（`docs/artifact-transfer-design.md`）
+- [ ] **插件 Runtime 首版**：按 `docs/plugin-architecture.md` 优先落地 Outbox Observer / Webhook，再按需评估 Goja/WASM
+- [ ] **MCP Server 模式（可选）**：按 `docs/mcp-server.md` 评估实现
+- [ ] **跨平台原生发布验收**：Windows 凭据/config/database ACL、Windows ConPTY 与 macOS PTY 全屏 TUI / 沙箱 / 交互终端验收
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知
