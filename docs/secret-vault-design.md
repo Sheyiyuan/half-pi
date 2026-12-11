@@ -74,6 +74,8 @@ sequenceDiagram
 - **主密钥存放**：
   - 优先支持通过环境变量（`HALF_PI_VAULT_KEY`）或操作系统凭据库注入；
   - 默认降级为 `~/.half-pi/run/vault.key`（`0600` 权限，32 字节随机密钥，与现有网关密钥文件采用同等宿主 ACL 保护）；
+  - Mind 打开保险箱时先校验 SQLite `vault_meta` 中的认证记录。首次迁移已有保险箱时，先认证全部旧密文，再写入认证记录。
+  - 已配置主密钥或已有保险箱记录时，Mind 禁用未隔离的本机工具，命令通过远程 Hand 执行。空白配置可继续使用本机工具，设置 `server.allow_local_tools = false` 后即可在运行中的 Mind 管理保险箱。
   - 主密钥缺失或损坏时保险箱严格 **fail closed**（不影响 Mind 其余非密钥功能启动）。
 
 ### 4.2 SQLite 表：`vault_secrets`
@@ -134,10 +136,12 @@ CREATE TABLE IF NOT EXISTS vault_secrets (
 
 ### 5.3 安全策略与审批规则
 - **强制确认默认值**：密钥默认 `require_confirm = true`；即使在 `normal` 或 `review` 模式下，涉及 `require_confirm = true` 的密钥也强制弹窗人工确认（显示完整命令、目标 Hand、注入的环境变量名与句柄名）。
+- **目标身份和版本**：`--hands` 将每个 Hand 标签绑定到设置密钥时的凭据主体。凭据替换后须重新设置受限密钥，旧版仅保存标签的授权也须重新设置。审批期间绑定密钥 ID 和版本，派发时重新校验。
 - **AI Reviewer 专项防窃取审查**（当密钥允许 `review` 模式放行时）：
-  - 若命令中出现 `env`、`printenv`、`set`、`echo`、`printf`、`base64`、`xxd`、`od`、`rev`、`python -c` 打印环境变量，或将密钥变量重定向到工作区文件、发往未知 URL，AI Reviewer 必须返回 `require_user`。
+  - 带密钥的调用必须经过 Reviewer 或人工审批。识别到 `env`、`printenv`、`set`、`echo`、`printf`、`base64`、`xxd`、`od`、`rev` 等披露操作时，确定性策略直接要求人工确认。
 - **交互式终端（`tty: true`）与持久后台任务（`durable: true`）限制**：
   - Phase 1 中**禁止**向 `tty: true` 交互会话注入密钥（防止后续 `write_stdin` 绕过审批窃取）；
+  - 注入密钥的前台进程以关闭的 stdin 启动。统一会话只允许用空 `chars` 轮询。
   - 向 `durable: true` 后台任务注入密钥时，Hand 仅在 `cmd.Env` 中传递，严禁将密钥写入 Hand SQLite `tasks` 表或恢复快照。
 - **摘要口径**：`RPCApprovalDigest` 与审计表只覆盖 `secrets` / `secret_files` 的**句柄映射**，绝不包含解密后的瞬时明文。
 
@@ -161,10 +165,12 @@ message TransientSecret {
 1. **环境变量白名单防劫持**：Hand 独立复核 `env_name`，硬拒绝 `PATH`、`LD_PRELOAD`、`LD_LIBRARY_PATH`、`DYLD_INSERT_LIBRARIES`、`NODE_OPTIONS`、`PYTHONPATH`、`BASH_ENV`、`ENV` 等可劫持进程执行的变量。
 2. **`secret_files` 安全落盘与销毁**：
    - 优先创建在内存文件系统（Linux `/dev/shm`，不可用时退回 `os.MkdirTemp("", "hp-sec-*")` 权限 `0700`）；
-   - 文件权限 `0600`，`defer` 在子进程退出/取消后先覆写零字节再 `os.RemoveAll`。
+   - 文件权限 `0600`。子进程退出或取消后，通过原始文件描述符覆写零字节，只删除仍指向原文件的目录项。原生文件工具屏蔽活跃的密钥目录和文件别名。
 3. **不落盘原则**：`TransientSecret` 仅存在于单次 RPC 内存上下文中，进程结束后切片清零，绝不写入 `remote_runs`、Hand 日志文件或 `rpc_progress` 原始流。
 
 ### 6.3 双向输出脱敏（Output Redaction）
+保险箱拒绝存储或派发少于 6 字节的密钥。单次命令最多注入 16 个映射，按每个映射计算的明文总大小上限为 1 MiB。
+
 在 Hand（`rpc_progress` 与 `RunResult` 发出前）和 Mind（结果进入 `ToolOutput` 与 LLM 上下文前）各执行一次流式/缓冲脱敏：
 - 针对本次注入的所有长度 `>= 6` 字节的密钥明文，构造脱敏集合：
   - 原文（及去掉首尾换行的 trimmed 值）
