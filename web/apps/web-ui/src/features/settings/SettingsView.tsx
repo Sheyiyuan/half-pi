@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from "react";
-import { Box, ChartNoAxesCombined, Cpu, Folder, Settings, Shield, X } from "lucide-react";
+import { Box, ChartNoAxesCombined, Cpu, Folder, Monitor, Settings, Shield, X } from "lucide-react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -10,6 +10,7 @@ import { can, supports } from "@/sdk/presentation";
 import { useFaceState } from "@/sdk/SDKProvider";
 import { ModelsSettingsPanel } from "../models/ModelSettingsView";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
+import { HandsSettingsSection } from "./HandsSettingsSection";
 import { ProjectsSettingsSection } from "./ProjectsSettingsSection";
 import { SecuritySettingsSection } from "./SecuritySettingsSection";
 import { UsageSettingsSection } from "./UsageSettingsSection";
@@ -18,6 +19,7 @@ const sections = {
   general: { label: "通用与交互", Icon: Settings },
   models: { label: "模型与提供商", Icon: Cpu },
   projects: { label: "项目管理", Icon: Folder },
+  hands: { label: "设备管理", Icon: Monitor },
   security: { label: "安全与默认权限", Icon: Shield },
   roles: { label: "角色 Role", Icon: Box },
   usage: { label: "用量与缓存", Icon: ChartNoAxesCombined },
@@ -47,6 +49,7 @@ export function SettingsView({ onClose, initialSection = "general", initialEditM
     models: canReadModels ? <ModelsSettingsPanel initialEditModelId={editModelId} /> :
       <p className="text-sm text-hp-text-secondary">当前 Mind 或身份未提供模型目录（models.v1）。</p>,
     projects: <ProjectsSettingsSection />,
+    hands: <HandsSettingsSection />,
     security: <SecuritySettingsSection />,
     roles: <RolesPreview />,
     usage: <UsageSettingsSection />,
@@ -70,8 +73,8 @@ export function SettingsView({ onClose, initialSection = "general", initialEditM
         <div className={cn("min-w-0 bg-hp-sidebar", mobile ? "shrink-0" : "overflow-auto border-e border-border px-3 py-4")}>
           {!mobile && <DialogTitle className="mb-3 px-2">设置</DialogTitle>}
           <TabsList aria-label="设置类别" className={cn(mobile
-            ? "flex-nowrap gap-0 overflow-x-auto px-2 [scrollbar-width:thin]"
-            : "flex-col items-stretch gap-0.5 border-0")}>
+            ? "flex-nowrap gap-0.5 overflow-x-auto px-2 py-1 [scrollbar-width:thin]"
+            : "-m-1 flex-col items-stretch gap-1 border-0 p-1")}>
             {sectionIds.map(id => {
               const { Icon, label } = sections[id];
               return <TabsTrigger key={id} value={id} className={cn("shrink-0 whitespace-nowrap", !mobile &&

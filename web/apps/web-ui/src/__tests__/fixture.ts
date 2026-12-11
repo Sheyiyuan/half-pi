@@ -1,4 +1,4 @@
-import { createFaceWebSDK, FaceFeature, type FaceModelListResult, type FaceProject, type FaceSessionUsage, type FaceScope, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import { createFaceWebSDK, FaceFeature, type FaceHandCredentialSummary, type FaceModelListResult, type FaceProject, type FaceSessionUsage, type FaceScope, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
 import { vi } from "vitest";
 
 export const access = (scopes: FaceScope[] = ["face:chat", "face:sessions:read", "face:sessions:write"], features: string[] = []) => ({
@@ -78,6 +78,51 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
     patch({ conversationSettings: { ...state.conversationSettings, [id]: result } });
     return result;
   });
+  let nextHandCred = 10;
+  let handCredentials: FaceHandCredentialSummary[] | undefined;
+  const currentHandCredentials = (): FaceHandCredentialSummary[] => {
+    if (handCredentials) return handCredentials;
+    return Object.values(state.hands).flatMap((hand, index) => hand ? [{
+      id: index + 1,
+      label: hand.hand_id,
+      created_at: phaseNow,
+      connected: hand.connected === true,
+    }] : []);
+  };
+  const hands: FaceWebSDK["hands"] = {
+    ...idle.hands,
+    listCredentials: vi.fn<FaceWebSDK["hands"]["listCredentials"]>(async () => ({
+      credentials: currentHandCredentials(),
+      hand_url: "grpcs://127.0.0.1:15708",
+    })),
+    add: vi.fn<FaceWebSDK["hands"]["add"]>(async label => {
+      const id = ++nextHandCred;
+      const entry: FaceHandCredentialSummary = { id, label, created_at: phaseNow, connected: false };
+      handCredentials = [...currentHandCredentials(), entry];
+      return {
+        id,
+        label,
+        token: "a".repeat(32),
+        application_key: "c".repeat(32),
+        created_at: phaseNow,
+        hand_url: "grpcs://127.0.0.1:15708",
+      };
+    }),
+    remove: vi.fn<FaceWebSDK["hands"]["remove"]>(async target => {
+      const list = currentHandCredentials();
+      const found = list.find(item => (target.id !== undefined && item.id === target.id) || (target.label && item.label === target.label));
+      const label = found?.label ?? target.label ?? "unknown";
+      const id = found?.id ?? target.id ?? 1;
+      const wasConnected = Boolean(state.hands[label]?.connected || found?.connected);
+      handCredentials = list.filter(item => item.id !== id);
+      if (state.hands[label]) {
+        const nextHands = { ...state.hands };
+        delete nextHands[label];
+        patch({ hands: nextHands });
+      }
+      return { id, label, disconnected: wasConnected };
+    }),
+  };
   const sdk: FaceWebSDK = {
     ...idle, connect,
     getState: () => state,
@@ -87,7 +132,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
     },
     disconnect: vi.fn(async () => { patch({ authenticated: false }); }),
     conversations: { ...idle.conversations, select, startNewDraft },
-    projects, settings,
+    projects, settings, hands,
     models: { ...idle.models, setConversationSettings },
     chat: { ...idle.chat, steer: vi.fn(async (_text, id = state.selection.id) => ({
       conversation_id: id, target_request_id: state.timelines[id]?.stream?.requestId ?? "chat", steer_id: "steer", accepted: true,
@@ -95,7 +140,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
       patch({ drafts: { ...state.drafts, [id]: { ...state.drafts[id], text } } });
     }, saveScrollAnchor: vi.fn() },
   };
-  return { sdk, patch, connect, select, projects, settings, startNewDraft, setConversationSettings };
+  return { sdk, patch, connect, select, projects, settings, hands, startNewDraft, setConversationSettings };
 }
 
 export const phaseConversation = {

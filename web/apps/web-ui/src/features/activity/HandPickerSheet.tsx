@@ -1,5 +1,5 @@
 import { FaceFeature } from "@half-pi/face-web-sdk";
-import { Check, Folder, FolderGit2, Monitor, X } from "lucide-react";
+import { Check, Folder, FolderGit2, Monitor, Settings, X } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ export interface WorkspacePickerSheetProps {
   draftProjectId?: string;
   onSelectDraftProject?: (projectId?: string) => void;
   onOpenProjects?: () => void;
+  onOpenHands?: () => void;
 }
 
 export function WorkspacePickerSheet({
@@ -37,6 +38,7 @@ export function WorkspacePickerSheet({
   draftProjectId,
   onSelectDraftProject,
   onOpenProjects,
+  onOpenHands,
 }: WorkspacePickerSheetProps) {
   const [browse, setBrowse] = useState(false);
   const container = anchor?.closest<HTMLElement>(".workbench");
@@ -56,15 +58,21 @@ export function WorkspacePickerSheet({
     onClose();
     onOpenProjects();
   } : undefined;
+  const handleOpenHands = onOpenHands ? () => {
+    if (anchor?.isConnected) anchor.focus({ preventScroll: true });
+    onClose();
+    onOpenHands();
+  } : undefined;
 
   const panelClass = "overflow-hidden [&>.activity-panel]:border-0 [&>.activity-panel]:bg-popover";
   const body = browse
-    ? <HandsView onClose={onClose} onBack={() => setBrowse(false)} />
+    ? <HandsView onClose={onClose} onBack={() => setBrowse(false)} onManageHands={handleOpenHands} />
     : <WorkspacePickerView
         onClose={onClose}
         onSelected={handleSelected}
         onBrowse={() => setBrowse(true)}
         onOpenProjects={handleOpenProjects}
+        onOpenHands={handleOpenHands}
         draftProjectId={draftProjectId}
         onSelectDraftProject={onSelectDraftProject}
       />;
@@ -102,6 +110,7 @@ function WorkspacePickerView({
   onSelected,
   onBrowse,
   onOpenProjects,
+  onOpenHands,
   draftProjectId,
   onSelectDraftProject,
 }: {
@@ -109,6 +118,7 @@ function WorkspacePickerView({
   onSelected: () => void;
   onBrowse: () => void;
   onOpenProjects?: () => void;
+  onOpenHands?: () => void;
   draftProjectId?: string;
   onSelectDraftProject?: (projectId?: string) => void;
 }) {
@@ -331,9 +341,14 @@ function WorkspacePickerView({
       </div>
     </div>
     <footer className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-t border-border px-3 py-2">
-      {onOpenProjects && <Button variant="quiet" size="sm" className="gap-1.5 text-xs" onClick={onOpenProjects}>
-        <Folder size={13.5} aria-hidden="true" />管理项目与工作区
-      </Button>}
+      <div className="flex flex-wrap items-center gap-1">
+        {onOpenProjects && <Button variant="quiet" size="sm" className="gap-1.5 text-xs" onClick={onOpenProjects}>
+          <Folder size={13.5} aria-hidden="true" />管理项目与工作区
+        </Button>}
+        {onOpenHands && <Button variant="quiet" size="sm" className="gap-1.5 text-xs" onClick={onOpenHands}>
+          <Settings size={13.5} aria-hidden="true" />管理设备
+        </Button>}
+      </div>
       <Button variant="quiet" size="sm" className="ms-auto gap-1.5 text-xs" onClick={onBrowse}>
         <Monitor size={13.5} aria-hidden="true" />查看全部设备
       </Button>

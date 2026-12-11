@@ -34,6 +34,7 @@ const errors = new Map([
   ["disconnected", "连接已中断，请在重连后重试。"],
   ["conflict", "当前配置存在冲突。请检查默认模型和正在使用的提供商或模型。"],
   ["invalid_request", "Mind 拒绝了提交的设置，请检查填写内容。"],
+  ["hand_not_found", "未找到指定的 Hand 设备凭据，可能已被移除。"],
   ["busy", "对话正在运行，请在回复结束后重试。"],
   ["chat_outcome_unconfirmed", "发送结果待确认。重连后将自动查询回执。"],
   ["chat_receipt_interrupted", "上一次对话已中断。请检查历史和草稿，再决定是否发送。"],

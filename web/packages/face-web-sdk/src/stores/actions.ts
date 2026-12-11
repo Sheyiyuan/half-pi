@@ -1,7 +1,8 @@
 import type { Engine } from "../engine/sdk.js";
 import type { DomainEvent } from "../protocol/validators.js";
 import {
-  FaceFeature as F, type FaceConversationSettingsSet, type FaceModelUpsert, type FaceProviderUpsert,
+  FaceFeature as F, type FaceConversationSettingsSet, type FaceHandAddResult, type FaceHandCredentialListResult,
+  type FaceHandRemoveResult, type FaceModelUpsert, type FaceProviderUpsert,
   type FaceProjectUpsert, type FaceReportList, type FaceSecurityMode, type FaceSettingsResult,
   type FaceTaskList, type FaceWork, type WorkControlState,
 } from "../protocol/wire.js";
@@ -190,6 +191,27 @@ export class DomainActions {
     completePath: async (input: Omit<import("../protocol/wire.js").FacePathComplete, "request_id">) => {
       this.engine.ready("face:paths:complete", F.PathCompletion);
       return this.engine.data("path.complete", input);
+    },
+    listCredentials: async (): Promise<FaceHandCredentialListResult> => {
+      this.engine.ready("face:hands:manage", F.HandsManage);
+      return this.engine.data("hand.credentials.list", {});
+    },
+    add: async (label: string): Promise<FaceHandAddResult> => {
+      this.engine.ready("face:hands:manage", F.HandsManage);
+      return this.engine.data("hand.add", { label });
+    },
+    remove: async (target: { id?: number; label?: string }): Promise<FaceHandRemoveResult> => {
+      const generation = this.engine.ready("face:hands:manage", F.HandsManage);
+      const payload = {
+        ...(target.id !== undefined && { id: target.id }),
+        ...(target.label !== undefined && { label: target.label }),
+      };
+      const result = await this.engine.data("hand.remove", payload);
+      this.engine.checkGeneration(generation);
+      if (result.disconnected && this.engine.state().hands[result.label]) {
+        this.engine.patch({ hands: put(this.engine.state().hands, result.label, undefined) });
+      }
+      return result;
     },
   };
 

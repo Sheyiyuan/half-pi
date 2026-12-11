@@ -1,6 +1,6 @@
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft, Monitor, X } from "lucide-react";
+import { ArrowLeft, Monitor, Settings, X } from "lucide-react";
 import { useState } from "react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { useFaceState, useSDK } from "../../sdk/SDKProvider";
@@ -8,8 +8,8 @@ import { can, displayText, errorMessage, ready, supports } from "../../sdk/prese
 import { useOperation } from "../../sdk/useOperation";
 import { describeSandbox, SandboxBadge } from "./SandboxBadge";
 
-export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
-  onClose?: () => void; picker?: boolean; onBrowse?: () => void; onBack?: () => void;
+export function HandsView({ onClose, picker = false, onBrowse, onBack, onManageHands }: {
+  onClose?: () => void; picker?: boolean; onBrowse?: () => void; onBack?: () => void; onManageHands?: () => void;
 }) {
   const sdk = useSDK();
   const state = useFaceState();
@@ -42,7 +42,12 @@ export function HandsView({ onClose, picker = false, onBrowse, onBack }: {
         </Button>}
         <h2 tabIndex={-1} data-initial-focus><Monitor size={19} />{picker ? "切换设备" : "设备"}</h2>
       </div>
-      {onClose && <Button variant="quiet" size="icon" onClick={onClose} aria-label="关闭设备"><X size={18} /></Button>}
+      <div className="flex min-w-0 items-center gap-1.5">
+        {onManageHands && <Button variant="quiet" size="sm" className="gap-1 text-xs" onClick={onManageHands}>
+          <Settings size={14} aria-hidden="true" />管理设备
+        </Button>}
+        {onClose && <Button variant="quiet" size="icon" onClick={onClose} aria-label="关闭设备"><X size={18} /></Button>}
+      </div>
     </header>
     <div className="panel-body">
       {picker && <p className="evidence-caption">当前对话设备：{selected ? displayText(selected) : "未选择"}</p>}

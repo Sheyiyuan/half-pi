@@ -30,12 +30,16 @@ function setup(initialSection: SettingsSection = "general", initial: Parameters<
   return { ...fixture, onClose, dialog, user };
 }
 
-test("opens all six categories, exposes Mind presets and role previews, and closes with Escape", async () => {
+test("opens all seven categories including 设备管理, exposes Mind presets and role previews, and closes with Escape", async () => {
   const { dialog, user, onClose } = setup("general", {}, true);
   expect(dialog).toHaveClass("w-full", "rounded-none");
   expect(screen.getByRole("button", { name: "关闭设置" })).toHaveFocus();
   const tabs = within(screen.getByRole("tablist", { name: "设置类别" }));
-  expect(tabs.getAllByRole("tab")).toHaveLength(6);
+  const allTabs = tabs.getAllByRole("tab");
+  expect(allTabs).toHaveLength(7);
+  expect(allTabs.map(tab => tab.textContent)).toEqual([
+    "通用与交互", "模型与提供商", "项目管理", "设备管理", "安全与默认权限", "角色 Role", "用量与缓存",
+  ]);
   expect(tabs.getByRole("tab", { name: "通用与交互", selected: true })).toBeVisible();
   const steer = screen.getByRole("button", { name: "中途插话" });
   expect(steer).toBeEnabled();
@@ -52,6 +56,8 @@ test("opens all six categories, exposes Mind presets and role previews, and clos
   await user.click(tabs.getByRole("tab", { name: "项目管理" }));
   expect(screen.getByRole("heading", { name: "发布项目" })).toBeVisible();
   expect(screen.getByText("hand-a : /work/release [主目录]")).toBeVisible();
+  await user.click(tabs.getByRole("tab", { name: "设备管理" }));
+  expect(screen.getByRole("heading", { name: "设备管理" })).toBeVisible();
   await user.click(tabs.getByRole("tab", { name: "安全与默认权限" }));
   expect(screen.getByRole("heading", { name: "全局新对话默认安全模式" })).toBeVisible();
   await user.click(tabs.getByRole("tab", { name: "角色 Role" }));

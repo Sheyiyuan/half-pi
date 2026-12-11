@@ -14,7 +14,7 @@ export function WorkspaceHeader({
   draftProjectId, onOpenSettings,
 }: {
   draftProjectId?: string;
-  onOpenSettings: (section: "projects" | "security") => void;
+  onOpenSettings: (section: "projects" | "hands" | "security") => void;
   mobile: boolean; sidebar: boolean; activity: boolean;
   onBack: () => void; onSidebar: () => void; onActivity: () => void; onHands: (element: HTMLButtonElement) => void; handPickerOpen?: boolean;
 }) {

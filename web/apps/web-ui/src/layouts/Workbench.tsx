@@ -191,7 +191,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
             setActivity(true);
           }} /> :
           mobileTab === "conversations" ? nav :
-            mobileTab === "pending" ? <PendingView onOpen={open} /> : <HandsView />}
+            mobileTab === "pending" ? <PendingView onOpen={open} /> : <HandsView onManageHands={() => openSettings("hands")} />}
         <div hidden={!inChat}><ConnectedComposer state={state} mobile={mobile} visible={inChat} onError={setIssue}
           draftProjectId={draftProjectId} onPendingArtifactsChange={setPendingAttachmentIds}
           onOpenModels={modelId => openSettings("models", modelId)}
@@ -209,6 +209,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
         ? projectId => setDraftProject(projectId ? { draftId: id, projectId } : undefined)
         : undefined}
       onOpenProjects={() => openSettings("projects")}
+      onOpenHands={() => openSettings("hands")}
     />}
   </WorkbenchDock></ArtifactPreviewContext.Provider>;
 }

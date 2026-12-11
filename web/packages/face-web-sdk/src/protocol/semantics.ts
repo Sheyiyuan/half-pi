@@ -354,6 +354,9 @@ const commandChecks: CommandChecks = {
   "face.model.default.set": v => validModelLabel(v.model_id),
   "face.project.upsert": validProjectFields,
   "face.project.delete": v => validModelLabel(v.id),
+  "face.hand.add": v => nonWhitespace.test(v.label) && !controlRune.test(v.label) && utf8Bytes(v.label) <= 256,
+  "face.hand.remove": v => ((v.id ?? 0) > 0 || (v.label !== undefined && nonWhitespace.test(v.label))) &&
+    (!v.label || (!controlRune.test(v.label) && utf8Bytes(v.label) <= 256)),
   "face.settings.set": v =>
     (v.default_mode !== undefined || v.review_model_id !== undefined) && validOptionalLabel(v.review_model_id),
   "face.conversation.create": v => validOptionalLabel(v.project_id),
@@ -446,6 +449,10 @@ const checks: Checks = {
     ascending(v.warnings, (a, b) => a < b),
   "hand.list": v => v.hands.every(h => h.connected),
   "hand.get": v => v.hand.connected,
+  "hand.credentials.list": v => unique(v.credentials.map(c => c.id)) &&
+    v.credentials.every(c => nonWhitespace.test(c.label) && !controlRune.test(c.label)),
+  "hand.add": v => nonWhitespace.test(v.label) && !controlRune.test(v.label),
+  "hand.remove": v => nonWhitespace.test(v.label) && !controlRune.test(v.label),
   "run.get": v => validRun(v.run),
   "task.get": v => validTask(v.task),
   "task.list": v => v.tasks.length <= 200 && v.tasks.every(validTask) &&
