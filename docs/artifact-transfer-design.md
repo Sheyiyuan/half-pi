@@ -1,6 +1,6 @@
 # Half-Pi 文件传输架构设计（Hand ↔ Mind ↔ Face Artifact 中转）
 
-> 2026-12-09 · **Phase 1 & Phase 2 已落地并完成实机验收**（含 Hand ↔ Mind ↔ Face 双向传输、跨 Hand 中转、多模态看图、UTF-8 文本格式审查与 WebUI 侧栏/抽屉多格式预览；Phase 3 TUI `/artifact` 与进度条待后续迭代）  
+> 2026-12-11 · **Phase 1–3 已全部落地并完成验收**（含 Hand ↔ Mind ↔ Face 双向传输、跨 Hand 中转、多模态看图、UTF-8 文本格式审查、WebUI 侧栏/抽屉多格式预览、右侧活动栏集中文件面板、上传/下载进度条及 TUI `/artifact list|save`）  
 > 关联现有契约：[`gateway-transport.md`](gateway-transport.md)、[`web-face-architecture.md`](web-face-architecture.md)、[`tool-suite-redesign.md`](tool-suite-redesign.md)
 
 ---

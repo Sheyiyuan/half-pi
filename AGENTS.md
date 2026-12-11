@@ -65,7 +65,7 @@ half-pi/
 
 - [ ] **Role 体系、长期记忆与多助理群聊（R1–R4）**（`docs/role-product.md`、`docs/role-architecture.md`）及 WebUI Role 绑定视图（`roles.v1`）
 - [ ] **Mind 密钥保险箱 Phase 3**：HTTP 本地代理注入与禁网沙箱联动（`docs/secret-vault-design.md` §7–8）
-- [ ] **Artifact 文件传输 Phase 3**：TUI `/artifact list|save`、WebUI 侧栏集中文件面板与传输进度条（`docs/artifact-transfer-design.md`）
+- [x] **Artifact 文件传输 Phase 3**：TUI `/artifact list|save`、WebUI 侧栏集中文件面板与传输进度条（`docs/artifact-transfer-design.md`）
 - [ ] **插件 Runtime 首版**：按 `docs/plugin-architecture.md` 优先落地 Outbox Observer / Webhook，再按需评估 Goja/WASM
 - [ ] **MCP Server 模式（可选）**：按 `docs/mcp-server.md` 评估实现
 - [ ] **跨平台原生发布验收**：Windows 凭据/config/database ACL、Windows ConPTY 与 macOS PTY 全屏 TUI / 沙箱 / 交互终端验收
