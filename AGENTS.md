@@ -134,10 +134,10 @@ make test         # 运行全部 5 个模块的测试
 
 ### 当前状态摘要（Phase 1 完成度 ~98%）
 
-- **Mind / Hand / Face 核心闭环**：10 个核心对内原语（统一 `hand_id` 路由、Codex 风格 `exec_command`/`write_stdin` Unified Exec、双层先读后写 + SHA-256 校验、`hand` 控制面、`read_tool_output`、`view_skill`）与 `PromptAssembler` 不可变静态前缀/尾部增量上下文已落地；Hand TLS gRPC + Face HTTPS/SSE、Approval Broker、Lifecycle/Outbox、SQLite 持久化、全屏 TUI 与本地管理 CLI 均已可用。
-- **安全策略**：四模式（strict/normal/review/yolo）、纯 Go Shell Token 前缀匹配与语法降级、`DefaultConfirm` 工作区编辑审阅、动态 `review_model_id` 与 **Hand OS 级沙箱 Phase 5b**（Linux `bwrap` / macOS Seatbelt / `mode=auto` / `allow_network=true` 默认 + `sandbox_escalate`/`justification` 强制人工提权闭环）已落地。
+- **Mind / Hand / Face 核心闭环**：10 个核心对内原语（统一 `hand_id` 路由、Codex 风格 `exec_command`/`write_stdin` Unified Exec、双层先读后写 + SHA-256 校验、`hand` 控制面、`read_tool_output`、`view_skill`）、`PromptAssembler` 不可变静态前缀/尾部增量上下文与 Agent Runtime P0 鲁棒性（Doom-Loop Guard、Abort Partial Retention、流式 Idle Watchdog）已落地；Hand TLS gRPC + Face HTTPS/SSE、Approval Broker、Lifecycle/Outbox、SQLite 持久化、全屏 TUI 与本地管理 CLI 均已可用。
+- **安全策略**：四模式（strict/normal/review/yolo）、纯 Go Shell Token 前缀匹配与语法降级、`DefaultConfirm` 工作区编辑审阅、动态 `review_model_id` 与 **Hand OS 级沙箱 Phase 5b（已加固）**（Linux `bwrap` / macOS Seatbelt / `mode=auto` / `allow_network=true` 默认 + `sandbox_escalate`/`justification` 强制人工提权闭环、子进程凭据隔离与只读边界强制）已落地，并完成全量 Codex 安全审计 P0/P1 清零（含 durable task 主体绑定、exec session 连接级绑定及非阻塞常规文件打开）。
 - **Super-agent A–E**：恢复基础、可靠汇报、设备执行与上下文预算、单设备只读委派与跨 Hand Work、规则报告与 `report-follow` 已全部完成。
-- **WebUI Face & 近期协议**：`@half-pi/face-web-sdk` 与 `web-ui`（Tailwind v4 + shadcn/ui + `--hp-*` Design System Phases 1–5、Virtuoso 虚拟滚动、用户消息定位条、执行过程折叠块、统一工作区选择器）已落地；`models.v1` + 实时模型发现、`chat_thinking.v1`、`chat_usage.v1`、`projects.v1`、`settings.v1`、`chat_steer.v1`、`artifacts.v1`（Hand ↔ Mind ↔ Face 双向文件传输、跨 Hand 中转、多模态看图与 UTF-8 文本审查）及 Face Bearer 单 Token 多连接均已上线。
+- **WebUI Face & 近期协议**：`@half-pi/face-web-sdk` 与 `web-ui`（Tailwind v4 + shadcn/ui + `--hp-*` Design System Phases 1–5、Virtuoso 虚拟滚动、用户消息定位条、执行过程折叠块、统一工作区选择器、独立 Hand 管理页与草稿对话 Hand 工作区选择）已落地；`models.v1` + 实时模型发现、`hands_manage.v1`、`chat_thinking.v1`、`chat_usage.v1`、`projects.v1`、`settings.v1`、`chat_steer.v1`、`artifacts.v1`（Hand ↔ Mind ↔ Face 双向文件传输、跨 Hand 中转、多模态看图与 UTF-8 文本审查）及 Face Bearer 单 Token 多连接均已上线。
 - **详细记录**：已完成模块明细见 [`docs/progress.md`](docs/progress.md)；历史架构决策记录（ADR）见 [`docs/architecture-decisions.md`](docs/architecture-decisions.md)。
 
 #### 核心设计文档
@@ -167,10 +167,9 @@ make test         # 运行全部 5 个模块的测试
 ## 下一步
 
 1. 推进 Mind 密钥保险箱 Phase 1（`docs/secret-vault-design.md`：AES-256-GCM 存储、句柄盲注入与双向输出脱敏）
-2. 推进运行时 P0 鲁棒性补齐（`docs/agent-runtime-reference.md`：Abort Partial Retention、Doom-Loop Guard、流式 Idle Watchdog）
-3. 推进 Role 体系（`docs/role-product.md`、`docs/role-architecture.md`）与 WebUI Role 绑定视图
-4. 讨论并实现首版插件 runtime（`docs/plugin-architecture.md`）及按需评估 MCP Server（`docs/mcp-server.md`）
-5. 在发布环境验收 Windows 凭据/config/database ACL，并完成 Windows ConPTY 与 macOS PTY 的全屏 TUI、沙箱及交互终端原生发布验收
+2. 推进 Role 体系（`docs/role-product.md`、`docs/role-architecture.md`）与 WebUI Role 绑定视图
+3. 讨论并实现首版插件 runtime（`docs/plugin-architecture.md`）及按需评估 MCP Server（`docs/mcp-server.md`）
+4. 在发布环境验收 Windows 凭据/config/database ACL，并完成 Windows ConPTY 与 macOS PTY 的全屏 TUI、沙箱及交互终端原生发布验收
 
 <!-- aoci:begin -->
 ## AOCI 仓库认知
