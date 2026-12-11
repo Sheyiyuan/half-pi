@@ -58,13 +58,14 @@ const (
 
 // Envelope 是所有 WS 消息的包装，携带路由和加密上下文。
 type Envelope struct {
-	MsgID     string          `json:"msg_id"`
-	Type      string          `json:"type"`
-	SessionID string          `json:"session_id,omitempty"` // 会话 ID，用于重放防护
-	From      string          `json:"from,omitempty"`       // 发送方 client_id
-	To        string          `json:"to,omitempty"`         // 接收方 client_id
-	Seq       int64           `json:"seq,omitempty"`        // 单调递增序号，重放防护
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	MsgID            string            `json:"msg_id"`
+	Type             string            `json:"type"`
+	SessionID        string            `json:"session_id,omitempty"` // 会话 ID，用于重放防护
+	From             string            `json:"from,omitempty"`       // 发送方 client_id
+	To               string            `json:"to,omitempty"`         // 接收方 client_id
+	Seq              int64             `json:"seq,omitempty"`        // 单调递增序号，重放防护
+	Payload          json.RawMessage   `json:"payload,omitempty"`
+	TransientSecrets []TransientSecret `json:"-"` // 仅在进程内与 gRPC 线缆层携带的瞬时密钥，绝不进 JSON
 }
 
 // AAD 构建加密附加认证数据，绑定消息上下文防止挪用。
@@ -247,12 +248,32 @@ func NewEnvelope(msgID, typ string, payload any) (*Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Envelope{MsgID: msgID, Type: typ, Payload: data}, nil
+	env := &Envelope{MsgID: msgID, Type: typ, Payload: data}
+	switch v := payload.(type) {
+	case RPC:
+		if len(v.TransientSecrets) > 0 {
+			env.TransientSecrets = v.TransientSecrets
+		}
+	case *RPC:
+		if v != nil && len(v.TransientSecrets) > 0 {
+			env.TransientSecrets = v.TransientSecrets
+		}
+	}
+	return env, nil
 }
 
 // DecodePayload 将 Envelope 的 Payload 反序列化为目标类型。
 func DecodePayload[T any](env *Envelope) (T, error) {
-	return StrictDecode[T](env.Payload)
+	v, err := StrictDecode[T](env.Payload)
+	if err != nil {
+		return v, err
+	}
+	if len(env.TransientSecrets) > 0 {
+		if rpc, ok := any(&v).(*RPC); ok {
+			rpc.TransientSecrets = env.TransientSecrets
+		}
+	}
+	return v, nil
 }
 
 // StrictDecode 严格解码单个 JSON 值，拒绝未知字段和 trailing data。

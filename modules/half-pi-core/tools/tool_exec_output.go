@@ -7,19 +7,43 @@ import (
 	"unicode/utf8"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 const commandProgressChunkBytes = 4 << 10
 
 type commandOutput struct {
-	ctx     context.Context
-	kind    string
-	all     bytes.Buffer
-	pending []byte
-	limit   int64
+	ctx      context.Context
+	kind     string
+	all      bytes.Buffer
+	pending  []byte
+	limit    int64
+	redactor *security.StreamRedactor
 }
 
 func (w *commandOutput) Write(data []byte) (int, error) {
+	n := len(data)
+	if w.redactor != nil {
+		redacted := w.redactor.Write(string(data))
+		if redacted == "" {
+			return n, nil
+		}
+		data = []byte(redacted)
+	}
+	w.appendRedacted(data, false)
+	return n, nil
+}
+
+func (w *commandOutput) Flush() {
+	if w.redactor != nil {
+		if rem := w.redactor.Flush(); rem != "" {
+			w.appendRedacted([]byte(rem), false)
+		}
+	}
+	w.emit(true)
+}
+
+func (w *commandOutput) appendRedacted(data []byte, flush bool) {
 	if w.limit == 0 {
 		w.limit = executor.FinalOutputLimit(w.ctx)
 	}
@@ -31,12 +55,7 @@ func (w *commandOutput) Write(data []byte) (int, error) {
 		_, _ = w.all.Write(retained)
 	}
 	w.pending = append(w.pending, data...)
-	w.emit(false)
-	return len(data), nil
-}
-
-func (w *commandOutput) Flush() {
-	w.emit(true)
+	w.emit(flush)
 }
 
 func (w *commandOutput) String() string {

@@ -124,8 +124,8 @@ func newPlatformSandbox(ctx context.Context, cfg Config) (*Sandbox, error) {
 	}, nil
 }
 
-func (s *Sandbox) wrapPlatform(cmd *exec.Cmd) (*exec.Cmd, error) {
-	args, err := s.buildBwrapArgs(cmd)
+func (s *Sandbox) wrapPlatform(cmd *exec.Cmd, extraReadOnly []string) (*exec.Cmd, error) {
+	args, err := s.buildBwrapArgs(cmd, extraReadOnly...)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func (s *Sandbox) wrapPlatform(cmd *exec.Cmd) (*exec.Cmd, error) {
 	return wrapped, nil
 }
 
-func (s *Sandbox) buildBwrapArgs(cmd *exec.Cmd) ([]string, error) {
+func (s *Sandbox) buildBwrapArgs(cmd *exec.Cmd, extraReadOnly ...string) ([]string, error) {
 	argv := commandArgv(cmd)
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("sandbox wrap: command has no executable")
@@ -172,6 +172,16 @@ func (s *Sandbox) buildBwrapArgs(cmd *exec.Cmd) ([]string, error) {
 	}
 
 	for _, ro := range s.cfg.ExtraReadOnly {
+		if _, err := os.Stat(ro); err != nil {
+			continue
+		}
+		args = append(args, "--ro-bind", ro, ro)
+	}
+	for _, ro := range extraReadOnly {
+		ro = strings.TrimSpace(ro)
+		if ro == "" {
+			continue
+		}
 		if _, err := os.Stat(ro); err != nil {
 			continue
 		}

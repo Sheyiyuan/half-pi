@@ -729,22 +729,91 @@ func (x *Ready) GetSessionId() string {
 	return ""
 }
 
+type TransientSecret struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	EnvName       string                 `protobuf:"bytes,1,opt,name=env_name,json=envName,proto3" json:"env_name,omitempty"`
+	SecretName    string                 `protobuf:"bytes,2,opt,name=secret_name,json=secretName,proto3" json:"secret_name,omitempty"`
+	Kind          string                 `protobuf:"bytes,3,opt,name=kind,proto3" json:"kind,omitempty"`
+	Value         []byte                 `protobuf:"bytes,4,opt,name=value,proto3" json:"value,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *TransientSecret) Reset() {
+	*x = TransientSecret{}
+	mi := &file_internal_wire_hand_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *TransientSecret) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*TransientSecret) ProtoMessage() {}
+
+func (x *TransientSecret) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_wire_hand_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use TransientSecret.ProtoReflect.Descriptor instead.
+func (*TransientSecret) Descriptor() ([]byte, []int) {
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{6}
+}
+
+func (x *TransientSecret) GetEnvName() string {
+	if x != nil {
+		return x.EnvName
+	}
+	return ""
+}
+
+func (x *TransientSecret) GetSecretName() string {
+	if x != nil {
+		return x.SecretName
+	}
+	return ""
+}
+
+func (x *TransientSecret) GetKind() string {
+	if x != nil {
+		return x.Kind
+	}
+	return ""
+}
+
+func (x *TransientSecret) GetValue() []byte {
+	if x != nil {
+		return x.Value
+	}
+	return nil
+}
+
 type Run struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	RunId string                 `protobuf:"bytes,1,opt,name=run_id,json=runId,proto3" json:"run_id,omitempty"`
 	Tool  string                 `protobuf:"bytes,2,opt,name=tool,proto3" json:"tool,omitempty"`
 	// 工具参数是 JSON 对象。保留 JSON 数值语义供双方计算审批摘要。
-	ArgsJson      []byte             `protobuf:"bytes,3,opt,name=args_json,json=argsJson,proto3" json:"args_json,omitempty"`
-	DeadlineAt    int64              `protobuf:"varint,4,opt,name=deadline_at,json=deadlineAt,proto3" json:"deadline_at,omitempty"`
-	Approval      *Approval          `protobuf:"bytes,5,opt,name=approval,proto3" json:"approval,omitempty"`
-	Background    *BackgroundOptions `protobuf:"bytes,6,opt,name=background,proto3" json:"background,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ArgsJson         []byte             `protobuf:"bytes,3,opt,name=args_json,json=argsJson,proto3" json:"args_json,omitempty"`
+	DeadlineAt       int64              `protobuf:"varint,4,opt,name=deadline_at,json=deadlineAt,proto3" json:"deadline_at,omitempty"`
+	Approval         *Approval          `protobuf:"bytes,5,opt,name=approval,proto3" json:"approval,omitempty"`
+	Background       *BackgroundOptions `protobuf:"bytes,6,opt,name=background,proto3" json:"background,omitempty"`
+	TransientSecrets []*TransientSecret `protobuf:"bytes,7,rep,name=transient_secrets,json=transientSecrets,proto3" json:"transient_secrets,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
 }
 
 func (x *Run) Reset() {
 	*x = Run{}
-	mi := &file_internal_wire_hand_proto_msgTypes[6]
+	mi := &file_internal_wire_hand_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -756,7 +825,7 @@ func (x *Run) String() string {
 func (*Run) ProtoMessage() {}
 
 func (x *Run) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[6]
+	mi := &file_internal_wire_hand_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -769,7 +838,7 @@ func (x *Run) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Run.ProtoReflect.Descriptor instead.
 func (*Run) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{6}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *Run) GetRunId() string {
@@ -814,6 +883,13 @@ func (x *Run) GetBackground() *BackgroundOptions {
 	return nil
 }
 
+func (x *Run) GetTransientSecrets() []*TransientSecret {
+	if x != nil {
+		return x.TransientSecrets
+	}
+	return nil
+}
+
 type Approval struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Approved      bool                   `protobuf:"varint,1,opt,name=approved,proto3" json:"approved,omitempty"`
@@ -831,7 +907,7 @@ type Approval struct {
 
 func (x *Approval) Reset() {
 	*x = Approval{}
-	mi := &file_internal_wire_hand_proto_msgTypes[7]
+	mi := &file_internal_wire_hand_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -843,7 +919,7 @@ func (x *Approval) String() string {
 func (*Approval) ProtoMessage() {}
 
 func (x *Approval) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[7]
+	mi := &file_internal_wire_hand_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -856,7 +932,7 @@ func (x *Approval) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Approval.ProtoReflect.Descriptor instead.
 func (*Approval) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{7}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *Approval) GetApproved() bool {
@@ -932,7 +1008,7 @@ type BackgroundOptions struct {
 
 func (x *BackgroundOptions) Reset() {
 	*x = BackgroundOptions{}
-	mi := &file_internal_wire_hand_proto_msgTypes[8]
+	mi := &file_internal_wire_hand_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -944,7 +1020,7 @@ func (x *BackgroundOptions) String() string {
 func (*BackgroundOptions) ProtoMessage() {}
 
 func (x *BackgroundOptions) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[8]
+	mi := &file_internal_wire_hand_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -957,7 +1033,7 @@ func (x *BackgroundOptions) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackgroundOptions.ProtoReflect.Descriptor instead.
 func (*BackgroundOptions) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{8}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *BackgroundOptions) GetTaskId() string {
@@ -984,7 +1060,7 @@ type RunAccepted struct {
 
 func (x *RunAccepted) Reset() {
 	*x = RunAccepted{}
-	mi := &file_internal_wire_hand_proto_msgTypes[9]
+	mi := &file_internal_wire_hand_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -996,7 +1072,7 @@ func (x *RunAccepted) String() string {
 func (*RunAccepted) ProtoMessage() {}
 
 func (x *RunAccepted) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[9]
+	mi := &file_internal_wire_hand_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1009,7 +1085,7 @@ func (x *RunAccepted) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunAccepted.ProtoReflect.Descriptor instead.
 func (*RunAccepted) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{9}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *RunAccepted) GetRunId() string {
@@ -1037,7 +1113,7 @@ type RunRejected struct {
 
 func (x *RunRejected) Reset() {
 	*x = RunRejected{}
-	mi := &file_internal_wire_hand_proto_msgTypes[10]
+	mi := &file_internal_wire_hand_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1049,7 +1125,7 @@ func (x *RunRejected) String() string {
 func (*RunRejected) ProtoMessage() {}
 
 func (x *RunRejected) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[10]
+	mi := &file_internal_wire_hand_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1062,7 +1138,7 @@ func (x *RunRejected) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunRejected.ProtoReflect.Descriptor instead.
 func (*RunRejected) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{10}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *RunRejected) GetRunId() string {
@@ -1098,7 +1174,7 @@ type RunProgress struct {
 
 func (x *RunProgress) Reset() {
 	*x = RunProgress{}
-	mi := &file_internal_wire_hand_proto_msgTypes[11]
+	mi := &file_internal_wire_hand_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1110,7 +1186,7 @@ func (x *RunProgress) String() string {
 func (*RunProgress) ProtoMessage() {}
 
 func (x *RunProgress) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[11]
+	mi := &file_internal_wire_hand_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1123,7 +1199,7 @@ func (x *RunProgress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunProgress.ProtoReflect.Descriptor instead.
 func (*RunProgress) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{11}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *RunProgress) GetRunId() string {
@@ -1168,7 +1244,7 @@ type ResultBlock struct {
 
 func (x *ResultBlock) Reset() {
 	*x = ResultBlock{}
-	mi := &file_internal_wire_hand_proto_msgTypes[12]
+	mi := &file_internal_wire_hand_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1180,7 +1256,7 @@ func (x *ResultBlock) String() string {
 func (*ResultBlock) ProtoMessage() {}
 
 func (x *ResultBlock) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[12]
+	mi := &file_internal_wire_hand_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1193,7 +1269,7 @@ func (x *ResultBlock) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResultBlock.ProtoReflect.Descriptor instead.
 func (*ResultBlock) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{12}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ResultBlock) GetKind() string {
@@ -1255,7 +1331,7 @@ type RunResult struct {
 
 func (x *RunResult) Reset() {
 	*x = RunResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[13]
+	mi := &file_internal_wire_hand_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1267,7 +1343,7 @@ func (x *RunResult) String() string {
 func (*RunResult) ProtoMessage() {}
 
 func (x *RunResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[13]
+	mi := &file_internal_wire_hand_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1280,7 +1356,7 @@ func (x *RunResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunResult.ProtoReflect.Descriptor instead.
 func (*RunResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{13}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RunResult) GetRunId() string {
@@ -1356,7 +1432,7 @@ type RunCancel struct {
 
 func (x *RunCancel) Reset() {
 	*x = RunCancel{}
-	mi := &file_internal_wire_hand_proto_msgTypes[14]
+	mi := &file_internal_wire_hand_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1368,7 +1444,7 @@ func (x *RunCancel) String() string {
 func (*RunCancel) ProtoMessage() {}
 
 func (x *RunCancel) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[14]
+	mi := &file_internal_wire_hand_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1381,7 +1457,7 @@ func (x *RunCancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCancel.ProtoReflect.Descriptor instead.
 func (*RunCancel) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{14}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RunCancel) GetRunId() string {
@@ -1409,7 +1485,7 @@ type RunCancelResult struct {
 
 func (x *RunCancelResult) Reset() {
 	*x = RunCancelResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[15]
+	mi := &file_internal_wire_hand_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1421,7 +1497,7 @@ func (x *RunCancelResult) String() string {
 func (*RunCancelResult) ProtoMessage() {}
 
 func (x *RunCancelResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[15]
+	mi := &file_internal_wire_hand_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1434,7 +1510,7 @@ func (x *RunCancelResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RunCancelResult.ProtoReflect.Descriptor instead.
 func (*RunCancelResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{15}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *RunCancelResult) GetRunId() string {
@@ -1467,7 +1543,7 @@ type DeviceInfoRequest struct {
 
 func (x *DeviceInfoRequest) Reset() {
 	*x = DeviceInfoRequest{}
-	mi := &file_internal_wire_hand_proto_msgTypes[16]
+	mi := &file_internal_wire_hand_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1479,7 +1555,7 @@ func (x *DeviceInfoRequest) String() string {
 func (*DeviceInfoRequest) ProtoMessage() {}
 
 func (x *DeviceInfoRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[16]
+	mi := &file_internal_wire_hand_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1492,7 +1568,7 @@ func (x *DeviceInfoRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceInfoRequest.ProtoReflect.Descriptor instead.
 func (*DeviceInfoRequest) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{16}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *DeviceInfoRequest) GetId() string {
@@ -1514,7 +1590,7 @@ type ToolInfo struct {
 
 func (x *ToolInfo) Reset() {
 	*x = ToolInfo{}
-	mi := &file_internal_wire_hand_proto_msgTypes[17]
+	mi := &file_internal_wire_hand_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1526,7 +1602,7 @@ func (x *ToolInfo) String() string {
 func (*ToolInfo) ProtoMessage() {}
 
 func (x *ToolInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[17]
+	mi := &file_internal_wire_hand_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1539,7 +1615,7 @@ func (x *ToolInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ToolInfo.ProtoReflect.Descriptor instead.
 func (*ToolInfo) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{17}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *ToolInfo) GetName() string {
@@ -1576,7 +1652,7 @@ type DeviceInfoResult struct {
 
 func (x *DeviceInfoResult) Reset() {
 	*x = DeviceInfoResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[18]
+	mi := &file_internal_wire_hand_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1588,7 +1664,7 @@ func (x *DeviceInfoResult) String() string {
 func (*DeviceInfoResult) ProtoMessage() {}
 
 func (x *DeviceInfoResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[18]
+	mi := &file_internal_wire_hand_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1601,7 +1677,7 @@ func (x *DeviceInfoResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceInfoResult.ProtoReflect.Descriptor instead.
 func (*DeviceInfoResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{18}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *DeviceInfoResult) GetId() string {
@@ -1649,7 +1725,7 @@ type TaskRequest struct {
 
 func (x *TaskRequest) Reset() {
 	*x = TaskRequest{}
-	mi := &file_internal_wire_hand_proto_msgTypes[19]
+	mi := &file_internal_wire_hand_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1661,7 +1737,7 @@ func (x *TaskRequest) String() string {
 func (*TaskRequest) ProtoMessage() {}
 
 func (x *TaskRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[19]
+	mi := &file_internal_wire_hand_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1674,7 +1750,7 @@ func (x *TaskRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskRequest.ProtoReflect.Descriptor instead.
 func (*TaskRequest) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{19}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *TaskRequest) GetId() string {
@@ -1709,7 +1785,7 @@ type TaskStatusResult struct {
 
 func (x *TaskStatusResult) Reset() {
 	*x = TaskStatusResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[20]
+	mi := &file_internal_wire_hand_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1721,7 +1797,7 @@ func (x *TaskStatusResult) String() string {
 func (*TaskStatusResult) ProtoMessage() {}
 
 func (x *TaskStatusResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[20]
+	mi := &file_internal_wire_hand_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1734,7 +1810,7 @@ func (x *TaskStatusResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskStatusResult.ProtoReflect.Descriptor instead.
 func (*TaskStatusResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{20}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *TaskStatusResult) GetId() string {
@@ -1819,7 +1895,7 @@ type TaskLogRequest struct {
 
 func (x *TaskLogRequest) Reset() {
 	*x = TaskLogRequest{}
-	mi := &file_internal_wire_hand_proto_msgTypes[21]
+	mi := &file_internal_wire_hand_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1831,7 +1907,7 @@ func (x *TaskLogRequest) String() string {
 func (*TaskLogRequest) ProtoMessage() {}
 
 func (x *TaskLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[21]
+	mi := &file_internal_wire_hand_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1844,7 +1920,7 @@ func (x *TaskLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskLogRequest.ProtoReflect.Descriptor instead.
 func (*TaskLogRequest) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{21}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *TaskLogRequest) GetId() string {
@@ -1890,7 +1966,7 @@ type TaskLogResult struct {
 
 func (x *TaskLogResult) Reset() {
 	*x = TaskLogResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[22]
+	mi := &file_internal_wire_hand_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1902,7 +1978,7 @@ func (x *TaskLogResult) String() string {
 func (*TaskLogResult) ProtoMessage() {}
 
 func (x *TaskLogResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[22]
+	mi := &file_internal_wire_hand_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1915,7 +1991,7 @@ func (x *TaskLogResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskLogResult.ProtoReflect.Descriptor instead.
 func (*TaskLogResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{22}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *TaskLogResult) GetId() string {
@@ -1978,7 +2054,7 @@ type TaskResult struct {
 
 func (x *TaskResult) Reset() {
 	*x = TaskResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[23]
+	mi := &file_internal_wire_hand_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1990,7 +2066,7 @@ func (x *TaskResult) String() string {
 func (*TaskResult) ProtoMessage() {}
 
 func (x *TaskResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[23]
+	mi := &file_internal_wire_hand_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2003,7 +2079,7 @@ func (x *TaskResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskResult.ProtoReflect.Descriptor instead.
 func (*TaskResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{23}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *TaskResult) GetId() string {
@@ -2038,7 +2114,7 @@ type TaskCancel struct {
 
 func (x *TaskCancel) Reset() {
 	*x = TaskCancel{}
-	mi := &file_internal_wire_hand_proto_msgTypes[24]
+	mi := &file_internal_wire_hand_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2050,7 +2126,7 @@ func (x *TaskCancel) String() string {
 func (*TaskCancel) ProtoMessage() {}
 
 func (x *TaskCancel) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[24]
+	mi := &file_internal_wire_hand_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2063,7 +2139,7 @@ func (x *TaskCancel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskCancel.ProtoReflect.Descriptor instead.
 func (*TaskCancel) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{24}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *TaskCancel) GetId() string {
@@ -2099,7 +2175,7 @@ type TaskCancelResult struct {
 
 func (x *TaskCancelResult) Reset() {
 	*x = TaskCancelResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[25]
+	mi := &file_internal_wire_hand_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2111,7 +2187,7 @@ func (x *TaskCancelResult) String() string {
 func (*TaskCancelResult) ProtoMessage() {}
 
 func (x *TaskCancelResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[25]
+	mi := &file_internal_wire_hand_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2124,7 +2200,7 @@ func (x *TaskCancelResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TaskCancelResult.ProtoReflect.Descriptor instead.
 func (*TaskCancelResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{25}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *TaskCancelResult) GetId() string {
@@ -2168,7 +2244,7 @@ type HandEvent struct {
 
 func (x *HandEvent) Reset() {
 	*x = HandEvent{}
-	mi := &file_internal_wire_hand_proto_msgTypes[26]
+	mi := &file_internal_wire_hand_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2180,7 +2256,7 @@ func (x *HandEvent) String() string {
 func (*HandEvent) ProtoMessage() {}
 
 func (x *HandEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[26]
+	mi := &file_internal_wire_hand_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2193,7 +2269,7 @@ func (x *HandEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HandEvent.ProtoReflect.Descriptor instead.
 func (*HandEvent) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{26}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *HandEvent) GetName() string {
@@ -2242,7 +2318,7 @@ type RequestError struct {
 
 func (x *RequestError) Reset() {
 	*x = RequestError{}
-	mi := &file_internal_wire_hand_proto_msgTypes[27]
+	mi := &file_internal_wire_hand_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2254,7 +2330,7 @@ func (x *RequestError) String() string {
 func (*RequestError) ProtoMessage() {}
 
 func (x *RequestError) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[27]
+	mi := &file_internal_wire_hand_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2267,7 +2343,7 @@ func (x *RequestError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RequestError.ProtoReflect.Descriptor instead.
 func (*RequestError) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{27}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{28}
 }
 
 func (x *RequestError) GetMsgId() string {
@@ -2305,7 +2381,7 @@ type ArtifactUploadChunk struct {
 
 func (x *ArtifactUploadChunk) Reset() {
 	*x = ArtifactUploadChunk{}
-	mi := &file_internal_wire_hand_proto_msgTypes[28]
+	mi := &file_internal_wire_hand_proto_msgTypes[29]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2317,7 +2393,7 @@ func (x *ArtifactUploadChunk) String() string {
 func (*ArtifactUploadChunk) ProtoMessage() {}
 
 func (x *ArtifactUploadChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[28]
+	mi := &file_internal_wire_hand_proto_msgTypes[29]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2330,7 +2406,7 @@ func (x *ArtifactUploadChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactUploadChunk.ProtoReflect.Descriptor instead.
 func (*ArtifactUploadChunk) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{28}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{29}
 }
 
 func (x *ArtifactUploadChunk) GetPart() isArtifactUploadChunk_Part {
@@ -2403,7 +2479,7 @@ type ArtifactUploadHeader struct {
 
 func (x *ArtifactUploadHeader) Reset() {
 	*x = ArtifactUploadHeader{}
-	mi := &file_internal_wire_hand_proto_msgTypes[29]
+	mi := &file_internal_wire_hand_proto_msgTypes[30]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2415,7 +2491,7 @@ func (x *ArtifactUploadHeader) String() string {
 func (*ArtifactUploadHeader) ProtoMessage() {}
 
 func (x *ArtifactUploadHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[29]
+	mi := &file_internal_wire_hand_proto_msgTypes[30]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2428,7 +2504,7 @@ func (x *ArtifactUploadHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactUploadHeader.ProtoReflect.Descriptor instead.
 func (*ArtifactUploadHeader) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{29}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{30}
 }
 
 func (x *ArtifactUploadHeader) GetHandLabel() string {
@@ -2483,7 +2559,7 @@ type ArtifactUploadCommit struct {
 
 func (x *ArtifactUploadCommit) Reset() {
 	*x = ArtifactUploadCommit{}
-	mi := &file_internal_wire_hand_proto_msgTypes[30]
+	mi := &file_internal_wire_hand_proto_msgTypes[31]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2495,7 +2571,7 @@ func (x *ArtifactUploadCommit) String() string {
 func (*ArtifactUploadCommit) ProtoMessage() {}
 
 func (x *ArtifactUploadCommit) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[30]
+	mi := &file_internal_wire_hand_proto_msgTypes[31]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2508,7 +2584,7 @@ func (x *ArtifactUploadCommit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactUploadCommit.ProtoReflect.Descriptor instead.
 func (*ArtifactUploadCommit) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{30}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{31}
 }
 
 func (x *ArtifactUploadCommit) GetTotalBytes() int64 {
@@ -2537,7 +2613,7 @@ type ArtifactUploadResult struct {
 
 func (x *ArtifactUploadResult) Reset() {
 	*x = ArtifactUploadResult{}
-	mi := &file_internal_wire_hand_proto_msgTypes[31]
+	mi := &file_internal_wire_hand_proto_msgTypes[32]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2549,7 +2625,7 @@ func (x *ArtifactUploadResult) String() string {
 func (*ArtifactUploadResult) ProtoMessage() {}
 
 func (x *ArtifactUploadResult) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[31]
+	mi := &file_internal_wire_hand_proto_msgTypes[32]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2562,7 +2638,7 @@ func (x *ArtifactUploadResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactUploadResult.ProtoReflect.Descriptor instead.
 func (*ArtifactUploadResult) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{31}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{32}
 }
 
 func (x *ArtifactUploadResult) GetArtifactId() string {
@@ -2606,7 +2682,7 @@ type ArtifactDownloadRequest struct {
 
 func (x *ArtifactDownloadRequest) Reset() {
 	*x = ArtifactDownloadRequest{}
-	mi := &file_internal_wire_hand_proto_msgTypes[32]
+	mi := &file_internal_wire_hand_proto_msgTypes[33]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2618,7 +2694,7 @@ func (x *ArtifactDownloadRequest) String() string {
 func (*ArtifactDownloadRequest) ProtoMessage() {}
 
 func (x *ArtifactDownloadRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[32]
+	mi := &file_internal_wire_hand_proto_msgTypes[33]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2631,7 +2707,7 @@ func (x *ArtifactDownloadRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactDownloadRequest.ProtoReflect.Descriptor instead.
 func (*ArtifactDownloadRequest) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{32}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{33}
 }
 
 func (x *ArtifactDownloadRequest) GetHandLabel() string {
@@ -2683,7 +2759,7 @@ type ArtifactDownloadChunk struct {
 
 func (x *ArtifactDownloadChunk) Reset() {
 	*x = ArtifactDownloadChunk{}
-	mi := &file_internal_wire_hand_proto_msgTypes[33]
+	mi := &file_internal_wire_hand_proto_msgTypes[34]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2695,7 +2771,7 @@ func (x *ArtifactDownloadChunk) String() string {
 func (*ArtifactDownloadChunk) ProtoMessage() {}
 
 func (x *ArtifactDownloadChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[33]
+	mi := &file_internal_wire_hand_proto_msgTypes[34]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2708,7 +2784,7 @@ func (x *ArtifactDownloadChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactDownloadChunk.ProtoReflect.Descriptor instead.
 func (*ArtifactDownloadChunk) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{33}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{34}
 }
 
 func (x *ArtifactDownloadChunk) GetPart() isArtifactDownloadChunk_Part {
@@ -2780,7 +2856,7 @@ type ArtifactDownloadHeader struct {
 
 func (x *ArtifactDownloadHeader) Reset() {
 	*x = ArtifactDownloadHeader{}
-	mi := &file_internal_wire_hand_proto_msgTypes[34]
+	mi := &file_internal_wire_hand_proto_msgTypes[35]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2792,7 +2868,7 @@ func (x *ArtifactDownloadHeader) String() string {
 func (*ArtifactDownloadHeader) ProtoMessage() {}
 
 func (x *ArtifactDownloadHeader) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[34]
+	mi := &file_internal_wire_hand_proto_msgTypes[35]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2805,7 +2881,7 @@ func (x *ArtifactDownloadHeader) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactDownloadHeader.ProtoReflect.Descriptor instead.
 func (*ArtifactDownloadHeader) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{34}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{35}
 }
 
 func (x *ArtifactDownloadHeader) GetArtifactId() string {
@@ -2853,7 +2929,7 @@ type ArtifactDownloadCommit struct {
 
 func (x *ArtifactDownloadCommit) Reset() {
 	*x = ArtifactDownloadCommit{}
-	mi := &file_internal_wire_hand_proto_msgTypes[35]
+	mi := &file_internal_wire_hand_proto_msgTypes[36]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2865,7 +2941,7 @@ func (x *ArtifactDownloadCommit) String() string {
 func (*ArtifactDownloadCommit) ProtoMessage() {}
 
 func (x *ArtifactDownloadCommit) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_wire_hand_proto_msgTypes[35]
+	mi := &file_internal_wire_hand_proto_msgTypes[36]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2878,7 +2954,7 @@ func (x *ArtifactDownloadCommit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ArtifactDownloadCommit.ProtoReflect.Descriptor instead.
 func (*ArtifactDownloadCommit) Descriptor() ([]byte, []int) {
-	return file_internal_wire_hand_proto_rawDescGZIP(), []int{35}
+	return file_internal_wire_hand_proto_rawDescGZIP(), []int{36}
 }
 
 func (x *ArtifactDownloadCommit) GetTotalBytes() int64 {
@@ -2950,7 +3026,13 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\asandbox\x18\x05 \x01(\v2\x1b.halfpi.hand.v1.SandboxInfoR\asandbox\"&\n" +
 	"\x05Ready\x12\x1d\n" +
 	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\"\xe7\x01\n" +
+	"session_id\x18\x01 \x01(\tR\tsessionId\"w\n" +
+	"\x0fTransientSecret\x12\x19\n" +
+	"\benv_name\x18\x01 \x01(\tR\aenvName\x12\x1f\n" +
+	"\vsecret_name\x18\x02 \x01(\tR\n" +
+	"secretName\x12\x12\n" +
+	"\x04kind\x18\x03 \x01(\tR\x04kind\x12\x14\n" +
+	"\x05value\x18\x04 \x01(\fR\x05value\"\xb5\x02\n" +
 	"\x03Run\x12\x15\n" +
 	"\x06run_id\x18\x01 \x01(\tR\x05runId\x12\x12\n" +
 	"\x04tool\x18\x02 \x01(\tR\x04tool\x12\x1b\n" +
@@ -2960,7 +3042,8 @@ const file_internal_wire_hand_proto_rawDesc = "" +
 	"\bapproval\x18\x05 \x01(\v2\x18.halfpi.hand.v1.ApprovalR\bapproval\x12A\n" +
 	"\n" +
 	"background\x18\x06 \x01(\v2!.halfpi.hand.v1.BackgroundOptionsR\n" +
-	"background\"\x82\x02\n" +
+	"background\x12L\n" +
+	"\x11transient_secrets\x18\a \x03(\v2\x1f.halfpi.hand.v1.TransientSecretR\x10transientSecrets\"\x82\x02\n" +
 	"\bApproval\x12\x1a\n" +
 	"\bapproved\x18\x01 \x01(\bR\bapproved\x12\x16\n" +
 	"\x06source\x18\x02 \x01(\tR\x06source\x12\x12\n" +
@@ -3152,7 +3235,7 @@ func file_internal_wire_hand_proto_rawDescGZIP() []byte {
 	return file_internal_wire_hand_proto_rawDescData
 }
 
-var file_internal_wire_hand_proto_msgTypes = make([]protoimpl.MessageInfo, 36)
+var file_internal_wire_hand_proto_msgTypes = make([]protoimpl.MessageInfo, 37)
 var file_internal_wire_hand_proto_goTypes = []any{
 	(*HandMessage)(nil),             // 0: halfpi.hand.v1.HandMessage
 	(*MindMessage)(nil),             // 1: halfpi.hand.v1.MindMessage
@@ -3160,82 +3243,84 @@ var file_internal_wire_hand_proto_goTypes = []any{
 	(*SandboxInfo)(nil),             // 3: halfpi.hand.v1.SandboxInfo
 	(*DeviceInfo)(nil),              // 4: halfpi.hand.v1.DeviceInfo
 	(*Ready)(nil),                   // 5: halfpi.hand.v1.Ready
-	(*Run)(nil),                     // 6: halfpi.hand.v1.Run
-	(*Approval)(nil),                // 7: halfpi.hand.v1.Approval
-	(*BackgroundOptions)(nil),       // 8: halfpi.hand.v1.BackgroundOptions
-	(*RunAccepted)(nil),             // 9: halfpi.hand.v1.RunAccepted
-	(*RunRejected)(nil),             // 10: halfpi.hand.v1.RunRejected
-	(*RunProgress)(nil),             // 11: halfpi.hand.v1.RunProgress
-	(*ResultBlock)(nil),             // 12: halfpi.hand.v1.ResultBlock
-	(*RunResult)(nil),               // 13: halfpi.hand.v1.RunResult
-	(*RunCancel)(nil),               // 14: halfpi.hand.v1.RunCancel
-	(*RunCancelResult)(nil),         // 15: halfpi.hand.v1.RunCancelResult
-	(*DeviceInfoRequest)(nil),       // 16: halfpi.hand.v1.DeviceInfoRequest
-	(*ToolInfo)(nil),                // 17: halfpi.hand.v1.ToolInfo
-	(*DeviceInfoResult)(nil),        // 18: halfpi.hand.v1.DeviceInfoResult
-	(*TaskRequest)(nil),             // 19: halfpi.hand.v1.TaskRequest
-	(*TaskStatusResult)(nil),        // 20: halfpi.hand.v1.TaskStatusResult
-	(*TaskLogRequest)(nil),          // 21: halfpi.hand.v1.TaskLogRequest
-	(*TaskLogResult)(nil),           // 22: halfpi.hand.v1.TaskLogResult
-	(*TaskResult)(nil),              // 23: halfpi.hand.v1.TaskResult
-	(*TaskCancel)(nil),              // 24: halfpi.hand.v1.TaskCancel
-	(*TaskCancelResult)(nil),        // 25: halfpi.hand.v1.TaskCancelResult
-	(*HandEvent)(nil),               // 26: halfpi.hand.v1.HandEvent
-	(*RequestError)(nil),            // 27: halfpi.hand.v1.RequestError
-	(*ArtifactUploadChunk)(nil),     // 28: halfpi.hand.v1.ArtifactUploadChunk
-	(*ArtifactUploadHeader)(nil),    // 29: halfpi.hand.v1.ArtifactUploadHeader
-	(*ArtifactUploadCommit)(nil),    // 30: halfpi.hand.v1.ArtifactUploadCommit
-	(*ArtifactUploadResult)(nil),    // 31: halfpi.hand.v1.ArtifactUploadResult
-	(*ArtifactDownloadRequest)(nil), // 32: halfpi.hand.v1.ArtifactDownloadRequest
-	(*ArtifactDownloadChunk)(nil),   // 33: halfpi.hand.v1.ArtifactDownloadChunk
-	(*ArtifactDownloadHeader)(nil),  // 34: halfpi.hand.v1.ArtifactDownloadHeader
-	(*ArtifactDownloadCommit)(nil),  // 35: halfpi.hand.v1.ArtifactDownloadCommit
+	(*TransientSecret)(nil),         // 6: halfpi.hand.v1.TransientSecret
+	(*Run)(nil),                     // 7: halfpi.hand.v1.Run
+	(*Approval)(nil),                // 8: halfpi.hand.v1.Approval
+	(*BackgroundOptions)(nil),       // 9: halfpi.hand.v1.BackgroundOptions
+	(*RunAccepted)(nil),             // 10: halfpi.hand.v1.RunAccepted
+	(*RunRejected)(nil),             // 11: halfpi.hand.v1.RunRejected
+	(*RunProgress)(nil),             // 12: halfpi.hand.v1.RunProgress
+	(*ResultBlock)(nil),             // 13: halfpi.hand.v1.ResultBlock
+	(*RunResult)(nil),               // 14: halfpi.hand.v1.RunResult
+	(*RunCancel)(nil),               // 15: halfpi.hand.v1.RunCancel
+	(*RunCancelResult)(nil),         // 16: halfpi.hand.v1.RunCancelResult
+	(*DeviceInfoRequest)(nil),       // 17: halfpi.hand.v1.DeviceInfoRequest
+	(*ToolInfo)(nil),                // 18: halfpi.hand.v1.ToolInfo
+	(*DeviceInfoResult)(nil),        // 19: halfpi.hand.v1.DeviceInfoResult
+	(*TaskRequest)(nil),             // 20: halfpi.hand.v1.TaskRequest
+	(*TaskStatusResult)(nil),        // 21: halfpi.hand.v1.TaskStatusResult
+	(*TaskLogRequest)(nil),          // 22: halfpi.hand.v1.TaskLogRequest
+	(*TaskLogResult)(nil),           // 23: halfpi.hand.v1.TaskLogResult
+	(*TaskResult)(nil),              // 24: halfpi.hand.v1.TaskResult
+	(*TaskCancel)(nil),              // 25: halfpi.hand.v1.TaskCancel
+	(*TaskCancelResult)(nil),        // 26: halfpi.hand.v1.TaskCancelResult
+	(*HandEvent)(nil),               // 27: halfpi.hand.v1.HandEvent
+	(*RequestError)(nil),            // 28: halfpi.hand.v1.RequestError
+	(*ArtifactUploadChunk)(nil),     // 29: halfpi.hand.v1.ArtifactUploadChunk
+	(*ArtifactUploadHeader)(nil),    // 30: halfpi.hand.v1.ArtifactUploadHeader
+	(*ArtifactUploadCommit)(nil),    // 31: halfpi.hand.v1.ArtifactUploadCommit
+	(*ArtifactUploadResult)(nil),    // 32: halfpi.hand.v1.ArtifactUploadResult
+	(*ArtifactDownloadRequest)(nil), // 33: halfpi.hand.v1.ArtifactDownloadRequest
+	(*ArtifactDownloadChunk)(nil),   // 34: halfpi.hand.v1.ArtifactDownloadChunk
+	(*ArtifactDownloadHeader)(nil),  // 35: halfpi.hand.v1.ArtifactDownloadHeader
+	(*ArtifactDownloadCommit)(nil),  // 36: halfpi.hand.v1.ArtifactDownloadCommit
 }
 var file_internal_wire_hand_proto_depIdxs = []int32{
 	2,  // 0: halfpi.hand.v1.HandMessage.hello:type_name -> halfpi.hand.v1.Hello
-	9,  // 1: halfpi.hand.v1.HandMessage.run_accepted:type_name -> halfpi.hand.v1.RunAccepted
-	10, // 2: halfpi.hand.v1.HandMessage.run_rejected:type_name -> halfpi.hand.v1.RunRejected
-	11, // 3: halfpi.hand.v1.HandMessage.run_progress:type_name -> halfpi.hand.v1.RunProgress
-	13, // 4: halfpi.hand.v1.HandMessage.run_result:type_name -> halfpi.hand.v1.RunResult
-	15, // 5: halfpi.hand.v1.HandMessage.run_cancel_result:type_name -> halfpi.hand.v1.RunCancelResult
-	18, // 6: halfpi.hand.v1.HandMessage.device_info_result:type_name -> halfpi.hand.v1.DeviceInfoResult
-	20, // 7: halfpi.hand.v1.HandMessage.task_status_result:type_name -> halfpi.hand.v1.TaskStatusResult
-	22, // 8: halfpi.hand.v1.HandMessage.task_log_result:type_name -> halfpi.hand.v1.TaskLogResult
-	23, // 9: halfpi.hand.v1.HandMessage.task_result:type_name -> halfpi.hand.v1.TaskResult
-	25, // 10: halfpi.hand.v1.HandMessage.task_cancel_result:type_name -> halfpi.hand.v1.TaskCancelResult
-	26, // 11: halfpi.hand.v1.HandMessage.event:type_name -> halfpi.hand.v1.HandEvent
-	27, // 12: halfpi.hand.v1.HandMessage.error:type_name -> halfpi.hand.v1.RequestError
+	10, // 1: halfpi.hand.v1.HandMessage.run_accepted:type_name -> halfpi.hand.v1.RunAccepted
+	11, // 2: halfpi.hand.v1.HandMessage.run_rejected:type_name -> halfpi.hand.v1.RunRejected
+	12, // 3: halfpi.hand.v1.HandMessage.run_progress:type_name -> halfpi.hand.v1.RunProgress
+	14, // 4: halfpi.hand.v1.HandMessage.run_result:type_name -> halfpi.hand.v1.RunResult
+	16, // 5: halfpi.hand.v1.HandMessage.run_cancel_result:type_name -> halfpi.hand.v1.RunCancelResult
+	19, // 6: halfpi.hand.v1.HandMessage.device_info_result:type_name -> halfpi.hand.v1.DeviceInfoResult
+	21, // 7: halfpi.hand.v1.HandMessage.task_status_result:type_name -> halfpi.hand.v1.TaskStatusResult
+	23, // 8: halfpi.hand.v1.HandMessage.task_log_result:type_name -> halfpi.hand.v1.TaskLogResult
+	24, // 9: halfpi.hand.v1.HandMessage.task_result:type_name -> halfpi.hand.v1.TaskResult
+	26, // 10: halfpi.hand.v1.HandMessage.task_cancel_result:type_name -> halfpi.hand.v1.TaskCancelResult
+	27, // 11: halfpi.hand.v1.HandMessage.event:type_name -> halfpi.hand.v1.HandEvent
+	28, // 12: halfpi.hand.v1.HandMessage.error:type_name -> halfpi.hand.v1.RequestError
 	5,  // 13: halfpi.hand.v1.MindMessage.ready:type_name -> halfpi.hand.v1.Ready
-	6,  // 14: halfpi.hand.v1.MindMessage.run:type_name -> halfpi.hand.v1.Run
-	14, // 15: halfpi.hand.v1.MindMessage.run_cancel:type_name -> halfpi.hand.v1.RunCancel
-	16, // 16: halfpi.hand.v1.MindMessage.device_info_request:type_name -> halfpi.hand.v1.DeviceInfoRequest
-	19, // 17: halfpi.hand.v1.MindMessage.task_status_request:type_name -> halfpi.hand.v1.TaskRequest
-	21, // 18: halfpi.hand.v1.MindMessage.task_log_request:type_name -> halfpi.hand.v1.TaskLogRequest
-	19, // 19: halfpi.hand.v1.MindMessage.task_result_request:type_name -> halfpi.hand.v1.TaskRequest
-	24, // 20: halfpi.hand.v1.MindMessage.task_cancel:type_name -> halfpi.hand.v1.TaskCancel
-	27, // 21: halfpi.hand.v1.MindMessage.error:type_name -> halfpi.hand.v1.RequestError
+	7,  // 14: halfpi.hand.v1.MindMessage.run:type_name -> halfpi.hand.v1.Run
+	15, // 15: halfpi.hand.v1.MindMessage.run_cancel:type_name -> halfpi.hand.v1.RunCancel
+	17, // 16: halfpi.hand.v1.MindMessage.device_info_request:type_name -> halfpi.hand.v1.DeviceInfoRequest
+	20, // 17: halfpi.hand.v1.MindMessage.task_status_request:type_name -> halfpi.hand.v1.TaskRequest
+	22, // 18: halfpi.hand.v1.MindMessage.task_log_request:type_name -> halfpi.hand.v1.TaskLogRequest
+	20, // 19: halfpi.hand.v1.MindMessage.task_result_request:type_name -> halfpi.hand.v1.TaskRequest
+	25, // 20: halfpi.hand.v1.MindMessage.task_cancel:type_name -> halfpi.hand.v1.TaskCancel
+	28, // 21: halfpi.hand.v1.MindMessage.error:type_name -> halfpi.hand.v1.RequestError
 	4,  // 22: halfpi.hand.v1.Hello.info:type_name -> halfpi.hand.v1.DeviceInfo
 	3,  // 23: halfpi.hand.v1.DeviceInfo.sandbox:type_name -> halfpi.hand.v1.SandboxInfo
-	7,  // 24: halfpi.hand.v1.Run.approval:type_name -> halfpi.hand.v1.Approval
-	8,  // 25: halfpi.hand.v1.Run.background:type_name -> halfpi.hand.v1.BackgroundOptions
-	12, // 26: halfpi.hand.v1.RunResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
-	17, // 27: halfpi.hand.v1.DeviceInfoResult.tools:type_name -> halfpi.hand.v1.ToolInfo
-	12, // 28: halfpi.hand.v1.TaskResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
-	29, // 29: halfpi.hand.v1.ArtifactUploadChunk.header:type_name -> halfpi.hand.v1.ArtifactUploadHeader
-	30, // 30: halfpi.hand.v1.ArtifactUploadChunk.commit:type_name -> halfpi.hand.v1.ArtifactUploadCommit
-	34, // 31: halfpi.hand.v1.ArtifactDownloadChunk.header:type_name -> halfpi.hand.v1.ArtifactDownloadHeader
-	35, // 32: halfpi.hand.v1.ArtifactDownloadChunk.commit:type_name -> halfpi.hand.v1.ArtifactDownloadCommit
-	0,  // 33: halfpi.hand.v1.HandGateway.Connect:input_type -> halfpi.hand.v1.HandMessage
-	28, // 34: halfpi.hand.v1.HandGateway.UploadArtifact:input_type -> halfpi.hand.v1.ArtifactUploadChunk
-	32, // 35: halfpi.hand.v1.HandGateway.DownloadArtifact:input_type -> halfpi.hand.v1.ArtifactDownloadRequest
-	1,  // 36: halfpi.hand.v1.HandGateway.Connect:output_type -> halfpi.hand.v1.MindMessage
-	31, // 37: halfpi.hand.v1.HandGateway.UploadArtifact:output_type -> halfpi.hand.v1.ArtifactUploadResult
-	33, // 38: halfpi.hand.v1.HandGateway.DownloadArtifact:output_type -> halfpi.hand.v1.ArtifactDownloadChunk
-	36, // [36:39] is the sub-list for method output_type
-	33, // [33:36] is the sub-list for method input_type
-	33, // [33:33] is the sub-list for extension type_name
-	33, // [33:33] is the sub-list for extension extendee
-	0,  // [0:33] is the sub-list for field type_name
+	8,  // 24: halfpi.hand.v1.Run.approval:type_name -> halfpi.hand.v1.Approval
+	9,  // 25: halfpi.hand.v1.Run.background:type_name -> halfpi.hand.v1.BackgroundOptions
+	6,  // 26: halfpi.hand.v1.Run.transient_secrets:type_name -> halfpi.hand.v1.TransientSecret
+	13, // 27: halfpi.hand.v1.RunResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
+	18, // 28: halfpi.hand.v1.DeviceInfoResult.tools:type_name -> halfpi.hand.v1.ToolInfo
+	13, // 29: halfpi.hand.v1.TaskResult.blocks:type_name -> halfpi.hand.v1.ResultBlock
+	30, // 30: halfpi.hand.v1.ArtifactUploadChunk.header:type_name -> halfpi.hand.v1.ArtifactUploadHeader
+	31, // 31: halfpi.hand.v1.ArtifactUploadChunk.commit:type_name -> halfpi.hand.v1.ArtifactUploadCommit
+	35, // 32: halfpi.hand.v1.ArtifactDownloadChunk.header:type_name -> halfpi.hand.v1.ArtifactDownloadHeader
+	36, // 33: halfpi.hand.v1.ArtifactDownloadChunk.commit:type_name -> halfpi.hand.v1.ArtifactDownloadCommit
+	0,  // 34: halfpi.hand.v1.HandGateway.Connect:input_type -> halfpi.hand.v1.HandMessage
+	29, // 35: halfpi.hand.v1.HandGateway.UploadArtifact:input_type -> halfpi.hand.v1.ArtifactUploadChunk
+	33, // 36: halfpi.hand.v1.HandGateway.DownloadArtifact:input_type -> halfpi.hand.v1.ArtifactDownloadRequest
+	1,  // 37: halfpi.hand.v1.HandGateway.Connect:output_type -> halfpi.hand.v1.MindMessage
+	32, // 38: halfpi.hand.v1.HandGateway.UploadArtifact:output_type -> halfpi.hand.v1.ArtifactUploadResult
+	34, // 39: halfpi.hand.v1.HandGateway.DownloadArtifact:output_type -> halfpi.hand.v1.ArtifactDownloadChunk
+	37, // [37:40] is the sub-list for method output_type
+	34, // [34:37] is the sub-list for method input_type
+	34, // [34:34] is the sub-list for extension type_name
+	34, // [34:34] is the sub-list for extension extendee
+	0,  // [0:34] is the sub-list for field type_name
 }
 
 func init() { file_internal_wire_hand_proto_init() }
@@ -3269,12 +3354,12 @@ func file_internal_wire_hand_proto_init() {
 		(*MindMessage_TaskCancel)(nil),
 		(*MindMessage_Error)(nil),
 	}
-	file_internal_wire_hand_proto_msgTypes[28].OneofWrappers = []any{
+	file_internal_wire_hand_proto_msgTypes[29].OneofWrappers = []any{
 		(*ArtifactUploadChunk_Header)(nil),
 		(*ArtifactUploadChunk_Data)(nil),
 		(*ArtifactUploadChunk_Commit)(nil),
 	}
-	file_internal_wire_hand_proto_msgTypes[33].OneofWrappers = []any{
+	file_internal_wire_hand_proto_msgTypes[34].OneofWrappers = []any{
 		(*ArtifactDownloadChunk_Header)(nil),
 		(*ArtifactDownloadChunk_Data)(nil),
 		(*ArtifactDownloadChunk_Commit)(nil),
@@ -3285,7 +3370,7 @@ func file_internal_wire_hand_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_internal_wire_hand_proto_rawDesc), len(file_internal_wire_hand_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   36,
+			NumMessages:   37,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

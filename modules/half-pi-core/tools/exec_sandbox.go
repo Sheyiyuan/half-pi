@@ -39,7 +39,7 @@ func IsSandboxEscalationApproved(ctx context.Context) bool {
 	return approved
 }
 
-func wrapExecCommand(ctx context.Context, cmd *exec.Cmd, escalate bool) (*exec.Cmd, error) {
+func wrapExecCommand(ctx context.Context, cmd *exec.Cmd, escalate bool, extraReadOnly ...string) (*exec.Cmd, error) {
 	cmd.Env = security.WithoutHandCredentials(cmd.Environ())
 	runner := ExecSandboxFromContext(ctx)
 	if runner == nil {
@@ -47,6 +47,11 @@ func wrapExecCommand(ctx context.Context, cmd *exec.Cmd, escalate bool) (*exec.C
 	}
 	if escalate && IsSandboxEscalationApproved(ctx) {
 		return cmd, nil
+	}
+	if len(extraReadOnly) > 0 {
+		if roRunner, ok := runner.(sandbox.ExtraReadOnlyRunner); ok {
+			return roRunner.WrapWithExtraReadOnly(cmd, extraReadOnly)
+		}
 	}
 	return runner.Wrap(cmd)
 }

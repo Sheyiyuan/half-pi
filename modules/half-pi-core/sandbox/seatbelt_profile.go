@@ -5,7 +5,7 @@ import (
 	"strings"
 )
 
-func (s *Sandbox) buildSeatbeltProfile() (string, error) {
+func (s *Sandbox) buildSeatbeltProfile(extraReadOnly ...string) (string, error) {
 	var buf strings.Builder
 	buf.WriteString("(version 1)\n")
 	buf.WriteString("(allow default)\n")
@@ -26,6 +26,15 @@ func (s *Sandbox) buildSeatbeltProfile() (string, error) {
 	}
 
 	for _, readOnly := range s.cfg.ExtraReadOnly {
+		if err := writeSeatbeltSubpaths(&buf, "deny file-write*", readOnly); err != nil {
+			return "", err
+		}
+	}
+	for _, readOnly := range extraReadOnly {
+		readOnly = strings.TrimSpace(readOnly)
+		if readOnly == "" {
+			continue
+		}
 		if err := writeSeatbeltSubpaths(&buf, "deny file-write*", readOnly); err != nil {
 			return "", err
 		}

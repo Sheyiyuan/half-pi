@@ -60,6 +60,11 @@ type Runner interface {
 	Info() Info
 }
 
+// ExtraReadOnlyRunner 是支持单次命令附加只读挂载路径的可选沙箱接口。
+type ExtraReadOnlyRunner interface {
+	WrapWithExtraReadOnly(cmd *exec.Cmd, extraReadOnly []string) (*exec.Cmd, error)
+}
+
 // Sandbox 是基于宿主平台能力实现的 OS 沙箱运行器。
 type Sandbox struct {
 	cfg          Config
@@ -139,6 +144,11 @@ func (s *Sandbox) Info() Info {
 
 // Wrap 将 cmd 包装为沙箱内执行的命令；当沙箱未启用或处于 danger-full-access 时直接返回原命令。
 func (s *Sandbox) Wrap(cmd *exec.Cmd) (*exec.Cmd, error) {
+	return s.WrapWithExtraReadOnly(cmd, nil)
+}
+
+// WrapWithExtraReadOnly 将 cmd 包装为沙箱内执行的命令，并附加本次调用专用的只读路径。
+func (s *Sandbox) WrapWithExtraReadOnly(cmd *exec.Cmd, extraReadOnly []string) (*exec.Cmd, error) {
 	if cmd == nil {
 		return nil, fmt.Errorf("sandbox wrap: cmd cannot be nil")
 	}
@@ -148,7 +158,7 @@ func (s *Sandbox) Wrap(cmd *exec.Cmd) (*exec.Cmd, error) {
 	if err := s.cfg.validateWorkspaceMasks(); err != nil {
 		return nil, err
 	}
-	return s.wrapPlatform(cmd)
+	return s.wrapPlatform(cmd, extraReadOnly)
 }
 
 func normalizeConfig(cfg Config) (Config, error) {

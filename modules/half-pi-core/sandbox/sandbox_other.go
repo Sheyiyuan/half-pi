@@ -35,6 +35,6 @@ func newPlatformSandbox(_ context.Context, cfg Config) (*Sandbox, error) {
 	}, nil
 }
 
-func (s *Sandbox) wrapPlatform(cmd *exec.Cmd) (*exec.Cmd, error) {
+func (s *Sandbox) wrapPlatform(cmd *exec.Cmd, _ []string) (*exec.Cmd, error) {
 	return cmd, nil
 }

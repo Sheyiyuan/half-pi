@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 // PTYStarter 为 cmd 启动独立伪终端，返回可关闭以解除读写阻塞的主端和并发安全的进程树终止函数。
@@ -70,6 +71,8 @@ type execSession struct {
 	stdout    io.ReadCloser
 	stderr    io.ReadCloser
 	terminate func()
+	cleanup   func()
+	redactor  *security.SecretRedactor
 	killOnce  sync.Once
 	closeOnce sync.Once
 	removed   chan struct{}
@@ -188,6 +191,21 @@ func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*
 	if p.SandboxEscalate {
 		return nil, errSandboxEscalationSession
 	}
+	transientSecrets := TransientSecretsFromContext(ctx)
+	if tty && len(transientSecrets) > 0 {
+		return nil, errSecretTTYForbidden
+	}
+	prepared, err := prepareExecSecrets(transientSecrets)
+	if err != nil {
+		return nil, err
+	}
+	cleanupPrepared := true
+	defer func() {
+		if cleanupPrepared && prepared != nil {
+			prepared.Cleanup()
+		}
+	}()
+
 	m.launchMu.Lock()
 	defer m.launchMu.Unlock()
 
@@ -236,13 +254,23 @@ func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*
 
 	cmd := platformCommand(p.Shell, shellFlag(p.Shell), p.Command)
 	cmd.Dir = p.CWD
-	cmd, err := wrapExecCommand(ctx, cmd, p.SandboxEscalate)
+	var extraRO []string
+	var redactor *security.SecretRedactor
+	var cleanup func()
+	if prepared != nil {
+		prepared.applyEnv(cmd)
+		extraRO = prepared.extraReadOnly
+		redactor = prepared.redactor
+		cleanup = prepared.Cleanup
+	}
+	cmd, err = wrapExecCommand(ctx, cmd, p.SandboxEscalate, extraRO...)
 	if err != nil {
 		return nil, fmt.Errorf("准备沙箱命令: %w", err)
 	}
 	now := time.Now()
 	s := &execSession{
 		id: id, cmd: cmd, tty: tty, started: now, lastUsed: now, users: 1,
+		cleanup: cleanup, redactor: redactor,
 		removed: make(chan struct{}), done: make(chan struct{}), changed: make(chan struct{}),
 		poll: make(chan struct{}, 1), input: make(chan sessionInput),
 		output:   sessionOutput{limit: m.cfg.MaxBufferBytes},
@@ -252,6 +280,7 @@ func (m *SessionManager) launch(ctx context.Context, p commandArgs, tty bool) (*
 	if err := s.start(m.cfg.PTYStarter); err != nil {
 		return nil, fmt.Errorf("启动执行会话: %w", err)
 	}
+	cleanupPrepared = false
 	m.entries[id] = s
 	if m.reaped == nil {
 		m.reaped = make(chan struct{})
@@ -404,6 +433,9 @@ func (s *execSession) snapshot(limit int, compatibilityLimit int64, initial bool
 	}
 	result.Duration = end.Sub(s.started)
 	result.Output, result.Truncated = s.output.drain(limit, compatibilityLimit, initial && !result.Running && !s.tty)
+	if s.redactor != nil {
+		result.Output = s.redactor.RedactString(result.Output)
+	}
 	return result, s.waitErr
 }
 
@@ -586,6 +618,9 @@ func (s *execSession) run() {
 	}
 	s.closeOutput()
 	<-inputStopped
+	if s.cleanup != nil {
+		s.cleanup()
+	}
 
 	s.mu.Lock()
 	s.finished = end

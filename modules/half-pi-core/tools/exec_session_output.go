@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 )
 
 const sessionTruncation = "\n…(truncated)…\n"
@@ -152,25 +154,48 @@ type sessionProgress struct {
 }
 
 func (s *execSession) readOutput(reader io.Reader, stderr bool) {
+	var stream *security.StreamRedactor
+	if s.redactor != nil {
+		stream = s.redactor.NewStream()
+	}
+	writeChunk := func(chunk []byte) {
+		if len(chunk) == 0 {
+			return
+		}
+		s.mu.Lock()
+		s.output.write(chunk, stderr)
+		if s.progress != nil {
+			index, kind := 0, "stdout"
+			if stderr {
+				index, kind = 1, "stderr"
+			}
+			p := s.progress
+			p.pending[index] = emitCommandProgress(p.ctx, kind, append(p.pending[index], chunk...), false)
+		}
+		close(s.changed)
+		s.changed = make(chan struct{})
+		s.mu.Unlock()
+	}
+
 	var data [32 << 10]byte
 	for {
 		n, err := reader.Read(data[:])
 		if n > 0 {
-			s.mu.Lock()
-			s.output.write(data[:n], stderr)
-			if s.progress != nil {
-				index, kind := 0, "stdout"
-				if stderr {
-					index, kind = 1, "stderr"
+			chunk := data[:n]
+			if stream != nil {
+				if redacted := stream.Write(string(chunk)); redacted != "" {
+					writeChunk([]byte(redacted))
 				}
-				p := s.progress
-				p.pending[index] = emitCommandProgress(p.ctx, kind, append(p.pending[index], data[:n]...), false)
+			} else {
+				writeChunk(chunk)
 			}
-			close(s.changed)
-			s.changed = make(chan struct{})
-			s.mu.Unlock()
 		}
 		if err != nil {
+			if stream != nil {
+				if rem := stream.Flush(); rem != "" {
+					writeChunk([]byte(rem))
+				}
+			}
 			return
 		}
 	}

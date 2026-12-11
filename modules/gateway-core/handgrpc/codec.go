@@ -198,18 +198,48 @@ func encodeRun(env protocol.Envelope) (*wire.Run, error) {
 	if len(body.Args) != 0 && !json.Valid(body.Args) {
 		return nil, fmt.Errorf("tool arguments are not valid JSON")
 	}
-	return &wire.Run{RunId: body.RunID, Tool: body.Tool, ArgsJson: body.Args,
-		DeadlineAt: body.DeadlineAt, Approval: body.Approval, Background: body.Background}, nil
+	var secrets []*wire.TransientSecret
+	if len(env.TransientSecrets) > 0 {
+		secrets = make([]*wire.TransientSecret, 0, len(env.TransientSecrets))
+		for _, s := range env.TransientSecrets {
+			secrets = append(secrets, &wire.TransientSecret{
+				EnvName:    s.EnvName,
+				SecretName: s.SecretName,
+				Kind:       s.Kind,
+				Value:      s.Value,
+			})
+		}
+	}
+	return &wire.Run{
+		RunId: body.RunID, Tool: body.Tool, ArgsJson: body.Args,
+		DeadlineAt: body.DeadlineAt, Approval: body.Approval, Background: body.Background,
+		TransientSecrets: secrets,
+	}, nil
 }
 
 func decodeRun(msg *wire.Run) (protocol.Envelope, error) {
 	if args := msg.GetArgsJson(); len(args) != 0 && !json.Valid(args) {
 		return protocol.Envelope{}, fmt.Errorf("tool arguments are not valid JSON")
 	}
-	return newEnvelope(protocol.TypeRPC, "", runPayload{
+	env, err := newEnvelope(protocol.TypeRPC, "", runPayload{
 		RunID: msg.GetRunId(), Tool: msg.GetTool(), Args: msg.GetArgsJson(),
 		DeadlineAt: msg.GetDeadlineAt(), Approval: msg.GetApproval(), Background: msg.GetBackground(),
 	})
+	if err != nil {
+		return protocol.Envelope{}, err
+	}
+	if wireSecrets := msg.GetTransientSecrets(); len(wireSecrets) > 0 {
+		env.TransientSecrets = make([]protocol.TransientSecret, 0, len(wireSecrets))
+		for _, s := range wireSecrets {
+			env.TransientSecrets = append(env.TransientSecrets, protocol.TransientSecret{
+				EnvName:    s.GetEnvName(),
+				SecretName: s.GetSecretName(),
+				Kind:       s.GetKind(),
+				Value:      s.GetValue(),
+			})
+		}
+	}
+	return env, nil
 }
 
 func encodeDeviceInfo(env protocol.Envelope) (*wire.DeviceInfoResult, error) {

@@ -57,14 +57,24 @@ type RPCBackgroundOptions struct {
 	MaxRuntimeMS int64  `json:"max_runtime_ms"`
 }
 
+// TransientSecret 是随单次 RPC 瞬时下发给 Hand 的密钥明文载荷。
+// 该结构仅经由 TLS gRPC 内存通道传递，不进入 JSON 序列化、审计表或审批摘要。
+type TransientSecret struct {
+	EnvName    string `json:"env_name"`
+	SecretName string `json:"secret_name"`
+	Kind       string `json:"kind"`
+	Value      []byte `json:"value"`
+}
+
 // RPC 由 Mind 发送，请求 Hand 执行工具。
 type RPC struct {
-	RunID      string                `json:"run_id"`
-	Tool       string                `json:"tool"`
-	Args       map[string]any        `json:"args"`
-	DeadlineAt int64                 `json:"deadline_at"` // Unix 毫秒
-	Approval   *Approval             `json:"approval,omitempty"`
-	Background *RPCBackgroundOptions `json:"background,omitempty"`
+	RunID            string                `json:"run_id"`
+	Tool             string                `json:"tool"`
+	Args             map[string]any        `json:"args"`
+	DeadlineAt       int64                 `json:"deadline_at"` // Unix 毫秒
+	Approval         *Approval             `json:"approval,omitempty"`
+	Background       *RPCBackgroundOptions `json:"background,omitempty"`
+	TransientSecrets []TransientSecret     `json:"-"`
 }
 
 // RPCAccepted 表示 Hand 已完成本地守门。后台 RPC 的 StartedAt 是持久化排队时间，

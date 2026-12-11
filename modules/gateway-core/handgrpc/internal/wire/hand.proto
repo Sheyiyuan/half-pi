@@ -71,6 +71,13 @@ message Ready {
   string session_id = 1;
 }
 
+message TransientSecret {
+  string env_name = 1;
+  string secret_name = 2;
+  string kind = 3;
+  bytes value = 4;
+}
+
 message Run {
   string run_id = 1;
   string tool = 2;
@@ -79,6 +86,7 @@ message Run {
   int64 deadline_at = 4;
   Approval approval = 5;
   BackgroundOptions background = 6;
+  repeated TransientSecret transient_secrets = 7;
 }
 
 message Approval {

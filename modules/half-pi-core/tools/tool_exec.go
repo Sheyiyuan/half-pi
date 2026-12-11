@@ -24,7 +24,10 @@ const InteractiveExecWarning = "启动交互式终端会话：在 Phase 5 OS 沙
 // DurableTTYError 是持久后台任务与交互终端互斥的错误。
 const DurableTTYError = "durable 后台任务不支持 tty 交互模式"
 
-var errSandboxEscalationSession = errors.New("sandbox_escalate 不支持交互会话或 tty")
+var (
+	errSandboxEscalationSession = errors.New("sandbox_escalate 不支持交互会话或 tty")
+	errSecretTTYForbidden       = errors.New("exec_command 不支持在 tty 交互模式下注入密钥")
+)
 
 // IsTTYCommand 判断命令工具的参数是否请求交互终端。
 func IsTTYCommand(name string, args json.RawMessage) bool {
@@ -57,14 +60,16 @@ func IsSandboxEscalateCommand(name string, args json.RawMessage) (bool, string) 
 }
 
 type commandArgs struct {
-	Command         string  `json:"command"`
-	Timeout         float64 `json:"timeout"`
-	CWD             string  `json:"cwd"`
-	Shell           string  `json:"shell"`
-	TTY             bool    `json:"tty"`
-	YieldTimeMs     int64   `json:"yield_time_ms"`
-	SandboxEscalate bool    `json:"sandbox_escalate"`
-	Justification   string  `json:"justification"`
+	Command         string            `json:"command"`
+	Timeout         float64           `json:"timeout"`
+	CWD             string            `json:"cwd"`
+	Shell           string            `json:"shell"`
+	TTY             bool              `json:"tty"`
+	YieldTimeMs     int64             `json:"yield_time_ms"`
+	SandboxEscalate bool              `json:"sandbox_escalate"`
+	Justification   string            `json:"justification"`
+	Secrets         map[string]string `json:"secrets,omitempty"`
+	SecretFiles     map[string]string `json:"secret_files,omitempty"`
 }
 
 func commandTool(name, fixedShell string) executor.Tool {
@@ -83,6 +88,8 @@ func commandTool(name, fixedShell string) executor.Tool {
 		executor.PropertySchema{Name: "yield_time_ms", Type: "integer", Description: "普通命令同步等待毫秒数（默认 10000，范围 250–30000）；仍在运行时返回 session_id 供 write_stdin 使用", Review: executor.ReviewInclude},
 		executor.PropertySchema{Name: "sandbox_escalate", Type: "boolean", Description: "请求单次跳过 OS 沙箱执行命令（必须提供 justification 并经过显式批准；关闭 stdin，前台等待退出）", Review: executor.ReviewInclude},
 		executor.PropertySchema{Name: "justification", Type: "string", Description: "请求 sandbox_escalate 时的提权理由说明", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "secrets", Type: "object", Description: "注入到子进程环境变量的密钥句柄映射（env_name -> vault:<name>）", Review: executor.ReviewInclude},
+		executor.PropertySchema{Name: "secret_files", Type: "object", Description: "落盘为 0600 临时文件并将路径写入环境变量的密钥句柄映射（env_name -> vault:<name>）", Review: executor.ReviewInclude},
 	)
 	check := func(args json.RawMessage, checkPolicy func(string) (security.Decision, string)) (executor.Decision, string) {
 		// shell 和 cwd 由实际执行节点校验，Mind 的平台与目录可能不同。
@@ -94,6 +101,9 @@ func commandTool(name, fixedShell string) executor.Tool {
 			return executor.DecisionDeny, "command cannot be empty"
 		}
 		if err := checkEscalationArgs(p); err != nil {
+			return executor.DecisionDeny, err.Error()
+		}
+		if err := validateSecretArgs(p); err != nil {
 			return executor.DecisionDeny, err.Error()
 		}
 		decision, reason := checkPolicy(p.Command)
@@ -143,6 +153,9 @@ func validateCommandArgs(p *commandArgs, fixedShell string) error {
 	if err := checkEscalationArgs(*p); err != nil {
 		return err
 	}
+	if err := validateSecretArgs(*p); err != nil {
+		return err
+	}
 	if fixedShell != "" {
 		p.Shell = fixedShell
 	}
@@ -177,6 +190,35 @@ func checkEscalationArgs(p commandArgs) error {
 	return nil
 }
 
+func validateSecretArgs(p commandArgs) error {
+	if len(p.Secrets) == 0 && len(p.SecretFiles) == 0 {
+		return nil
+	}
+	if p.TTY {
+		return errSecretTTYForbidden
+	}
+	for envName, handle := range p.Secrets {
+		if err := security.ValidateSecretEnvName(envName); err != nil {
+			return err
+		}
+		if _, err := security.ValidateSecretHandle(handle); err != nil {
+			return err
+		}
+	}
+	for envName, handle := range p.SecretFiles {
+		if err := security.ValidateSecretEnvName(envName); err != nil {
+			return err
+		}
+		if _, err := security.ValidateSecretHandle(handle); err != nil {
+			return err
+		}
+		if _, dup := p.Secrets[envName]; dup {
+			return fmt.Errorf("duplicate secret env name %q across secrets and secret_files", envName)
+		}
+	}
+	return nil
+}
+
 func execYieldMillis(value int64) time.Duration {
 	if value == 0 {
 		return 0
@@ -193,6 +235,10 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 	if background && p.TTY {
 		return &executor.ToolResult{Error: DurableTTYError}
 	}
+	transientSecrets := TransientSecretsFromContext(ctx)
+	if p.TTY && len(transientSecrets) > 0 {
+		return &executor.ToolResult{Error: errSecretTTYForbidden.Error()}
+	}
 	legacyTimeout := p.Timeout > 0 && p.YieldTimeMs == 0 && !p.TTY
 	if !background && !legacyTimeout && !p.SandboxEscalate {
 		session, err := SessionManagerFromContext(ctx).startCommand(ctx, p, p.TTY, execYieldMillis(p.YieldTimeMs))
@@ -207,15 +253,32 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 		defer cancel()
 	}
 
+	prepared, err := prepareExecSecrets(transientSecrets)
+	if err != nil {
+		return &executor.ToolResult{Error: fmt.Sprintf("准备执行密钥失败: %v", err)}
+	}
+	defer prepared.Cleanup()
+
 	cmd := platformCommand(p.Shell, shellFlag(p.Shell), p.Command)
 	cmd.Dir = p.CWD
+	var extraRO []string
+	var redactor *security.SecretRedactor
+	if prepared != nil {
+		prepared.applyEnv(cmd)
+		extraRO = prepared.extraReadOnly
+		redactor = prepared.redactor
+	}
 	// 保持 Stdin 为 nil，子进程从空设备读取，且不进入 SessionManager。
-	cmd, err = wrapExecCommand(ctx, cmd, p.SandboxEscalate)
+	cmd, err = wrapExecCommand(ctx, cmd, p.SandboxEscalate, extraRO...)
 	if err != nil {
 		return &executor.ToolResult{Error: fmt.Sprintf("准备沙箱命令失败: %v", err)}
 	}
 	stdout := commandOutput{ctx: ctx, kind: "stdout"}
 	stderr := commandOutput{ctx: ctx, kind: "stderr"}
+	if redactor != nil {
+		stdout.redactor = redactor.NewStream()
+		stderr.redactor = redactor.NewStream()
+	}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 
 	err = runCommand(ctx, cmd)
@@ -226,11 +289,17 @@ func executeCommand(ctx context.Context, args json.RawMessage, fixedShell string
 		if stderr.Len() > 0 {
 			msg += "\n" + strings.TrimSpace(stderr.String())
 		}
+		if redactor != nil {
+			msg = redactor.RedactString(msg)
+		}
 		return &executor.ToolResult{Error: msg}
 	}
 	output := strings.TrimSpace(stdout.String())
 	if stderr.Len() > 0 {
 		output = strings.TrimSpace(output + "\n" + stderr.String())
+	}
+	if redactor != nil {
+		output = redactor.RedactString(output)
 	}
 	return &executor.ToolResult{Success: true, Output: output}
 }

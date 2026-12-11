@@ -104,12 +104,12 @@ func newPlatformSandbox(ctx context.Context, cfg Config) (*Sandbox, error) {
 	}, nil
 }
 
-func (s *Sandbox) wrapPlatform(cmd *exec.Cmd) (*exec.Cmd, error) {
+func (s *Sandbox) wrapPlatform(cmd *exec.Cmd, extraReadOnly []string) (*exec.Cmd, error) {
 	argv := commandArgv(cmd)
 	if len(argv) == 0 {
 		return nil, fmt.Errorf("sandbox wrap: command has no executable")
 	}
-	profile, err := s.buildSeatbeltProfile()
+	profile, err := s.buildSeatbeltProfile(extraReadOnly...)
 	if err != nil {
 		return nil, err
 	}
