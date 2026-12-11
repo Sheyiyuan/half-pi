@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -60,22 +61,17 @@ func readFileExecute(ctx context.Context, args json.RawMessage) *executor.ToolRe
 		return &executor.ToolResult{Success: true, Output: ReadWorkspaceInstructions(".")}
 	}
 	path := canonicalFilePath(p.Path)
-	info, err := os.Stat(path)
+	file, info, err := openRegularFile(path)
 	if err != nil {
+		if errors.Is(err, errNotRegularFile) {
+			return &executor.ToolResult{Error: "read_file 仅支持普通文件"}
+		}
+		if errors.Is(err, errFileChanged) {
+			return &executor.ToolResult{Error: "文件在读取期间发生变化，请重试"}
+		}
 		return &executor.ToolResult{Error: fmt.Sprintf("读取文件失败: %v", err)}
 	}
-	if !info.Mode().IsRegular() {
-		return &executor.ToolResult{Error: "read_file 仅支持普通文件"}
-	}
-	file, err := os.Open(path)
-	if err != nil {
-		return &executor.ToolResult{Error: fmt.Sprintf("打开文件失败: %v", err)}
-	}
 	defer file.Close()
-	info, err = file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return &executor.ToolResult{Error: "无法确认已打开文件为普通文件"}
-	}
 
 	reader := bufio.NewReaderSize(file, binaryProbeBytes)
 	sample, err := reader.Peek(binaryProbeBytes)

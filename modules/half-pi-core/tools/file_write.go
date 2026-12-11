@@ -69,18 +69,17 @@ func readWriteSnapshot(path, expected string, requireAbsent bool) (writeSnapshot
 }
 
 func readWriteBytes(path string) ([]byte, os.FileInfo, error) {
-	file, err := os.Open(path)
+	file, info, err := openRegularFile(path)
 	if err != nil {
+		if errors.Is(err, errNotRegularFile) {
+			return nil, nil, fmt.Errorf("仅支持写入普通文件")
+		}
+		if errors.Is(err, errFileChanged) {
+			return nil, nil, errFileChanged
+		}
 		return nil, nil, fmt.Errorf("打开写入目标: %w", err)
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return nil, nil, fmt.Errorf("检查写入目标: %w", err)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, nil, fmt.Errorf("仅支持写入普通文件")
-	}
 	data, err := io.ReadAll(io.LimitReader(file, MaxObservationHashBytes+1))
 	if err != nil {
 		return nil, nil, fmt.Errorf("读取写入目标: %w", err)
