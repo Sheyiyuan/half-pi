@@ -19,6 +19,10 @@ type handAuthorizer struct {
 }
 
 func (a *handAuthorizer) Authorize(ctx context.Context, frozen executor.FrozenInvocation) executor.Authorization {
+	if len(a.rpc.TransientSecrets) > 0 && frozen.Tool != "exec_command" {
+		a.rejection = protocol.RejectInvalidRequest
+		return handDeny("transient secrets are only supported on exec_command", string(a.rejection))
+	}
 	if code := a.hand.toolPermissionRejection(frozen.Tool); code != "" {
 		a.rejection = code
 		return handDeny("tool is not allowed by Hand policy", string(code))

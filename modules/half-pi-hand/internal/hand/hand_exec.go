@@ -11,6 +11,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-hand/internal/taskmanager"
 )
@@ -30,6 +31,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 	now := time.Now()
+	defer zeroRPCTransientSecrets(&rpc)
 	if err := protocol.ValidateRPC(rpc, now); err != nil {
 		code := protocol.RejectInvalidRequest
 		if rpc.DeadlineAt > 0 && rpc.DeadlineAt <= now.UnixMilli() {
@@ -38,6 +40,11 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		h.rejectRPC(rpc.RunID, code, err.Error())
 		return
 	}
+	if len(rpc.TransientSecrets) > 0 && rpc.Tool != "exec_command" {
+		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, "transient secrets are only supported on exec_command")
+		return
+	}
+	toolSecrets := cloneTransientSecrets(rpc.TransientSecrets)
 	transfer, err := takeArtifactTransfer(&rpc)
 	if err != nil {
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
@@ -64,6 +71,7 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		Timeout: timeout, Background: background,
 	})
 	if prepared == nil {
+		zeroToolTransientSecrets(toolSecrets)
 		code := authorizer.rejection
 		if code == "" {
 			code = runtimeRejectCode(terminal.ErrorCode)
@@ -72,9 +80,10 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 		return
 	}
 	if rpc.Background != nil {
-		h.handleBackgroundRPC(rpc, prepared)
+		h.handleBackgroundRPC(rpc, prepared, toolSecrets)
 		return
 	}
+	defer zeroToolTransientSecrets(toolSecrets)
 
 	execCtx, cancel := context.WithDeadline(ctx, time.UnixMilli(rpc.DeadlineAt))
 	accepted, err := h.acceptTask(rpc.RunID, rpc.Tool, cancel)
@@ -110,6 +119,9 @@ func (h *Hand) handleRPC(ctx context.Context, env protocol.Envelope) {
 	}
 	execCtx = tools.WithSessionManager(execCtx, h.sessions)
 	execCtx = h.bindSandboxContext(execCtx, rpc, args)
+	if len(toolSecrets) > 0 {
+		execCtx = tools.WithTransientSecrets(execCtx, toolSecrets)
+	}
 	if transfer != nil {
 		switch rpc.Tool {
 		case "publish_file":
@@ -171,26 +183,33 @@ func (h *Hand) rejectApproval(runID string, err error) {
 	h.rejectRPC(runID, code, err.Error())
 }
 
-func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.PreparedExecution) {
+func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.PreparedExecution, toolSecrets []tools.TransientSecret) {
 	if h.taskManager == nil {
+		zeroToolTransientSecrets(toolSecrets)
 		h.rejectRPC(rpc.RunID, protocol.RejectInternalError, "background task manager is unavailable")
 		return
 	}
 	digest, err := protocol.RPCApprovalDigest(rpc, h.nodeID())
 	if err != nil {
+		zeroToolTransientSecrets(toolSecrets)
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, err.Error())
 		return
 	}
 	args, err := json.Marshal(rpc.Args)
 	if err != nil {
+		zeroToolTransientSecrets(toolSecrets)
 		h.rejectRPC(rpc.RunID, protocol.RejectInvalidRequest, fmt.Sprintf("marshal args: %v", err))
 		return
 	}
 	task, created, err := h.taskManager.Start(rpc, digest, func(ctx context.Context, progress executor.ProgressFunc) *executor.ToolResult {
+		defer zeroToolTransientSecrets(toolSecrets)
 		if supportsProgress(rpc.Tool) {
 			ctx = executor.WithProgress(ctx, progress)
 		}
 		ctx = h.bindSandboxContext(ctx, rpc, args)
+		if len(toolSecrets) > 0 {
+			ctx = tools.WithTransientSecrets(ctx, toolSecrets)
+		}
 		result := prepared.Execute(ctx)
 		toolResult := &executor.ToolResult{Data: result.Data, Blocks: append([]executor.ResultBlock(nil), result.Blocks...)}
 		if result.ExecutionOutcome == executor.ExecutionSucceeded && result.DeliveryOutcome == corelifecycle.OutcomeSucceeded {
@@ -201,6 +220,7 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 		return toolResult
 	})
 	if err != nil {
+		zeroToolTransientSecrets(toolSecrets)
 		prepared.Abort(context.Background(), "background_admission_failed")
 		code := protocol.RejectInternalError
 		if errors.Is(err, taskmanager.ErrConflictingDuplicate) {
@@ -210,6 +230,7 @@ func (h *Hand) handleBackgroundRPC(rpc protocol.RPC, prepared *executor.Prepared
 		return
 	}
 	if !created {
+		zeroToolTransientSecrets(toolSecrets)
 		prepared.Abort(context.Background(), "duplicate_background_replay")
 	}
 	// Background acceptance is durable queued admission; CreatedAt is the persisted admission time.
@@ -337,6 +358,42 @@ func (h *Hand) toolPermissionRejection(name string) protocol.RejectCode {
 		}
 	}
 	return protocol.RejectAllowToolsMiss
+}
+
+func cloneTransientSecrets(in []protocol.TransientSecret) []tools.TransientSecret {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]tools.TransientSecret, 0, len(in))
+	for _, s := range in {
+		val := make([]byte, len(s.Value))
+		copy(val, s.Value)
+		out = append(out, tools.TransientSecret{
+			EnvName:    s.EnvName,
+			SecretName: s.SecretName,
+			Kind:       s.Kind,
+			Value:      val,
+		})
+	}
+	return out
+}
+
+func zeroRPCTransientSecrets(rpc *protocol.RPC) {
+	if rpc == nil {
+		return
+	}
+	for i := range rpc.TransientSecrets {
+		security.ZeroBytes(rpc.TransientSecrets[i].Value)
+		rpc.TransientSecrets[i].Value = nil
+	}
+	rpc.TransientSecrets = nil
+}
+
+func zeroToolTransientSecrets(secrets []tools.TransientSecret) {
+	for i := range secrets {
+		security.ZeroBytes(secrets[i].Value)
+		secrets[i].Value = nil
+	}
 }
 
 func (h *Hand) checkToolAllowed(name string) bool {
