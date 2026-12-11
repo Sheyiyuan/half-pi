@@ -152,9 +152,13 @@ func TestEncryptedFaceTaskCancelReconcilesStructuredTerminal(t *testing.T) {
 	serverURL := startGatewayWireServer(t, fixture)
 	hand := connectWireHand(t, serverURL, handCredential.Label, handCredential.Token, handCredential.ApplicationKey)
 	face := connectWireFace(t, serverURL, faceCredential.Label, faceCredential.Token, faceCredential.ApplicationKey)
+	handPeer := fixture.hub.PeerByType(hub.PeerHand, handCredential.Label)
+	if handPeer == nil {
+		t.Fatal("expected connected Hand peer")
+	}
 	if err := fixture.tasks.CreateStartSnapshot(remoteexec.Task{
 		TaskID: "task-wire-cancel", SessionID: conversationID, HandID: handCredential.Label,
-		Tool: "exec_command", ArgsDigest: "sha256:task-wire",
+		HandPrincipalID: handPeer.PrincipalID, Tool: "exec_command", ArgsDigest: "sha256:task-wire",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -235,9 +239,13 @@ func TestEncryptedFaceTaskCancelReportsHandFailure(t *testing.T) {
 	serverURL := startGatewayWireServer(t, fixture)
 	hand := connectWireHand(t, serverURL, handCredential.Label, handCredential.Token, handCredential.ApplicationKey)
 	face := connectWireFace(t, serverURL, faceCredential.Label, faceCredential.Token, faceCredential.ApplicationKey)
+	handPeer := fixture.hub.PeerByType(hub.PeerHand, handCredential.Label)
+	if handPeer == nil {
+		t.Fatal("expected connected Hand peer")
+	}
 	if err := fixture.tasks.CreateStartSnapshot(remoteexec.Task{
 		TaskID: "task-wire-cancel-failed", SessionID: conversationID, HandID: handCredential.Label,
-		Tool: "exec_command", ArgsDigest: "sha256:task-wire-failed",
+		HandPrincipalID: handPeer.PrincipalID, Tool: "exec_command", ArgsDigest: "sha256:task-wire-failed",
 	}); err != nil {
 		t.Fatal(err)
 	}

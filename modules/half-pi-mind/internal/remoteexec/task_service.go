@@ -19,6 +19,7 @@ type Task struct {
 	TaskID          string                  `json:"task_id"`
 	SessionID       string                  `json:"session_id"`
 	HandID          string                  `json:"hand_id"`
+	HandPrincipalID string                  `json:"-"`
 	Tool            string                  `json:"tool"`
 	ArgsDigest      string                  `json:"-"`
 	WorkspaceDigest string                  `json:"-"`
@@ -67,6 +68,8 @@ var (
 	ErrTaskNotOwned = fmt.Errorf("task is not owned by current session")
 	// ErrHandOffline 表示任务所属 Hand 当前离线。
 	ErrHandOffline = fmt.Errorf("task Hand is offline")
+	// ErrHandPrincipalMismatch 表示在线 Hand 的主体身份与任务创建时的主体不匹配或无法验证。
+	ErrHandPrincipalMismatch = errors.New("task Hand principal mismatch")
 	// ErrTaskCancelUnconfirmed 表示取消结果尚未由 Hand 持久状态确认。
 	ErrTaskCancelUnconfirmed = errors.New("task cancellation is unconfirmed")
 	// ErrTaskResultUnavailable 表示任务尚未终结或 Hand 未保留结构化结果。
@@ -229,9 +232,9 @@ func (s *TaskService) Get(ctx context.Context, sessionID, taskID string) (Task, 
 		_, _ = s.markStale(task)
 		return Task{}, err
 	}
-	peer, err := s.evidencePeer(ctx, task.HandID)
+	peer, err := s.evidencePeer(ctx, task)
 	if err != nil {
-		if errors.Is(err, ErrDeviceConnectionChanged) {
+		if errors.Is(err, ErrDeviceConnectionChanged) || errors.Is(err, ErrHandPrincipalMismatch) {
 			return Task{}, err
 		}
 		return s.markStale(task)
@@ -249,6 +252,9 @@ func (s *TaskService) refresh(ctx context.Context, peer *hub.Peer, task Task) (T
 }
 
 func (s *TaskService) queryStatus(ctx context.Context, peer *hub.Peer, task Task) (Task, error) {
+	if err := verifyTaskPeer(task, peer); err != nil {
+		return Task{}, err
+	}
 	reqID := protocol.MustNewMsgID()
 	env, err := s.call(ctx, peer, reqID, protocol.TypeTaskStatusReq, protocol.TaskStatusReq{ID: reqID, TaskID: task.TaskID})
 	if err != nil {
@@ -296,8 +302,11 @@ func (s *TaskService) notify(task Task) {
 func (s *TaskService) List(sessionID string) ([]Task, error) {
 	tasks, err := s.store.ListRemoteTasksBySession(sessionID)
 	for index, task := range tasks {
-		if !task.ConfirmedTerminal() && s.hub.PeerByType(hub.PeerHand, task.HandID) == nil {
-			tasks[index].Stale = true
+		if !task.ConfirmedTerminal() {
+			peer := s.hub.PeerByType(hub.PeerHand, task.HandID)
+			if peer == nil || verifyTaskPeer(task, peer) != nil {
+				tasks[index].Stale = true
+			}
 		}
 	}
 	return tasks, err
@@ -326,7 +335,7 @@ func (s *TaskService) readLog(ctx context.Context, sessionID, taskID string, off
 	if err := protocol.ValidateTaskLogReq(req); err != nil {
 		return protocol.TaskLogResp{}, err
 	}
-	peer, err := s.evidencePeer(ctx, task.HandID)
+	peer, err := s.evidencePeer(ctx, task)
 	if err != nil {
 		return protocol.TaskLogResp{}, err
 	}
@@ -356,7 +365,7 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 	if task.TerminalSource == TaskObservationNotAdmitted {
 		return protocol.TaskResultResp{}, ErrTaskResultUnavailable
 	}
-	peer, err := s.evidencePeer(ctx, task.HandID)
+	peer, err := s.evidencePeer(ctx, task)
 	if err != nil {
 		return protocol.TaskResultResp{}, err
 	}
@@ -367,7 +376,7 @@ func (s *TaskService) Result(ctx context.Context, sessionID, taskID string) (pro
 		}
 		task, err = s.authorized(taskID, sessionID)
 		if err == nil && (task.Stale || !task.ConfirmedTerminal()) {
-			peer, err = s.evidencePeer(ctx, task.HandID)
+			peer, err = s.evidencePeer(ctx, task)
 			if err == nil {
 				task, err = s.refresh(ctx, peer, task)
 			}
@@ -412,7 +421,7 @@ func (s *TaskService) Cancel(ctx context.Context, sessionID, taskID, reason stri
 	}
 	reqID := protocol.MustNewMsgID()
 	req := protocol.TaskCancel{ID: reqID, TaskID: taskID, Reason: reason}
-	peer, err := s.currentPeer(task.HandID)
+	peer, err := s.taskPeer(task)
 	if err != nil {
 		return protocol.TaskCancelResult{}, s.cancelUnconfirmed(task, err)
 	}
@@ -509,12 +518,39 @@ func (s *TaskService) currentPeer(handID string) (*hub.Peer, error) {
 	return peer, nil
 }
 
-func (s *TaskService) evidencePeer(ctx context.Context, handID string) (*hub.Peer, error) {
-	peer, err := s.currentPeer(handID)
+func verifyTaskPeer(task Task, peer *hub.Peer) error {
+	if peer == nil || peer.Type != hub.PeerHand || peer.ID != task.HandID {
+		return fmt.Errorf("%w: %q", ErrHandOffline, task.HandID)
+	}
+	if task.HandPrincipalID == "" || peer.PrincipalID == "" || peer.PrincipalID != task.HandPrincipalID {
+		return fmt.Errorf("%w: hand %q", ErrHandPrincipalMismatch, task.HandID)
+	}
+	return nil
+}
+
+func (s *TaskService) taskPeer(task Task) (*hub.Peer, error) {
+	peer, err := s.currentPeer(task.HandID)
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyTaskPeer(task, peer); err != nil {
+		return nil, err
+	}
+	return peer, nil
+}
+
+func (s *TaskService) evidencePeer(ctx context.Context, task Task) (*hub.Peer, error) {
+	peer, err := s.taskPeer(task)
+	if err != nil {
+		if bound, _ := ctx.Value(taskEvidenceBindingKey{}).(*hub.Peer); bound != nil && errors.Is(err, ErrHandOffline) {
+			return nil, ErrDeviceConnectionChanged
+		}
+		return nil, err
+	}
 	if bound, _ := ctx.Value(taskEvidenceBindingKey{}).(*hub.Peer); bound != nil && bound != peer {
 		return nil, ErrDeviceConnectionChanged
 	}
-	return peer, err
+	return peer, nil
 }
 
 func (s *TaskService) call(ctx context.Context, peer *hub.Peer, reqID, typ string, payload any) (protocol.Envelope, error) {

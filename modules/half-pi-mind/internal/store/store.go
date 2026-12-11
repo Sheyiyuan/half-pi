@@ -266,6 +266,7 @@ func (s *Store) migrate() error {
 			task_id TEXT PRIMARY KEY,
 			session_id TEXT NOT NULL,
 			hand_id TEXT NOT NULL,
+			hand_principal_id TEXT NOT NULL DEFAULT '',
 			tool TEXT NOT NULL,
 			args_digest TEXT NOT NULL,
 			detail_mode TEXT NOT NULL DEFAULT 'summary',
@@ -545,7 +546,7 @@ func (s *Store) migrate() error {
 	if err := s.addColumnIfNotExists("remote_tasks", "terminal_source", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("migrate remote task terminal source: %w", err)
 	}
-	for _, column := range []string{"workspace_digest", "contract_digest"} {
+	for _, column := range []string{"hand_principal_id", "workspace_digest", "contract_digest"} {
 		if err := s.addColumnIfNotExists("remote_tasks", column, "TEXT NOT NULL DEFAULT ''"); err != nil {
 			return fmt.Errorf("migrate remote task provenance %s: %w", column, err)
 		}

@@ -161,6 +161,9 @@ func (d delegationEvidence) source(ctx context.Context, record delegation.Record
 
 func (d delegationEvidence) bind(ctx context.Context, record delegation.Record, task remoteexec.Task) (remoteexec.DeviceToolBinding, error) {
 	peer, _ := ctx.Value(delegationPeerKey{}).(*hub.Peer)
+	if peer == nil || task.HandPrincipalID == "" || peer.PrincipalID == "" || peer.PrincipalID != task.HandPrincipalID {
+		return remoteexec.DeviceToolBinding{}, delegation.ErrDeviceChanged
+	}
 	binding, advertised, err := d.authority.BindDeviceTool(ctx, peer, task.Tool)
 	if err != nil {
 		return remoteexec.DeviceToolBinding{}, delegationDeviceError(ctx, err)
@@ -276,7 +279,7 @@ func delegationDeviceError(ctx context.Context, err error) error {
 	switch {
 	case ctx.Err() != nil:
 		return ctx.Err()
-	case errors.Is(err, remoteexec.ErrDeviceConnectionChanged), errors.Is(err, remoteexec.ErrDeviceWorkspaceChanged), errors.Is(err, remoteexec.ErrDeviceContractChanged):
+	case errors.Is(err, remoteexec.ErrDeviceConnectionChanged), errors.Is(err, remoteexec.ErrDeviceWorkspaceChanged), errors.Is(err, remoteexec.ErrDeviceContractChanged), errors.Is(err, remoteexec.ErrHandPrincipalMismatch):
 		return delegation.ErrDeviceChanged
 	case errors.Is(err, remoteexec.ErrHandOffline), errors.Is(err, remoteexec.ErrDeviceInfoUnavailable):
 		return delegation.ErrDeviceUnavailable

@@ -54,10 +54,18 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	}
 	// 1. 确定目标 Hand
 	handID := params.HandID
-	if handID == "" && params.Tool == "write_stdin" {
+	var boundPeer *hub.Peer
+	if params.Tool == "write_stdin" {
 		if sid, _ := params.Args["session_id"].(string); sid != "" {
-			if owner, ok := bridge.LookupExecSession(sid); ok {
-				handID = owner
+			owner, sessionPeer, bound, err := bridge.ResolveExecSession(sid, handID)
+			if err != nil {
+				return &executor.ToolResult{Error: err.Error()}
+			}
+			if bound {
+				if handID == "" {
+					handID = owner
+				}
+				boundPeer = sessionPeer
 			}
 		}
 	}
@@ -70,7 +78,14 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 
 	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
 	if peer == nil || peer.Type != hub.PeerHand {
+		if boundPeer != nil {
+			bridge.InvalidateExecSessionsForPeer(boundPeer)
+		}
 		return deviceCallFailure(remoteexec.ErrHandOffline)
+	}
+	if boundPeer != nil && peer != boundPeer {
+		bridge.InvalidateExecSessionsForPeer(boundPeer)
+		return &executor.ToolResult{Error: fmt.Sprintf("exec session 所属 Hand %q 连接已变化，已拒绝发送输入", handID)}
 	}
 	if step.DelegationID != "" && (peer.Info == nil || corelifecycle.HashString(peer.Info.WorkDir) != step.WorkspaceDigest) {
 		return deviceCallFailure(remoteexec.ErrDeviceWorkspaceChanged)
@@ -315,7 +330,10 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	}
 	var createErr error
 	if params.Background && !blocked {
-		task := remoteexec.Task{DetailMode: detailMode}
+		task := remoteexec.Task{
+			HandPrincipalID: peer.PrincipalID,
+			DetailMode:      detailMode,
+		}
 		if advertised != nil && knownContract {
 			task.WorkspaceDigest, task.ContractDigest = binding.Digests()
 		}
@@ -439,12 +457,14 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		case "exec_command":
 			if result.Success {
 				if sid := extractRunningExecSessionID(result.Output); sid != "" {
-					bridge.RecordExecSession(sid, handID)
+					bridge.RecordExecSessionForPeer(sid, peer)
 				}
 			}
 		case "write_stdin":
 			if sid, _ := params.Args["session_id"].(string); sid != "" {
-				if !result.Success || !strings.Contains(result.Output, "running=true") {
+				if !result.Success && bridge.Hub.PeerByType(hub.PeerHand, handID) != peer {
+					bridge.InvalidateExecSessionsForPeer(peer)
+				} else if !result.Success || !strings.Contains(result.Output, "running=true") {
 					bridge.ForgetExecSession(sid)
 				}
 			}

@@ -23,8 +23,8 @@ func insertRemoteTask(db interface {
 		task.DetailMode = protocol.FaceDetailModeSummary
 	}
 	_, err := db.Exec(`INSERT INTO remote_tasks
-		(task_id, session_id, hand_id, tool, args_digest, detail_mode, status, created_at, started_at, finished_at, updated_at, log_bytes, truncated, stale, error, workspace_digest, contract_digest)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, task.TaskID, task.SessionID, task.HandID,
+		(task_id, session_id, hand_id, hand_principal_id, tool, args_digest, detail_mode, status, created_at, started_at, finished_at, updated_at, log_bytes, truncated, stale, error, workspace_digest, contract_digest)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, task.TaskID, task.SessionID, task.HandID, task.HandPrincipalID,
 		task.Tool, task.ArgsDigest, task.DetailMode, task.Status, millis(task.CreatedAt), millis(task.StartedAt), millis(task.FinishedAt),
 		millis(task.UpdatedAt), task.LogBytes, task.Truncated, task.Stale, task.Error, task.WorkspaceDigest, task.ContractDigest)
 	if err != nil {
@@ -61,7 +61,7 @@ func (s *Store) CommitRemoteTask(ctx context.Context, task remoteexec.Task, obse
 	if err != nil {
 		return remoteexec.Task{}, fmt.Errorf("read remote task before commit: %w", err)
 	}
-	if current.SessionID != task.SessionID || current.HandID != task.HandID || current.Tool != task.Tool {
+	if current.SessionID != task.SessionID || current.HandID != task.HandID || current.HandPrincipalID != task.HandPrincipalID || current.Tool != task.Tool {
 		return remoteexec.Task{}, fmt.Errorf("remote task %q identity changed", task.TaskID)
 	}
 	next, err := mergeRemoteTask(current, task, observation)
@@ -150,6 +150,7 @@ func mergeRemoteTask(current, next remoteexec.Task, observation remoteexec.TaskO
 		}
 	}
 	next.CreatedAt, next.DetailMode, next.ArgsDigest = current.CreatedAt, current.DetailMode, current.ArgsDigest
+	next.HandPrincipalID = current.HandPrincipalID
 	next.WorkspaceDigest, next.ContractDigest = current.WorkspaceDigest, current.ContractDigest
 	next.TerminalSource = current.TerminalSource
 	if !current.ConfirmedTerminal() && next.ConfirmedTerminal() {
@@ -258,13 +259,13 @@ func (s *Store) RecoverRemoteTasks() (int, error) {
 	return int(n), err
 }
 
-const remoteTaskSelect = `SELECT task_id, session_id, hand_id, tool, args_digest, detail_mode, status, created_at,
+const remoteTaskSelect = `SELECT task_id, session_id, hand_id, hand_principal_id, tool, args_digest, detail_mode, status, created_at,
 	started_at, finished_at, updated_at, log_bytes, truncated, stale, error, terminal_source, workspace_digest, contract_digest FROM remote_tasks`
 
 func scanRemoteTask(row scanner) (remoteexec.Task, error) {
 	var task remoteexec.Task
 	var created, started, finished, updated int64
-	err := row.Scan(&task.TaskID, &task.SessionID, &task.HandID, &task.Tool, &task.ArgsDigest, &task.DetailMode, &task.Status,
+	err := row.Scan(&task.TaskID, &task.SessionID, &task.HandID, &task.HandPrincipalID, &task.Tool, &task.ArgsDigest, &task.DetailMode, &task.Status,
 		&created, &started, &finished, &updated, &task.LogBytes, &task.Truncated, &task.Stale, &task.Error, &task.TerminalSource,
 		&task.WorkspaceDigest, &task.ContractDigest)
 	if err != nil {

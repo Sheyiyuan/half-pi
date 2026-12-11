@@ -129,10 +129,10 @@ func TestTaskServiceCancelValidatesHandTerminalState(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			const taskID, sessionID, handID = "task-1", "session-a", "cancel-hand"
-			authority, hand, _ := newCancelAuthority(t, handID, NewRegistry())
+			authority, hand, peer := newCancelAuthority(t, handID, NewRegistry())
 			started := time.Now().Add(-time.Second)
 			store := &memoryTaskStore{tasks: map[string]Task{taskID: {
-				TaskID: taskID, SessionID: sessionID, HandID: handID, Tool: "tool", Status: protocol.TaskRunning,
+				TaskID: taskID, SessionID: sessionID, HandID: handID, HandPrincipalID: peer.PrincipalID, Tool: "tool", Status: protocol.TaskRunning,
 				CreatedAt: started, StartedAt: started, UpdatedAt: started,
 			}}}
 			service := NewTaskService(authority, store)

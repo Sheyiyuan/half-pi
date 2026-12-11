@@ -29,9 +29,9 @@ type TaskReconcileCandidate struct {
 
 // TaskReconcileStore 针对已知未确认任务查询和记录对账时间。
 type TaskReconcileStore interface {
-	NextTaskReconciliation(context.Context, string) (TaskReconcileCandidate, bool, error)
-	ScheduleTaskReconciliation(context.Context, string, string, time.Time, int) error
-	WakeTaskReconciliations(context.Context, string, time.Time) error
+	NextTaskReconciliation(context.Context, string, string) (TaskReconcileCandidate, bool, error)
+	ScheduleTaskReconciliation(context.Context, string, string, string, time.Time, int) error
+	WakeTaskReconciliations(context.Context, string, string, time.Time) error
 }
 
 // TaskReconciler 有界并行地与在线 Hand 对账，不发起工具执行。
@@ -93,9 +93,9 @@ func (r *TaskReconciler) Run(ctx context.Context) {
 		case handID := <-finished:
 			delete(running, handID)
 		case peer := <-r.wakes:
-			if r.tasks.hub.PeerByType(hub.PeerHand, peer.ID) == peer {
+			if peer.PrincipalID != "" && r.tasks.hub.PeerByType(hub.PeerHand, peer.ID) == peer {
 				wakeCtx, cancel := context.WithTimeout(ctx, r.timeout)
-				err := r.store.WakeTaskReconciliations(wakeCtx, peer.ID, time.Now())
+				err := r.store.WakeTaskReconciliations(wakeCtx, peer.ID, peer.PrincipalID, time.Now())
 				cancel()
 				r.observeError(ctx, err)
 			}
@@ -119,11 +119,11 @@ func (r *TaskReconciler) dispatch(ctx context.Context, lastHand string, running 
 		}
 		peer := peers[(start+offset)%len(peers)]
 		lastHand = peer.ID
-		if running[peer.ID] {
+		if running[peer.ID] || peer.PrincipalID == "" {
 			continue
 		}
 		scanCtx, cancel := context.WithTimeout(ctx, r.timeout)
-		candidate, ok, err := r.store.NextTaskReconciliation(scanCtx, peer.ID)
+		candidate, ok, err := r.store.NextTaskReconciliation(scanCtx, peer.ID, peer.PrincipalID)
 		cancel()
 		if err != nil {
 			r.observeError(ctx, err)
@@ -162,7 +162,7 @@ func (r *TaskReconciler) reconcileTask(ctx context.Context, peer *hub.Peer, cand
 		next = time.Now().Add(delay)
 	}
 	scheduleCtx, cancel := context.WithTimeout(ctx, r.timeout)
-	scheduleErr := r.store.ScheduleTaskReconciliation(scheduleCtx, candidate.TaskID, peer.ID, next, failures)
+	scheduleErr := r.store.ScheduleTaskReconciliation(scheduleCtx, candidate.TaskID, peer.ID, peer.PrincipalID, next, failures)
 	cancel()
 	if scheduleErr != nil {
 		r.observeError(ctx, scheduleErr)
@@ -193,6 +193,9 @@ func (s *TaskService) reconcileTask(ctx context.Context, peer *hub.Peer, candida
 	}
 	if task.HandID != peer.ID || s.hub.PeerByType(hub.PeerHand, task.HandID) != peer {
 		return fmt.Errorf("task Hand connection changed before reconciliation")
+	}
+	if err := verifyTaskPeer(task, peer); err != nil {
+		return err
 	}
 	refreshed, err := s.queryStatus(ctx, peer, task)
 	if err != nil {

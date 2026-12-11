@@ -62,8 +62,12 @@ func TestHandToolControlPlane(t *testing.T) {
 	}
 	taskID := protocol.MustNewMsgID()
 	tasks := remoteexec.NewTaskService(authority, db)
+	peer := h.PeerByType(hub.PeerHand, device)
+	if peer == nil {
+		t.Fatalf("expected online peer for %q", device)
+	}
 	if err := tasks.CreateStartSnapshot(remoteexec.Task{
-		TaskID: taskID, SessionID: session, HandID: device, Tool: "exec_command",
+		TaskID: taskID, SessionID: session, HandID: device, HandPrincipalID: peer.PrincipalID, Tool: "exec_command",
 		DetailMode: protocol.FaceDetailModeTransparent, ArgsDigest: "secret-digest",
 	}); err != nil {
 		t.Fatal(err)

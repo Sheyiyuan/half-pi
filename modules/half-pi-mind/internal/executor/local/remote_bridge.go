@@ -3,6 +3,7 @@ package local
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 
@@ -34,8 +35,16 @@ type RemoteBridge struct {
 	PrepareRemote func(context.Context, executor.Invocation, executor.Tool, executor.ExternalDigestFunc) (*executor.PreparedExternal, executor.Result)
 
 	execSessionsMu sync.Mutex
-	execSessions   map[string]string
+	execSessions   map[string]execSessionEntry
 	execSessionSeq []string
+}
+
+type execSessionEntry struct {
+	handID      string
+	peer        *hub.Peer
+	principalID string
+	connSession string
+	stale       bool
 }
 
 // RecordExecSession 记录运行中 exec_command PTY/进程会话与目标 Hand 的归属映射。
@@ -43,10 +52,27 @@ func (b *RemoteBridge) RecordExecSession(sessionID, handID string) {
 	if b == nil || sessionID == "" || handID == "" {
 		return
 	}
+	b.recordExecSession(sessionID, execSessionEntry{handID: handID})
+}
+
+// RecordExecSessionForPeer 记录运行中 exec_command 会话与精确 Hand 连接实例的归属映射。
+func (b *RemoteBridge) RecordExecSessionForPeer(sessionID string, peer *hub.Peer) {
+	if b == nil || sessionID == "" || peer == nil || peer.ID == "" {
+		return
+	}
+	b.recordExecSession(sessionID, execSessionEntry{
+		handID:      peer.ID,
+		peer:        peer,
+		principalID: peer.PrincipalID,
+		connSession: peer.SessionID(),
+	})
+}
+
+func (b *RemoteBridge) recordExecSession(sessionID string, entry execSessionEntry) {
 	b.execSessionsMu.Lock()
 	defer b.execSessionsMu.Unlock()
 	if b.execSessions == nil {
-		b.execSessions = make(map[string]string)
+		b.execSessions = make(map[string]execSessionEntry)
 	}
 	if _, exists := b.execSessions[sessionID]; !exists {
 		for len(b.execSessionSeq) >= maxTrackedExecSessions {
@@ -56,18 +82,66 @@ func (b *RemoteBridge) RecordExecSession(sessionID, handID string) {
 		}
 		b.execSessionSeq = append(b.execSessionSeq, sessionID)
 	}
-	b.execSessions[sessionID] = handID
+	b.execSessions[sessionID] = entry
+}
+
+// ResolveExecSession 校验并解析 exec_command 会话归属的目标 Hand 与连接实例。
+// 当显式指定的 hand_id 与会话归属冲突，或原连接已断开/替换时返回错误并拒绝转发输入。
+func (b *RemoteBridge) ResolveExecSession(sessionID, requestedHandID string) (string, *hub.Peer, bool, error) {
+	if b == nil || sessionID == "" {
+		return "", nil, false, nil
+	}
+	b.execSessionsMu.Lock()
+	defer b.execSessionsMu.Unlock()
+	entry, ok := b.execSessions[sessionID]
+	if !ok {
+		return "", nil, false, nil
+	}
+	if requestedHandID != "" && requestedHandID != entry.handID {
+		return "", nil, true, fmt.Errorf("exec session %q 绑定在 Hand %q，不能路由到 %q", sessionID, entry.handID, requestedHandID)
+	}
+	if entry.stale {
+		return "", nil, true, fmt.Errorf("exec session %q 所属 Hand %q 连接已失效，已拒绝发送输入", sessionID, entry.handID)
+	}
+	if entry.peer != nil {
+		var live *hub.Peer
+		if b.Hub != nil {
+			live = b.Hub.PeerByType(hub.PeerHand, entry.handID)
+		}
+		if live == nil || live != entry.peer || live.PrincipalID != entry.principalID || live.SessionID() != entry.connSession {
+			entry.stale = true
+			entry.peer = nil
+			b.execSessions[sessionID] = entry
+			return "", nil, true, fmt.Errorf("exec session %q 所属 Hand %q 连接已变化或已断开，已拒绝发送输入", sessionID, entry.handID)
+		}
+		return entry.handID, live, true, nil
+	}
+	return entry.handID, nil, true, nil
+}
+
+// InvalidateExecSessionsForPeer 将绑定到指定连接实例的 exec 会话全部标记为失效。
+func (b *RemoteBridge) InvalidateExecSessionsForPeer(peer *hub.Peer) {
+	if b == nil || peer == nil {
+		return
+	}
+	b.execSessionsMu.Lock()
+	defer b.execSessionsMu.Unlock()
+	for sid, entry := range b.execSessions {
+		if entry.peer == peer {
+			entry.stale = true
+			entry.peer = nil
+			b.execSessions[sid] = entry
+		}
+	}
 }
 
 // LookupExecSession 查询 exec_command 会话 ID 对应的目标 Hand ID。
 func (b *RemoteBridge) LookupExecSession(sessionID string) (string, bool) {
-	if b == nil || sessionID == "" {
+	owner, _, bound, err := b.ResolveExecSession(sessionID, "")
+	if err != nil || !bound {
 		return "", false
 	}
-	b.execSessionsMu.Lock()
-	defer b.execSessionsMu.Unlock()
-	handID, ok := b.execSessions[sessionID]
-	return handID, ok
+	return owner, true
 }
 
 // ForgetExecSession 在会话退出或失效后移除其归属映射。

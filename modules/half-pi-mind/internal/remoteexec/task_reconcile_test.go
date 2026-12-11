@@ -18,7 +18,7 @@ type scheduledTaskFixture struct {
 	scheduled chan int
 }
 
-func (s *scheduledTaskFixture) NextTaskReconciliation(_ context.Context, _ string) (TaskReconcileCandidate, bool, error) {
+func (s *scheduledTaskFixture) NextTaskReconciliation(_ context.Context, _, _ string) (TaskReconcileCandidate, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	candidate := s.candidate
@@ -26,7 +26,7 @@ func (s *scheduledTaskFixture) NextTaskReconciliation(_ context.Context, _ strin
 	return candidate, true, nil
 }
 
-func (s *scheduledTaskFixture) ScheduleTaskReconciliation(_ context.Context, _, _ string, next time.Time, failures int) error {
+func (s *scheduledTaskFixture) ScheduleTaskReconciliation(_ context.Context, _, _, _ string, next time.Time, failures int) error {
 	s.mu.Lock()
 	s.next, s.candidate.Failures = next, failures
 	s.mu.Unlock()
@@ -34,7 +34,7 @@ func (s *scheduledTaskFixture) ScheduleTaskReconciliation(_ context.Context, _, 
 	return nil
 }
 
-func (s *scheduledTaskFixture) WakeTaskReconciliations(_ context.Context, _ string, now time.Time) error {
+func (s *scheduledTaskFixture) WakeTaskReconciliations(_ context.Context, _, _ string, now time.Time) error {
 	s.mu.Lock()
 	s.next, s.candidate.Failures = now, 0
 	s.mu.Unlock()
@@ -57,7 +57,7 @@ func testTaskReconcilerDispatch(t *testing.T, delay time.Duration, wake bool) {
 	now := time.Now().Truncate(time.Millisecond)
 	store := &memoryTaskStore{}
 	if err := store.CreateRemoteTask(Task{
-		TaskID: taskID, SessionID: sessionID, HandID: peer.ID, Tool: "exec_command", Status: protocol.TaskRunning,
+		TaskID: taskID, SessionID: sessionID, HandID: peer.ID, HandPrincipalID: peer.PrincipalID, Tool: "exec_command", Status: protocol.TaskRunning,
 		CreatedAt: now, UpdatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
