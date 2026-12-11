@@ -14,8 +14,9 @@
 *.swp
 *.swo
 
-# Local AI agent state
-.agents/
+# Local AI agent state (keep tracked project skills under .agents/skills/)
+.agents/*
+!.agents/skills/
 .codex/
 .claude/
 .cursor/
@@ -46,6 +47,12 @@ node_modules/
 /wiki/dist/
 /web/packages/*/dist/
 /web/apps/*/dist/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+!.env.example
 
 # Vite cache
 .vite/

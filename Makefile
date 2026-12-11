@@ -1,4 +1,4 @@
-.PHONY: all build web-build web-test run-mind run-face run-hand clean test test-release-compat test-super-agent-pilot-docker lint check-model-catalog update-model-catalog
+.PHONY: all build web-build web-test run-mind run-face run-hand dev-live clean test test-release-compat test-super-agent-pilot-docker lint check-model-catalog update-model-catalog
 
 # ── Default ──
 all: build
@@ -29,6 +29,9 @@ run-face:
 
 run-hand:
 	go run ./modules/half-pi-hand/cmd/half-pi-hand/ $(ARGS)
+
+dev-live:
+	bash scripts/dev-live.sh $(ARGS)
 
 # ── Test all modules ──
 test:
