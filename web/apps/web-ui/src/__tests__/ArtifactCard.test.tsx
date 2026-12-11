@@ -77,7 +77,7 @@ test("文件卡显示附件元数据、可折叠校验值、预览和下载操�
   await user.click(screen.getByRole("button", { name: "预览" }));
   expect(openPreview).toHaveBeenCalledExactlyOnceWith(file);
   await user.click(screen.getByRole("button", { name: "下载" }));
-  expect(download).toHaveBeenCalledWith(file.artifact_id);
+  expect(download).toHaveBeenCalledWith(file.artifact_id, expect.objectContaining({ onProgress: expect.any(Function) }));
   expect(fetchBlob).not.toHaveBeenCalled();
 });
 
@@ -138,7 +138,38 @@ test.each([
   expect(fetchBlob).not.toHaveBeenCalled();
   expect(createObjectURL).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "下载" }));
-  expect(download).toHaveBeenCalledWith(artifact.artifact_id);
+  expect(download).toHaveBeenCalledWith(artifact.artifact_id, expect.objectContaining({ onProgress: expect.any(Function) }));
+});
+
+test("文件卡下载期间展示细进度条、已传输字节与百分比，完成后自动收起", async () => {
+  const user = userEvent.setup();
+  const { sdk, download } = artifactSDK();
+  const gate = deferred<void>();
+  let emitProgress: ((progress: { loaded: number; total?: number; percent?: number }) => void) | undefined;
+  download.mockImplementation((_id, options) => {
+    emitProgress = options?.onProgress;
+    return gate.promise;
+  });
+
+  const file = { ...artifact, filename: "dataset.csv", media_type: "text/csv", size_bytes: 1024, previewable: false };
+  render(workbench(sdk, <ArtifactCard artifact={file} />));
+
+  await user.click(screen.getByRole("button", { name: "下载" }));
+  expect(screen.getByRole("button", { name: "下载中…" })).toBeDisabled();
+  const bar = screen.getByRole("progressbar", { name: "下载进度 dataset.csv" });
+  expect(bar).toHaveAttribute("aria-valuenow", "0");
+  expect(bar.firstElementChild).toHaveClass("h-1.5", "rounded-full", "bg-hp-accent");
+  expect(screen.getByText("0 B / 1 KiB")).toBeVisible();
+  expect(screen.getByText("0%")).toBeVisible();
+
+  act(() => emitProgress?.({ loaded: 512, total: 1024, percent: 50 }));
+  expect(bar).toHaveAttribute("aria-valuenow", "50");
+  expect(screen.getByText("512 B / 1 KiB")).toBeVisible();
+  expect(screen.getByText("50%")).toBeVisible();
+
+  await act(async () => gate.resolve());
+  expect(screen.queryByRole("progressbar", { name: "下载进度 dataset.csv" })).toBeNull();
+  expect(screen.getByRole("button", { name: "下载" })).toBeEnabled();
 });
 
 test.each(["image/jpeg", "image/webp", "image/gif"])("%s 在 10 MiB 的边界可预览", async media_type => {
@@ -189,7 +220,7 @@ test("缩略图请求随卸载取消，迟到的响应不会创建 ObjectURL", a
   const pending = deferred<DownloadedArtifact>();
   fetchBlob.mockReturnValue(pending.promise);
   const { unmount } = render(<SDKProvider sdk={sdk}><ArtifactCard artifact={artifact} /></SDKProvider>);
-  const signal = fetchBlob.mock.calls[0]?.[1];
+  const signal = fetchBlob.mock.calls[0]?.[1] as AbortSignal | undefined;
   expect(signal?.aborted).toBe(false);
   unmount();
   expect(signal?.aborted).toBe(true);

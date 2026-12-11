@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   commandPath, createFaceWebSDK, FaceFeature as F, validateCommand, validateResultData, validateServerMessage,
-  type ArtifactRef, type CommandType, type FaceWebSDK,
+  type ArtifactRef, type ArtifactTransferProgress, type CommandType, type FaceWebSDK,
 } from "../index.js";
 import { digest, eventFeed, MockMindTransport, snapshots, time } from "./mock.js";
 
@@ -448,6 +448,98 @@ describe("artifact binary downloads", () => {
     expect(anchor.remove).toHaveBeenCalledOnce();
     expect(actions).toEqual(["click", "revoke"]);
   });
+
+  it("streams ReadableStream download progress with and without Content-Length and supports aborting download(options)", async () => {
+    const { sdk, downloads } = mind();
+    await sdk.connect(credentials);
+
+    // 1. With Content-Length > 0: emits { loaded, total, percent } per chunk and assembles full Blob.
+    const progressWithLength: ArtifactTransferProgress[] = [];
+    const chunkedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(10, 20));
+        controller.enqueue(Uint8Array.of(30));
+        controller.close();
+      },
+    });
+    downloads.mockResolvedValueOnce(downloadResponse(chunkedBody, { "Content-Length": "3" }));
+    const fetched = await sdk.artifacts.fetchBlob(artifact.artifact_id, {
+      onProgress: progress => progressWithLength.push(progress),
+    });
+    expect(progressWithLength).toEqual([
+      { loaded: 2, total: 3, percent: 67 },
+      { loaded: 3, total: 3, percent: 100 },
+    ]);
+    expect(new Uint8Array(await fetched.blob.arrayBuffer())).toEqual(Uint8Array.of(10, 20, 30));
+
+    // 2. Without Content-Length: emits { loaded } without total/percent.
+    const progressWithoutLength: ArtifactTransferProgress[] = [];
+    const unlengthedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(7));
+        controller.enqueue(Uint8Array.of(8, 9));
+        controller.close();
+      },
+    });
+    downloads.mockResolvedValueOnce(downloadResponse(unlengthedBody));
+    const unlengthed = await sdk.artifacts.fetchBlob(artifact.artifact_id, {
+      onProgress: progress => progressWithoutLength.push(progress),
+    });
+    expect(progressWithoutLength).toEqual([{ loaded: 1 }, { loaded: 3 }]);
+    expect(new Uint8Array(await unlengthed.blob.arrayBuffer())).toEqual(Uint8Array.of(7, 8, 9));
+
+    // 3. download(artifactId, { signal, onProgress }) forwards progress and aborts mid-stream without clicking anchor.
+    const anchor = { href: "", download: "", click: vi.fn(), remove: vi.fn() };
+    const createObjectURL = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:download-progress");
+    const revokeObjectURL = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    vi.stubGlobal("document", {
+      createElement: vi.fn().mockReturnValue(anchor),
+      body: { append: vi.fn(), appendChild: vi.fn() },
+    });
+
+    const dlProgress: ArtifactTransferProgress[] = [];
+    downloads.mockResolvedValueOnce(downloadResponse(new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1));
+        controller.enqueue(Uint8Array.of(2, 3));
+        controller.close();
+      },
+    }), { "Content-Length": "3" }));
+    await sdk.artifacts.download(artifact.artifact_id, { onProgress: p => dlProgress.push(p) });
+    expect(dlProgress).toEqual([
+      { loaded: 1, total: 3, percent: 33 },
+      { loaded: 3, total: 3, percent: 100 },
+    ]);
+    expect(anchor.click).toHaveBeenCalledOnce();
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:download-progress");
+
+    createObjectURL.mockClear();
+    anchor.click.mockClear();
+    const cancel = vi.fn();
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    downloads.mockResolvedValueOnce(downloadResponse(new ReadableStream<Uint8Array>({
+      start(c) {
+        streamController = c;
+        c.enqueue(Uint8Array.of(1));
+      },
+      cancel,
+    }), { "Content-Length": "3" }));
+    const abortController = new AbortController();
+    const abortedProgress: ArtifactTransferProgress[] = [];
+    const pendingDownload = expect(sdk.artifacts.download(artifact.artifact_id, {
+      signal: abortController.signal,
+      onProgress: p => {
+        abortedProgress.push(p);
+        abortController.abort();
+      },
+    })).rejects.toMatchObject({ code: "disconnected" });
+    await pendingDownload;
+    expect(abortedProgress).toEqual([{ loaded: 1, total: 3, percent: 33 }]);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(anchor.click).not.toHaveBeenCalled();
+    void streamController;
+  });
 });
 
 describe("artifact uploads and chat attachments", () => {
@@ -574,5 +666,180 @@ describe("artifact uploads and chat attachments", () => {
     await legacy.sdk.connect(credentials);
     await legacy.sdk.conversations.select("conv");
     await expect(legacy.sdk.chat.send("Unsupported", { artifactIds: ["art_a1"] })).rejects.toMatchObject({ code: "feature_unavailable" });
+  });
+
+  it("streams real-time XMLHttpRequest upload progress with Bearer & X-Conversation-ID / X-Filename headers, supports UTF-8 fallback, abort, 401 and fetch fallback", async () => {
+    class MockXHR {
+      static instances: MockXHR[] = [];
+      method = "";
+      url = "";
+      async = false;
+      withCredentials = false;
+      responseType = "";
+      status = 0;
+      responseText = "";
+      responseURL = "";
+      aborted = false;
+      sentBody: unknown = undefined;
+      readonly requestHeaders = new Map<string, string>();
+      readonly responseHeaders = new Map<string, string>();
+      readonly upload: { onprogress: ((event: ProgressEvent) => void) | null } = { onprogress: null };
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      onabort: (() => void) | null = null;
+      ontimeout: (() => void) | null = null;
+
+      constructor() {
+        MockXHR.instances.push(this);
+      }
+
+      open(method: string, url: string, async = true) {
+        this.method = method;
+        this.url = url;
+        this.async = async;
+      }
+
+      setRequestHeader(name: string, value: string) {
+        for (let i = 0; i < value.length; i++) {
+          if (value.charCodeAt(i) > 0xff) {
+            throw new TypeError("String contains non ISO-8859-1 code point");
+          }
+        }
+        this.requestHeaders.set(name, value);
+      }
+
+      getResponseHeader(name: string): string | null {
+        for (const [k, v] of this.requestResponseEntries()) {
+          if (k.toLowerCase() === name.toLowerCase()) return v;
+        }
+        return null;
+      }
+
+      private requestResponseEntries() {
+        return this.responseHeaders.entries();
+      }
+
+      send(body?: unknown) {
+        this.sentBody = body;
+      }
+
+      abort() {
+        this.aborted = true;
+        this.onabort?.();
+      }
+
+      emitProgress(loaded: number, total = 0, lengthComputable = total > 0) {
+        this.upload.onprogress?.({ loaded, total, lengthComputable } as ProgressEvent);
+      }
+
+      respond(status: number, body: string, headers: Record<string, string> = { "Content-Type": "application/json; charset=utf-8" }) {
+        this.status = status;
+        this.responseText = body;
+        this.responseURL = this.url;
+        this.responseHeaders.clear();
+        for (const [k, v] of Object.entries(headers)) this.responseHeaders.set(k, v);
+        this.onload?.();
+      }
+    }
+
+    vi.stubGlobal("XMLHttpRequest", MockXHR);
+    const { sdk, uploads, eventsSignal } = mind();
+    await sdk.connect(credentials);
+    await sdk.conversations.select("conv");
+    sdk.chat.updateDraft("keep until 401");
+
+    // 1. ASCII filename with onProgress -> uses XHR with Authorization, Content-Type: application/octet-stream, X-Conversation-ID, X-Filename (no query token!).
+    const asciiUploaded: ArtifactRef = { ...uploaded, filename: "report.csv" };
+    const progressEvents: ArtifactTransferProgress[] = [];
+    const pendingAscii = sdk.artifacts.upload("conv", new File(["hello"], "report.csv", { type: "text/csv" }), {
+      onProgress: p => progressEvents.push(p),
+    });
+    await vi.waitFor(() => expect(MockXHR.instances).toHaveLength(1));
+    const xhr1 = MockXHR.instances[0]!;
+    expect(xhr1.method).toBe("POST");
+    expect(xhr1.url).toBe(`${credentials.serverUrl}/api/v1/artifacts`);
+    expect(new URL(xhr1.url).search).toBe("");
+    expect(xhr1.withCredentials).toBe(false);
+    expect(Object.fromEntries(xhr1.requestHeaders)).toEqual({
+      Authorization: authorization,
+      "Content-Type": "application/octet-stream",
+      "X-Conversation-ID": "conv",
+      "X-Filename": "report.csv",
+    });
+    expect(xhr1.sentBody).toBeInstanceOf(Blob);
+    expect(uploads).not.toHaveBeenCalled();
+
+    xhr1.emitProgress(2, 5, true);
+    xhr1.emitProgress(5, 5, true);
+    xhr1.respond(201, JSON.stringify(asciiUploaded));
+    await expect(pendingAscii).resolves.toEqual(asciiUploaded);
+    expect(progressEvents).toEqual([
+      { loaded: 2, total: 5, percent: 40 },
+      { loaded: 5, total: 5, percent: 100 },
+    ]);
+    expect(sdk.getState().artifacts[asciiUploaded.artifact_id]?.artifact).toEqual(asciiUploaded);
+
+    // 2. Non-ASCII UTF-8 filename with onProgress -> safely sends FormData over XHR without ByteString header crash.
+    const utf8Progress: ArtifactTransferProgress[] = [];
+    const pendingUtf8 = sdk.artifacts.upload("conv", new File(["hello"], "图表.png", { type: "image/png" }), {
+      onProgress: p => utf8Progress.push(p),
+    });
+    await vi.waitFor(() => expect(MockXHR.instances).toHaveLength(2));
+    const xhr2 = MockXHR.instances[1]!;
+    expect(xhr2.requestHeaders.get("Authorization")).toBe(authorization);
+    expect(xhr2.sentBody).toBeInstanceOf(FormData);
+    expect((xhr2.sentBody as FormData).get("conversation_id")).toBe("conv");
+    expect(((xhr2.sentBody as FormData).get("file") as File).name).toBe("图表.png");
+    xhr2.emitProgress(3, 0, false);
+    xhr2.respond(201, JSON.stringify(uploaded));
+    await expect(pendingUtf8).resolves.toEqual(uploaded);
+    expect(utf8Progress).toEqual([{ loaded: 3 }]);
+
+    // 3. Caller signal.abort() calls xhr.abort() and rejects with disconnected while keeping session authenticated.
+    const abortCtrl = new AbortController();
+    const pendingAbort = expect(sdk.artifacts.upload("conv", new File(["hello"], "abort.txt"), {
+      signal: abortCtrl.signal,
+      onProgress: () => {},
+    })).rejects.toMatchObject({ code: "disconnected" });
+    await vi.waitFor(() => expect(MockXHR.instances).toHaveLength(3));
+    const xhr3 = MockXHR.instances[2]!;
+    abortCtrl.abort();
+    await pendingAbort;
+    expect(xhr3.aborted).toBe(true);
+    expect(sdk.getState().authenticated).toBe(true);
+
+    // 4. Malformed JSON / wrong size_bytes / HTTP 413 over XHR match fetch validation.
+    const pendingBadJson = expect(sdk.artifacts.upload("conv", new File(["hello"], "bad.txt"), {
+      onProgress: () => {},
+    })).rejects.toMatchObject({ code: "invalid_response" });
+    await vi.waitFor(() => expect(MockXHR.instances).toHaveLength(4));
+    MockXHR.instances[3]!.respond(201, JSON.stringify({ ...uploaded, size_bytes: 999 }));
+    await pendingBadJson;
+
+    const pending413 = expect(sdk.artifacts.upload("conv", new File(["hello"], "big.txt"), {
+      onProgress: () => {},
+    })).rejects.toMatchObject({ code: "artifact_too_large", status: 413 });
+    await vi.waitFor(() => expect(MockXHR.instances).toHaveLength(5));
+    MockXHR.instances[4]!.respond(413, "quota exceeded", { "Content-Type": "text/plain" });
+    await pending413;
+
+    // 5. Fallback to fetch when XMLHttpRequest is unavailable even if onProgress is provided.
+    vi.stubGlobal("XMLHttpRequest", undefined);
+    uploads.mockResolvedValueOnce(uploadResponse());
+    await expect(sdk.artifacts.upload("conv", new File(["hello"], "fallback.txt"), {
+      onProgress: () => {},
+    })).resolves.toEqual(uploaded);
+    expect(uploads).toHaveBeenCalledOnce();
+
+    // 6. XHR HTTP 401 invalidates credentials, closes SSE stream and clears drafts/artifacts identically to fetch.
+    vi.stubGlobal("XMLHttpRequest", MockXHR);
+    const pending401 = expect(sdk.artifacts.upload("conv", new File(["hello"], "expired.txt"), {
+      onProgress: () => {},
+    })).rejects.toMatchObject({ code: "unauthorized", status: 401 });
+    await vi.waitFor(() => expect(MockXHR.instances).toHaveLength(6));
+    MockXHR.instances[5]!.respond(401, "unauthorized", { "Content-Type": "text/plain" });
+    await pending401;
+    expect(eventsSignal()?.aborted).toBe(true);
+    expect(sdk.getState()).toMatchObject({ authenticated: false, notice: { code: "unauthorized" }, drafts: {}, artifacts: {} });
   });
 });

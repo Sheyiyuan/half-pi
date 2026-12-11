@@ -2,8 +2,17 @@ import { nonempty, object, utf8Bytes } from "../protocol/schema.js";
 import { validArtifactFilename, validArtifactID } from "../protocol/artifacts.js";
 import type { ArtifactRef } from "../protocol/wire.js";
 import { commandPath, type CommandPayload, type CommandType } from "../protocol/validators.js";
-import { readArtifact, readUploadedArtifact } from "./artifact.js";
-import { SDKError, TransportError, type ArtifactBlob, type ConnectCredentials, type EventStreamListener, type FaceSession, type MindTransport } from "./transport.js";
+import { readArtifact, readUploadedArtifact, toTransferProgress, validateUploadedArtifactText } from "./artifact.js";
+import {
+  SDKError,
+  TransportError,
+  type ArtifactBlob,
+  type ArtifactTransferProgressCallback,
+  type ConnectCredentials,
+  type EventStreamListener,
+  type FaceSession,
+  type MindTransport,
+} from "./transport.js";
 
 const registeredSchema = object({ session_id: nonempty, client_id: nonempty, server_id: nonempty });
 const sessionHeader = "Half-Pi-Session-ID";
@@ -95,15 +104,26 @@ export class DirectMindTransport implements MindTransport {
     return abortable(posted, signal);
   }
 
-  fetchArtifact(artifactId: string, maxBytes: number, callerSignal?: AbortSignal): Promise<ArtifactBlob> {
+  fetchArtifact(
+    artifactId: string,
+    maxBytes: number,
+    callerSignal?: AbortSignal,
+    onProgress?: ArtifactTransferProgressCallback,
+  ): Promise<ArtifactBlob> {
     if (!validArtifactID(artifactId)) return Promise.reject(new SDKError("invalid_command"));
     const link = this.#connection;
     if (!link?.sessionId) return Promise.reject(new TransportError("disconnected"));
     const signal = callerSignal ? AbortSignal.any([callerSignal, link.controller.signal]) : link.controller.signal;
-    return abortable(this.getArtifact(link, artifactId, maxBytes, signal), signal);
+    return abortable(this.getArtifact(link, artifactId, maxBytes, signal, onProgress), signal);
   }
 
-  uploadArtifact(conversationId: string, blob: Blob, filename: string, callerSignal?: AbortSignal): Promise<ArtifactRef> {
+  uploadArtifact(
+    conversationId: string,
+    blob: Blob,
+    filename: string,
+    callerSignal?: AbortSignal,
+    onProgress?: ArtifactTransferProgressCallback,
+  ): Promise<ArtifactRef> {
     if (!conversationId.trim() || utf8Bytes(conversationId) > 512 || /[\u0000-\u001f\u007f-\u009f]/.test(conversationId) ||
       !validArtifactFilename(filename)) {
       return Promise.reject(new SDKError("invalid_command"));
@@ -111,10 +131,19 @@ export class DirectMindTransport implements MindTransport {
     const link = this.#connection;
     if (!link?.sessionId) return Promise.reject(new TransportError("disconnected"));
     const signal = callerSignal ? AbortSignal.any([callerSignal, link.controller.signal]) : link.controller.signal;
-    return abortable(this.postArtifact(link, conversationId, blob, filename, signal), signal);
+    const operation = onProgress && typeof XMLHttpRequest !== "undefined"
+      ? this.postArtifactXHR(link, conversationId, blob, filename, signal, onProgress)
+      : this.postArtifact(link, conversationId, blob, filename, signal);
+    return abortable(operation, signal);
   }
 
-  private async getArtifact(link: Connection, artifactId: string, maxBytes: number, signal: AbortSignal): Promise<ArtifactBlob> {
+  private async getArtifact(
+    link: Connection,
+    artifactId: string,
+    maxBytes: number,
+    signal: AbortSignal,
+    onProgress?: ArtifactTransferProgressCallback,
+  ): Promise<ArtifactBlob> {
     if (signal.aborted) throw new TransportError("disconnected");
     const response = await this.fetch("/api/v1/artifacts/" + encodeURIComponent(artifactId), { method: "GET", signal });
     if (this.#connection !== link) {
@@ -125,7 +154,7 @@ export class DirectMindTransport implements MindTransport {
     if (response.status === 404) throw new TransportError("artifact_not_found", 404);
     if (response.status === 410) throw new TransportError("artifact_gone", 410);
     if (response.status !== 200) throw new TransportError("http_error", response.status);
-    return readArtifact(response, maxBytes, signal);
+    return readArtifact(response, maxBytes, signal, onProgress);
   }
 
   private async postArtifact(
@@ -145,6 +174,127 @@ export class DirectMindTransport implements MindTransport {
     if (response.status === 413) throw new TransportError("artifact_too_large", 413);
     if (response.status !== 201 && response.status !== 200) throw new TransportError("http_error", response.status);
     return readUploadedArtifact(response, conversationId, blob.size, signal);
+  }
+
+  private postArtifactXHR(
+    link: Connection,
+    conversationId: string,
+    blob: Blob,
+    filename: string,
+    signal: AbortSignal,
+    onProgress: ArtifactTransferProgressCallback,
+  ): Promise<ArtifactRef> {
+    if (signal.aborted) return Promise.reject(new TransportError("disconnected"));
+    const credentials = this.#credentials;
+    if (!credentials) return Promise.reject(new TransportError("unauthorized"));
+    const url = credentials.serverUrl + "/api/v1/artifacts";
+
+    return new Promise<ArtifactRef>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      let settled = false;
+      const abort = () => {
+        try {
+          xhr.abort();
+        } catch { /* ignore */ }
+        fail(signal.reason instanceof TransportError ? signal.reason : new TransportError("disconnected"));
+      };
+      const cleanup = () => {
+        signal.removeEventListener("abort", abort);
+        if (xhr.upload) xhr.upload.onprogress = null;
+        xhr.onload = null;
+        xhr.onerror = null;
+        xhr.onabort = null;
+        xhr.ontimeout = null;
+      };
+      const done = (ref: ArtifactRef) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(ref);
+      };
+      const fail = (error: TransportError) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      };
+
+      signal.addEventListener("abort", abort, { once: true });
+
+      if (xhr.upload) {
+        xhr.upload.onprogress = (event: ProgressEvent) => {
+          if (settled || signal.aborted || this.#connection !== link) return;
+          const total = event.lengthComputable && event.total > 0 ? event.total : undefined;
+          onProgress(toTransferProgress(event.loaded, total));
+        };
+      }
+
+      xhr.onabort = () => fail(new TransportError("disconnected"));
+      xhr.onerror = () => fail(new TransportError(signal.aborted ? "disconnected" : "upstream_unavailable"));
+      xhr.ontimeout = () => fail(new TransportError(signal.aborted ? "disconnected" : "upstream_unavailable"));
+      xhr.onload = () => {
+        if (settled) return;
+        if (this.#connection !== link || signal.aborted) {
+          fail(new TransportError("disconnected"));
+          return;
+        }
+        if (xhr.responseURL && xhr.responseURL !== url) {
+          fail(new TransportError("upstream_unavailable"));
+          return;
+        }
+        if (xhr.status === 401) {
+          fail(this.endLink(link, "unauthorized", 401));
+          return;
+        }
+        if (xhr.status === 404) {
+          fail(new TransportError("artifact_not_found", 404));
+          return;
+        }
+        if (xhr.status === 413) {
+          fail(new TransportError("artifact_too_large", 413));
+          return;
+        }
+        if (xhr.status !== 201 && xhr.status !== 200) {
+          fail(new TransportError("http_error", xhr.status));
+          return;
+        }
+        try {
+          const raw = typeof xhr.responseText === "string" ? xhr.responseText : "";
+          const ref = validateUploadedArtifactText(
+            raw,
+            xhr.getResponseHeader("Content-Type"),
+            xhr.getResponseHeader("Content-Length"),
+            xhr.status,
+            conversationId,
+            blob.size,
+          );
+          done(ref);
+        } catch (error) {
+          fail(error instanceof TransportError ? error : new TransportError("invalid_response", xhr.status));
+        }
+      };
+
+      try {
+        xhr.open("POST", url, true);
+        xhr.withCredentials = false;
+        xhr.responseType = "text";
+        xhr.setRequestHeader("Authorization", `Bearer ${credentials.token}`);
+        const asciiHeaderSafe = /^[\x20-\x7e]+$/.test(conversationId) && /^[\x20-\x7e]+$/.test(filename);
+        if (asciiHeaderSafe) {
+          xhr.setRequestHeader("Content-Type", "application/octet-stream");
+          xhr.setRequestHeader("X-Conversation-ID", conversationId);
+          xhr.setRequestHeader("X-Filename", filename);
+          xhr.send(blob);
+        } else {
+          const form = new FormData();
+          form.set("conversation_id", conversationId);
+          form.set("file", blob, filename);
+          xhr.send(form);
+        }
+      } catch {
+        fail(new TransportError(signal.aborted ? "disconnected" : "upstream_unavailable"));
+      }
+    });
   }
 
   private async read(link: Connection, registered: (session: FaceSession) => void): Promise<void> {

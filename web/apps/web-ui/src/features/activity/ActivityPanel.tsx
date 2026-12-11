@@ -10,12 +10,13 @@ import { can, displayText, errorCode, errorMessage, pendingApprovals, ready, rel
 import { useOperation } from "../../sdk/useOperation";
 import { WorkPanel } from "../work/WorkPanel";
 import { ActivityInspector, useActivityInspector } from "./ActivityInspector";
+import { ArtifactsPanelView } from "./ArtifactsPanelView";
 import { ReportRows, ReportsView } from "./ReportsView";
-import { outcome, reportsAllowed, showActivity, taskStatus, type DetailKind, type ActivityTarget, type OpenActivity } from "./activityModel";
+import { outcome, reportsAllowed, showActivity, taskStatus, type ActivityTabKind, type DetailKind, type ActivityTarget, type OpenActivity } from "./activityModel";
 
 const tabs = [
   { id: "approval", label: "审批" }, { id: "run", label: "执行" }, { id: "task", label: "任务" },
-  { id: "work", label: "Work" }, { id: "report", label: "报告" },
+  { id: "work", label: "Work" }, { id: "report", label: "报告" }, { id: "files", label: "文件" },
 ] as const;
 
 export function ActivityPanel({ conversationId, mobile = false, onClose, onOpenConversation, initialTarget }: {
@@ -26,7 +27,7 @@ export function ActivityPanel({ conversationId, mobile = false, onClose, onOpenC
   initialTarget?: ActivityTarget;
 }) {
   const state = useFaceState();
-  const [requested, setRequested] = useState<DetailKind>(initialTarget?.kind ?? "approval");
+  const [requested, setRequested] = useState<ActivityTabKind>(initialTarget?.kind ?? "approval");
   const navigation = useActivityInspector(initialTarget);
   const visible = tabs.filter(({ id }) => showActivity(state, id));
   const tab = visible.find(item => item.id === requested) ?? visible[0];
@@ -37,7 +38,7 @@ export function ActivityPanel({ conversationId, mobile = false, onClose, onOpenC
       <Button variant="quiet" size="icon" aria-label="关闭活动" data-initial-focus onClick={onClose}><X size={18} aria-hidden="true" /></Button>
     </header>
     <div className="activity-index" hidden={Boolean(navigation.active && !mobile)}>
-      {tab ? <Tabs value={tab.id} onValueChange={value => setRequested(value as DetailKind)}
+      {tab ? <Tabs value={tab.id} onValueChange={value => setRequested(value as ActivityTabKind)}
         className="flex min-h-0 flex-1 flex-col">
         <TabsList aria-label="活动分类" className="shrink-0 px-2">
           {visible.map(({ id, label }) => <TabsTrigger key={id} value={id} className="gap-1 px-1.5 text-[13px]">
@@ -46,9 +47,11 @@ export function ActivityPanel({ conversationId, mobile = false, onClose, onOpenC
         </TabsList>
         <Slot name="activity-tabs" context={{ conversationId }} />
         {visible.map(({ id }) => <TabsContent key={id} value={id} className="panel-body" data-scroll-anchor>
-          {tab.id === id && (conversationId
-            ? <ActivityList key={conversationId} id={conversationId} tab={id} mobile={mobile} onOpen={navigation.open} />
-            : <p className="panel-empty">打开已有对话后查看活动。</p>)}
+          {tab.id === id && (id === "files"
+            ? <ArtifactsPanelView key={conversationId ?? "__none__"} conversationId={conversationId} />
+            : conversationId
+              ? <ActivityList key={conversationId} id={conversationId} tab={id} mobile={mobile} onOpen={navigation.open} />
+              : <p className="panel-empty">打开已有对话后查看活动。</p>)}
         </TabsContent>)}
       </Tabs> : <p className="panel-empty">当前身份没有可查看的活动。</p>}
     </div>

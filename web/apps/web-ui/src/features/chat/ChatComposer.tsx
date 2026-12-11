@@ -1,7 +1,9 @@
-import { PromptComposer, type PromptComposerProps } from "@/components/agent/PromptComposer";
+import { PromptComposer, type ComposerAttachment, type PromptComposerProps } from "@/components/agent/PromptComposer";
 import type { FaceSessionUsage } from "@half-pi/face-web-sdk";
 import { CacheUsagePill } from "@/components/agent/CacheUsagePill";
 import { Slot } from "../../extensions/slots";
+
+export type { ComposerAttachment };
 
 export interface ComposerProps extends PromptComposerProps {
   conversationId: string;

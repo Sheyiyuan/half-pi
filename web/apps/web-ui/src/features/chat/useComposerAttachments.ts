@@ -1,4 +1,11 @@
-import { FaceFeature, MAX_CHAT_ARTIFACT_IDS, validArtifactFilename, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import {
+  FaceFeature,
+  MAX_CHAT_ARTIFACT_IDS,
+  validArtifactFilename,
+  type ArtifactTransferProgress,
+  type FaceSDKState,
+  type FaceWebSDK,
+} from "@half-pi/face-web-sdk";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isSafeLocalBitmap } from "@/components/agent/artifactFileVisuals";
 import type { ComposerAttachment } from "@/components/agent/PromptComposer";
@@ -86,19 +93,44 @@ export function useComposerAttachments(sdk: FaceWebSDK, state: FaceSDKState) {
 
   const startUpload = useCallback(async (conversationId: string, item: ManagedAttachment): Promise<string | undefined> => {
     const controller = new AbortController();
-    updateItem(conversationId, item.id, { status: "uploading", error: undefined, controller });
+    const initialProgress: ArtifactTransferProgress = item.sizeBytes > 0
+      ? { loaded: 0, total: item.sizeBytes, percent: 0 }
+      : { loaded: 0 };
+    updateItem(conversationId, item.id, {
+      status: "uploading",
+      uploadProgress: initialProgress,
+      error: undefined,
+      controller,
+    });
     try {
-      const ref = await sdk.artifacts.upload(conversationId, { blob: item.file, filename: item.filename }, controller.signal);
+      const ref = await sdk.artifacts.upload(
+        conversationId,
+        { blob: item.file, filename: item.filename },
+        {
+          signal: controller.signal,
+          onProgress: progress => {
+            if (!controller.signal.aborted) {
+              updateItem(conversationId, item.id, { uploadProgress: progress });
+            }
+          },
+        },
+      );
       if (controller.signal.aborted) return undefined;
       updateItem(conversationId, item.id, {
-        status: "ready", artifactId: ref.artifact_id, artifact: ref, mediaType: ref.media_type,
-        error: undefined, controller: undefined,
+        status: "ready",
+        artifactId: ref.artifact_id,
+        artifact: ref,
+        mediaType: ref.media_type,
+        uploadProgress: undefined,
+        error: undefined,
+        controller: undefined,
       });
       return ref.artifact_id;
     } catch (error) {
       if (controller.signal.aborted) return undefined;
       updateItem(conversationId, item.id, {
         status: "error",
+        uploadProgress: undefined,
         error: uploadErrorLabel(errorCode(error)),
         controller: undefined,
       });

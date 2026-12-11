@@ -1,9 +1,49 @@
+import { utf8Bytes } from "../protocol/schema.js";
 import { isArtifactPreviewMediaType, parseArtifactRef, validArtifactFilename, validArtifactSHA256 } from "../protocol/artifacts.js";
 import type { ArtifactRef } from "../protocol/wire.js";
-import { TransportError, type ArtifactBlob } from "./transport.js";
+import {
+  TransportError,
+  type ArtifactBlob,
+  type ArtifactTransferProgress,
+  type ArtifactTransferProgressCallback,
+} from "./transport.js";
 
 const binaryType = "application/octet-stream";
 const maxMetadataBytes = 16 * 1024;
+
+export function toTransferProgress(loaded: number, total?: number): ArtifactTransferProgress {
+  const safeLoaded = Math.max(0, loaded);
+  if (total !== undefined && Number.isFinite(total) && total > 0) {
+    return {
+      loaded: safeLoaded,
+      total,
+      percent: Math.min(100, Math.max(0, Math.round((safeLoaded / total) * 100))),
+    };
+  }
+  return { loaded: safeLoaded };
+}
+
+export function validateUploadedArtifactText(
+  raw: string,
+  contentType: string | null,
+  contentLength: string | null,
+  status: number,
+  conversationId: string,
+  expectedBytes: number,
+): ArtifactRef {
+  const invalid = () => new TransportError("invalid_response", status);
+  const mediaType = contentType?.split(";")[0]?.trim().toLowerCase();
+  if (mediaType !== "application/json") throw invalid();
+  if (contentLength !== null && (!/^\d+$/.test(contentLength) || Number(contentLength) > maxMetadataBytes)) {
+    throw invalid();
+  }
+  if (utf8Bytes(raw) > maxMetadataBytes) throw invalid();
+  const ref = parseArtifactRef(raw);
+  if (!ref || ref.conversation_id !== conversationId || ref.direction !== "face_to_hand" || ref.size_bytes !== expectedBytes) {
+    throw invalid();
+  }
+  return ref;
+}
 
 export async function readUploadedArtifact(
   response: Response, conversationId: string, expectedBytes: number, signal: AbortSignal,
@@ -14,7 +54,8 @@ export async function readUploadedArtifact(
   signal.addEventListener("abort", cancel, { once: true });
   try {
     if (signal.aborted) throw new TransportError("disconnected");
-    const mediaType = response.headers.get("Content-Type")?.split(";")[0]?.trim().toLowerCase();
+    const contentType = response.headers.get("Content-Type");
+    const mediaType = contentType?.split(";")[0]?.trim().toLowerCase();
     if (mediaType !== "application/json" || !reader) throw invalid();
     const length = response.headers.get("Content-Length");
     if (length !== null && (!/^\d+$/.test(length) || Number(length) > maxMetadataBytes)) throw invalid();
@@ -40,11 +81,7 @@ export async function readUploadedArtifact(
     } catch {
       throw invalid();
     }
-    const ref = parseArtifactRef(raw);
-    if (!ref || ref.conversation_id !== conversationId || ref.direction !== "face_to_hand" || ref.size_bytes !== expectedBytes) {
-      throw invalid();
-    }
-    return ref;
+    return validateUploadedArtifactText(raw, contentType, length, response.status, conversationId, expectedBytes);
   } catch (error) {
     cancel();
     if (error instanceof TransportError) throw error;
@@ -55,7 +92,12 @@ export async function readUploadedArtifact(
   }
 }
 
-export async function readArtifact(response: Response, maxBytes: number, signal: AbortSignal): Promise<ArtifactBlob> {
+export async function readArtifact(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal,
+  onProgress?: ArtifactTransferProgressCallback,
+): Promise<ArtifactBlob> {
   const invalid = () => new TransportError("invalid_response", response.status);
   const tooLarge = () => new TransportError("artifact_too_large", response.status);
   const reader = response.body?.getReader();
@@ -67,6 +109,7 @@ export async function readArtifact(response: Response, maxBytes: number, signal:
     if (length !== null && !/^\d+$/.test(length)) throw invalid();
     const declaredBytes = length === null ? undefined : Number(length);
     if (declaredBytes !== undefined && declaredBytes > maxBytes) throw tooLarge();
+    const total = declaredBytes !== undefined && declaredBytes > 0 ? declaredBytes : undefined;
     const filename = attachmentFilename(response.headers.get("Content-Disposition") ?? "");
     const mediaType = response.headers.get("Content-Type") ?? binaryType;
     const etag = response.headers.get("ETag")?.match(/^"([a-f0-9]{64})"$/)?.[1];
@@ -75,6 +118,7 @@ export async function readArtifact(response: Response, maxBytes: number, signal:
 
     const chunks: BlobPart[] = [];
     let bytes = 0;
+    let emitted = false;
     if (!reader && declaredBytes !== 0) throw invalid();
     while (reader) {
       const part = await reader.read();
@@ -84,8 +128,15 @@ export async function readArtifact(response: Response, maxBytes: number, signal:
       if (bytes > maxBytes) throw tooLarge();
       if (declaredBytes !== undefined && bytes > declaredBytes) throw invalid();
       chunks.push(part.value);
+      if (onProgress && part.value.byteLength > 0) {
+        emitted = true;
+        onProgress(toTransferProgress(bytes, total));
+      }
     }
     if (declaredBytes !== undefined && bytes !== declaredBytes) throw invalid();
+    if (onProgress && !emitted) {
+      onProgress(toTransferProgress(bytes, total));
+    }
     const blob = new Blob(chunks, { type: isArtifactPreviewMediaType(mediaType) ? mediaType : binaryType });
     return { blob, filename, mediaType, sha256 };
   } catch (error) {

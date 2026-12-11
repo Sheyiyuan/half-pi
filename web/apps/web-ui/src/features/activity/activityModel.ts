@@ -2,6 +2,7 @@ import { FaceFeature, type FaceReportEvidenceRef, type FaceSDKState, type TaskSu
 import { can, displayText, supports } from "../../sdk/presentation";
 
 export type DetailKind = "approval" | "run" | "task" | "work" | "report";
+export type ActivityTabKind = DetailKind | "files";
 export interface ActivityTarget {
   kind: DetailKind;
   id: string;
@@ -21,13 +22,18 @@ export function workAllowed(state: FaceSDKState) {
   return supports(state, FaceFeature.Work) && can(state, "face:sessions:read") && can(state, "face:tasks:read");
 }
 
-export function showActivity(state: FaceSDKState, kind: DetailKind): boolean {
+export function filesAllowed(state: FaceSDKState) {
+  return can(state, "face:sessions:read") && supports(state, FaceFeature.Artifacts);
+}
+
+export function showActivity(state: FaceSDKState, kind: ActivityTabKind): boolean {
   switch (kind) {
     case "approval": return can(state, "face:approve");
     case "run": return can(state, "face:runs:read");
     case "task": return can(state, "face:tasks:read");
     case "work": return workAllowed(state);
     case "report": return reportsAllowed(state);
+    case "files": return filesAllowed(state);
   }
 }
 

@@ -308,3 +308,50 @@ test("输入栏显示位图本地缩略图与差异化文档类型徽章，支�
     vi.unstubAllGlobals();
   }
 });
+
+test("附件上传期间在芯片内实时显示细进度条与百分比，就绪或取消后清除", async () => {
+  const user = userEvent.setup();
+  const gate = deferred<ArtifactRef>();
+  let emitProgress: ((progress: { loaded: number; total?: number; percent?: number }) => void) | undefined;
+  let capturedSignal: AbortSignal | undefined;
+  const upload = vi.fn<FaceWebSDK["artifacts"]["upload"]>((_conversationId, _file, signalOrOptions) => {
+    if (signalOrOptions && !("aborted" in signalOrOptions)) {
+      capturedSignal = signalOrOptions.signal;
+      emitProgress = signalOrOptions.onProgress;
+    }
+    return gate.promise;
+  });
+
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: capabilitiesWithArtifacts(undefined, 10_000),
+    timelines: { [phaseConversation.conversation_id]: emptyTimeline },
+    drafts: { [phaseConversation.conversation_id]: { text: "上传进度测试" } },
+  });
+
+  const { container } = render(<App sdk={{
+    ...sdk,
+    artifacts: { ...sdk.artifacts, upload },
+  }} />);
+
+  const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+  const payload = new Uint8Array(1000);
+  await user.upload(fileInput, new File([payload], "bundle.tar.gz", { type: "application/gzip" }));
+
+  const list = screen.getByRole("list", { name: "已添加附件" });
+  expect(within(list).getByText("上传中…")).toBeVisible();
+  const bar = within(list).getByRole("progressbar", { name: "上传进度 bundle.tar.gz" });
+  expect(bar).toHaveAttribute("aria-valuenow", "0");
+  expect(bar.firstElementChild).toHaveClass("h-1.5", "rounded-full", "bg-hp-accent");
+  expect(within(list).getByText("0%")).toBeVisible();
+
+  act(() => emitProgress?.({ loaded: 450, total: 1000, percent: 45 }));
+  expect(bar).toHaveAttribute("aria-valuenow", "45");
+  expect(within(list).getByText("45%")).toBeVisible();
+  expect(capturedSignal?.aborted).toBe(false);
+
+  await act(async () => gate.resolve(uploadedRef(1, phaseConversation.conversation_id, "bundle.tar.gz", 1000)));
+  expect(within(list).queryByRole("progressbar", { name: "上传进度 bundle.tar.gz" })).toBeNull();
+  expect(within(list).queryByText("45%")).toBeNull();
+  expect(within(list).queryByText("上传中…")).toBeNull();
+});

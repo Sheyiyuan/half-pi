@@ -24,6 +24,19 @@ export interface ArtifactBlob {
   readonly sha256: string;
 }
 
+export interface ArtifactTransferProgress {
+  loaded: number;
+  total?: number;
+  percent?: number;
+}
+
+export type ArtifactTransferProgressCallback = (progress: ArtifactTransferProgress) => void;
+
+export interface ArtifactTransferOptions {
+  readonly signal?: AbortSignal;
+  readonly onProgress?: ArtifactTransferProgressCallback;
+}
+
 export interface MindTransport {
   setCredentials(credentials: ConnectCredentials): void;
   clearCredentials(): void;
@@ -32,8 +45,19 @@ export interface MindTransport {
   close(): void;
   // Resolves only after the command POST returns HTTP 202.
   send<K extends CommandType>(type: K, payload: CommandPayload<K>, signal: AbortSignal): Promise<void>;
-  fetchArtifact?(artifactId: string, maxBytes: number, signal?: AbortSignal): Promise<ArtifactBlob>;
-  uploadArtifact?(conversationId: string, blob: Blob, filename: string, signal?: AbortSignal): Promise<ArtifactRef>;
+  fetchArtifact?(
+    artifactId: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+    onProgress?: ArtifactTransferProgressCallback,
+  ): Promise<ArtifactBlob>;
+  uploadArtifact?(
+    conversationId: string,
+    blob: Blob,
+    filename: string,
+    signal?: AbortSignal,
+    onProgress?: ArtifactTransferProgressCallback,
+  ): Promise<ArtifactRef>;
 }
 
 export type TransportErrorCode =

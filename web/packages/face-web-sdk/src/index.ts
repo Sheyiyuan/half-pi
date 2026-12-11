@@ -19,7 +19,17 @@ export { isArtifactPreviewMediaType, parseArtifactRef, validArtifactFilename, va
 export { DirectMindTransport } from "./transport/direct.js";
 export type { DirectMindTransportOptions } from "./transport/direct.js";
 export { TransportError, FaceCommandError, SDKError } from "./transport/transport.js";
-export type { ArtifactBlob, ConnectCredentials, FaceSession, MindTransport, EventStreamListener, TransportErrorCode } from "./transport/transport.js";
+export type {
+  ArtifactBlob,
+  ArtifactTransferOptions,
+  ArtifactTransferProgress,
+  ArtifactTransferProgressCallback,
+  ConnectCredentials,
+  FaceSession,
+  MindTransport,
+  EventStreamListener,
+  TransportErrorCode,
+} from "./transport/transport.js";
 export type { BroadcastChannelFactory, TabChannel } from "./engine/tabs.js";
 export type { ExtensionRuntimeContext, FaceCapabilities, FaceSDKExtension } from "./extensions/registry.js";
 export type { ArtifactView, FaceSDKState, ChatStream, Draft, Notice, Diagnostic } from "./stores/state.js";

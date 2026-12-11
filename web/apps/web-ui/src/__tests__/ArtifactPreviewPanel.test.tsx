@@ -284,18 +284,18 @@ test("切换文件和卸载会取消请求、撤销 ObjectURL 并忽略迟到的
   expect(await screen.findByRole("img", { name: first.artifact.filename })).toHaveAttribute("src", "blob:first");
 
   rerender(view(slow.artifact));
-  expect(fetchBlob.mock.calls[0]?.[1]?.aborted).toBe(true);
+  expect((fetchBlob.mock.calls[0]?.[1] as AbortSignal | undefined)?.aborted).toBe(true);
   expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith("blob:first");
   expect(screen.queryByRole("img")).toBeNull();
   rerender(view(last.artifact));
-  expect(fetchBlob.mock.calls[1]?.[1]?.aborted).toBe(true);
+  expect((fetchBlob.mock.calls[1]?.[1] as AbortSignal | undefined)?.aborted).toBe(true);
   expect(await screen.findByRole("img", { name: last.artifact.filename })).toHaveAttribute("src", "blob:last");
   await act(async () => pending.resolve(slow.file));
   expect(screen.getByRole("img", { name: last.artifact.filename })).toBeVisible();
   expect(createObjectURL).toHaveBeenCalledTimes(2);
 
   unmount();
-  expect(fetchBlob.mock.calls[2]?.[1]?.aborted).toBe(true);
+  expect((fetchBlob.mock.calls[2]?.[1] as AbortSignal | undefined)?.aborted).toBe(true);
   expect(revokeObjectURL.mock.calls).toEqual([["blob:first"], ["blob:last"]]);
 });
 

@@ -1,4 +1,4 @@
-import { MAX_CHAT_ARTIFACT_IDS, type ArtifactRef } from "@half-pi/face-web-sdk";
+import { MAX_CHAT_ARTIFACT_IDS, type ArtifactRef, type ArtifactTransferProgress } from "@half-pi/face-web-sdk";
 import { ArrowUp, CircleAlert, Clock3, LoaderCircle, Paperclip, Square, X } from "lucide-react";
 import {
   useLayoutEffect, useRef, useState,
@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { canPreviewArtifactRef, getArtifactFileVisual } from "./artifactFileVisuals";
 import { useArtifactPreview } from "./ArtifactPreviewContext";
+import { resolveTransferProgress } from "./ArtifactTransferProgressBar";
 
 import { displayText, formatBytes } from "@/sdk/presentation";
 import type { BusySendBehavior } from "@/sdk/uiPrefs";
@@ -20,6 +21,7 @@ export interface ComposerAttachment {
   readonly mediaType?: string;
   readonly sizeBytes: number;
   readonly status: "staged" | "uploading" | "ready" | "error";
+  readonly uploadProgress?: ArtifactTransferProgress;
   readonly artifactId?: string;
   readonly artifact?: ArtifactRef;
   readonly thumbnailUrl?: string;
@@ -197,6 +199,7 @@ export function PromptComposer({
         const visual = getArtifactFileVisual(item.filename, item.mediaType, item.sizeBytes);
         const FileIcon = visual.Icon;
         const previewable = Boolean(openPreview && item.status === "ready" && item.artifact && canPreviewArtifactRef(item.artifact));
+        const uploadProgress = uploading ? resolveTransferProgress(item.uploadProgress, item.sizeBytes) : undefined;
         const content = <>
           {item.thumbnailUrl && !failed ? <span className="relative size-8 shrink-0 overflow-hidden rounded-md border border-hp-border-subtle bg-card">
             <img src={item.thumbnailUrl} alt={safeName} className="size-full object-cover" />
@@ -215,7 +218,7 @@ export function PromptComposer({
               uploading ? <LoaderCircle size={13.5} className="motion-safe:animate-spin" /> :
                 <FileIcon size={13.5} />}
           </span>}
-          <span className="grid min-w-0 gap-0.5">
+          <span className="grid min-w-0 gap-1">
             <span className="max-w-[22ch] min-w-0 truncate font-medium leading-tight" title={safeName}>{safeName}</span>
             <span className="flex items-center gap-1 text-[11px] leading-tight">
               <Badge variant="secondary" className="min-h-3.5 px-1 py-0 text-[9.5px] font-semibold">{visual.badge}</Badge>
@@ -223,10 +226,28 @@ export function PromptComposer({
                 {formatBytes(item.sizeBytes)}
               </span>
               {uploading && <span className="shrink-0 text-hp-accent-text">上传中…</span>}
+              {uploading && uploadProgress?.percent !== undefined && (
+                <span className="shrink-0 font-medium tabular-nums text-hp-accent-text">{uploadProgress.percent}%</span>
+              )}
               {item.status === "staged" && <span className="shrink-0 text-hp-text-muted">待上传</span>}
               {item.status === "ready" && <span className="sr-only">已就绪</span>}
               {failed && <span className="shrink-0 font-medium" role="status">{item.error ?? "上传失败"}</span>}
             </span>
+            {uploading && (
+              <span
+                role="progressbar"
+                aria-label={`上传进度 ${safeName}`}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={uploadProgress?.percent}
+                className="block h-1.5 w-full overflow-hidden rounded-full bg-hp-surface-active"
+              >
+                <span
+                  className="block h-1.5 rounded-full bg-hp-accent transition-[width] duration-150"
+                  style={{ width: `${uploadProgress?.percent ?? 100}%` }}
+                />
+              </span>
+            )}
           </span>
         </>;
         return <li key={item.id} data-status={item.status} data-file-category={visual.category} className={cn(

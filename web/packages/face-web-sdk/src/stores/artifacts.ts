@@ -2,7 +2,12 @@ import type { Engine } from "../engine/sdk.js";
 import { utf8Bytes } from "../protocol/schema.js";
 import { parseArtifactRef, validArtifactFilename, validArtifactID, validArtifactRef } from "../protocol/artifacts.js";
 import { FaceFeature, type ArtifactRef } from "../protocol/wire.js";
-import { SDKError, TransportError, type MindTransport } from "../transport/transport.js";
+import {
+  SDKError,
+  TransportError,
+  type ArtifactTransferOptions,
+  type MindTransport,
+} from "../transport/transport.js";
 import { hasScope } from "./reducer.js";
 import type { ArtifactView } from "./state.js";
 
@@ -13,6 +18,21 @@ export type ArtifactUploadFile = (Blob & { readonly name: string }) | {
 
 const defaultMaxBytes = 50 * 1024 * 1024;
 const maxSupportedBytes = 256 * 1024 * 1024;
+
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    "aborted" in value &&
+    typeof (value as AbortSignal).addEventListener === "function",
+  );
+}
+
+function normalizeTransferOptions(input?: AbortSignal | ArtifactTransferOptions): ArtifactTransferOptions {
+  if (!input) return {};
+  if (isAbortSignal(input)) return { signal: input };
+  return input;
+}
 
 function artifactEntry(artifact: ArtifactRef, status: ArtifactView["status"] = "ready"): [string, ArtifactView] {
   return [artifact.artifact_id, { artifact, conversationId: artifact.conversation_id, status }];
@@ -58,7 +78,8 @@ export class ArtifactsActions {
     return result;
   };
 
-  readonly fetchBlob = async (artifactId: string, signal?: AbortSignal) => {
+  readonly fetchBlob = async (artifactId: string, signalOrOptions?: AbortSignal | ArtifactTransferOptions) => {
+    const { signal, onProgress } = normalizeTransferOptions(signalOrOptions);
     const generation = this.engine.ready("face:sessions:read", FaceFeature.Artifacts);
     if (!validArtifactID(artifactId)) throw new SDKError("invalid_command");
     if (!this.transport.fetchArtifact) throw new SDKError("feature_unavailable");
@@ -69,7 +90,9 @@ export class ArtifactsActions {
     const active = this.controller.signal;
     const transferSignal = signal ? AbortSignal.any([signal, active]) : active;
     try {
-      const response = await this.transport.fetchArtifact(artifactId, maxBytes, transferSignal);
+      const response = onProgress
+        ? await this.transport.fetchArtifact(artifactId, maxBytes, transferSignal, onProgress)
+        : await this.transport.fetchArtifact(artifactId, maxBytes, transferSignal);
       this.engine.checkGeneration(generation);
       if (transferSignal.aborted) throw new TransportError("disconnected");
       if (response.blob.size > maxBytes) throw new TransportError("artifact_too_large", 200);
@@ -91,10 +114,11 @@ export class ArtifactsActions {
     }
   };
 
-  readonly download = async (artifactId: string): Promise<void> => {
+  readonly download = async (artifactId: string, options?: ArtifactTransferOptions): Promise<void> => {
     const generation = this.engine.generation();
-    const { blob, filename } = await this.fetchBlob(artifactId);
+    const { blob, filename } = await this.fetchBlob(artifactId, options);
     this.engine.checkGeneration(generation);
+    if (options?.signal?.aborted) throw new TransportError("disconnected");
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
     try {
@@ -108,7 +132,12 @@ export class ArtifactsActions {
     }
   };
 
-  readonly upload = async (conversationId: string, file: ArtifactUploadFile, signal?: AbortSignal): Promise<ArtifactRef> => {
+  readonly upload = async (
+    conversationId: string,
+    file: ArtifactUploadFile,
+    signalOrOptions?: AbortSignal | ArtifactTransferOptions,
+  ): Promise<ArtifactRef> => {
+    const { signal, onProgress } = normalizeTransferOptions(signalOrOptions);
     const generation = this.engine.ready("face:chat", FaceFeature.Artifacts);
     const state = this.engine.state();
     if (!hasScope(state, "face:sessions:write")) throw new SDKError("not_permitted");
@@ -127,7 +156,9 @@ export class ArtifactsActions {
     const active = this.controller.signal;
     const transferSignal = signal ? AbortSignal.any([signal, active]) : active;
     try {
-      const artifact = await this.transport.uploadArtifact(conversationId, blob, filename, transferSignal);
+      const artifact = onProgress
+        ? await this.transport.uploadArtifact(conversationId, blob, filename, transferSignal, onProgress)
+        : await this.transport.uploadArtifact(conversationId, blob, filename, transferSignal);
       this.engine.checkGeneration(generation);
       if (transferSignal.aborted) throw new TransportError("disconnected");
       if (!validArtifactRef(artifact) || artifact.conversation_id !== conversationId ||

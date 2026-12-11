@@ -52,7 +52,7 @@ test("宽屏缩略图打开停靠预览，关闭后恢复活动和原分类", as
     await user.click(dock.getByRole("button", { name: "返回活动" }));
     expect(screen.queryByRole("complementary", { name: "文件预览" })).toBeNull();
     expect(screen.getByRole("tab", { name: "执行", selected: true })).toBeVisible();
-    expect(fetchBlob.mock.calls[1]?.[1]?.aborted).toBe(true);
+    expect((fetchBlob.mock.calls[1]?.[1] as AbortSignal | undefined)?.aborted).toBe(true);
     expect(revoke).toHaveBeenCalledExactlyOnceWith("blob:panel");
   } finally {
     dispose();
@@ -71,7 +71,7 @@ test.each(["conversation", "logout"])("%s 清除预览，终止请求并释放 O
       else patch({ authenticated: false });
     });
     expect(screen.queryByRole("complementary", { name: "文件预览" })).toBeNull();
-    expect(fetchBlob.mock.calls[1]?.[1]?.aborted).toBe(true);
+    expect((fetchBlob.mock.calls[1]?.[1] as AbortSignal | undefined)?.aborted).toBe(true);
     expect(revoke.mock.calls.map(([url]) => url).sort()).toEqual(["blob:panel", "blob:thumbnail"]);
     act(() => patch({ selection: phaseOnline.selection, authenticated: true }));
     expect(screen.queryByRole("complementary", { name: "文件预览" })).toBeNull();
