@@ -1,6 +1,6 @@
 ---
 title: 15. Face 协议、快照、订阅与请求重放
-description: 应用协议 revision 3 在五个不同时刻拔掉网线，逐个看详情模式、工具历史和重连后如何恢复。
+description: 基于 HTTPS/OpenAPI + SSE 的 Face 协议：能力协商、详情模式、持久回执，以及在五个不同时刻拔掉网线后的恢复语义。
 sidebar:
   order: 15
   label: 15 · Face 协议
@@ -13,7 +13,17 @@ sidebar:
 <p><strong>本章要动的那一块：</strong>Face 在另一台机器上，不共享内存，网络随时会断。它怎么知道「现在这个对话是什么状态」？</p>
 </div>
 
-## 应用协议 revision 3：看见工具，但不改变事实
+## 传输承载与能力协商
+
+在 [第 11 章](../11-gateway-security/) 的生产架构中，Face 通过 `https://<host>:15707` 与 Mind 通信：
+
+- **鉴权与会话绑定**：支持 HTTP Basic（`label:token.application_key`）与单 Token 多连接 Bearer 鉴权（严禁在 URL Query 中传凭据）。客户端先连接 `GET /api/v1/events` 建立 SSE 事件流，在响应头 `Half-Pi-Session-ID` 与首条 `registered` 事件中拿到本次连接身份；随后通过 `POST /api/v1/*` 串行提交 JSON 命令（契约公开于 `/api/v1/openapi.json`），文件流走 `/api/v1/artifacts`。
+- **渐进式能力协商（Feature Negotiation）**：Mind 默认常开 `chat_stream.v1`、`chat_stream_resume.v1`、`run_progress.v1`、`message_pagination.v1`；扩展能力由客户端按需协商启用，避免旧客户端因为不认识新载荷而静默出错。主要协商特性包括：
+  - **恢复与取证**：`chat_receipts.v1`（持久回执对账）、`history_pagination.v1`（4 MiB 预算分页）、`reports.v1` / `rule_reports.v1`（可靠报告与规则报告）、`tool_output.v1`（溢出工具输出分页）
+  - **实时体验与控制**：`chat_thinking.v1`（思考过程流）、`chat_usage.v1`（上下文与 Cache 用量）、`chat_steer.v1`（活跃轮次中途插话）
+  - **管理与数据面**：`models.v1`（实时模型发现与测试）、`hands_manage.v1`（Hand 凭据管理）、`secrets.v1`（Write-Only 密钥保险箱）、`artifacts.v1`（双向文件传输）、`projects.v1` / `settings.v1` / `delegations.v1` / `work.v1`
+
+## 详情模式：看见工具，但不改变事实
 
 revision 3 为 `face.subscribe` 增加连接级 `detail_mode`：`operator` 省略时默认为 `transparent`；`observer` 省略时默认为 `summary`，显式请求 `transparent` 返回 `forbidden`，不能靠连接字段提升凭据权限。`summary` 只返回工具、状态、长度、摘要和告警；`transparent` 返回经过展示投影的参数、进度和结果。完整字段以 [`docs/tool-visibility.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/tool-visibility.md) 为准。
 
@@ -68,7 +78,7 @@ sequenceDiagram
 <p>关键是 <b>Chat 的生命周期绑定在「已接纳的业务操作」上，不绑定在连接上</b>。断线不取消 Chat；<a href="../10-face-mind-hand/">第 10 章</a>那条「连接生命周期 ≠ 业务生命周期」在这里兑现。</p>
 </div>
 
-终态记录会保留一段时间（有界保留，约 10 分钟、最多 256 条），足够覆盖常见的重连窗口，又不会无限增长。
+内存中的终态去重记录会保留一段时间（有界保留，约 10 分钟、最多 256 条）。在协商启用 `chat_receipts.v1` 后，恢复能力进一步升级为**SQLite 持久回执**：Chat 的终态回执与最终 assistant 消息检查点在同一事务中原子提交，即使跨 Mind 重启或超出内存窗口，Face 重连后依然可以按原 `request_id` 精确查证该请求是仍在运行、已提交成功还是已取消/失败。
 
 ## 不是所有请求都能自动重发
 

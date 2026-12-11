@@ -16,7 +16,8 @@ flowchart TD
     B --> C["安全执行与状态"]
     C --> D["Face / Mind / Hand"]
     D --> E["恢复、审计与压缩"]
-    E --> F["可用 Agent 系统"]
+    E --> F["鲁棒性、沙箱、协作与数据面"]
+    F --> G["端到端可用 Agent 系统"]
 ```
 
 ## 怎么读
@@ -27,7 +28,7 @@ flowchart TD
 
 每章开头会接住上一章留下的问题；中间的折叠**检查点**适合先自己判断再展开；章末的**证据地图**用于回查实现与测试。被否决的方案也值得看，因为很多架构边界正是从这些失败路径里长出来的。
 
-## 五段路线
+## 六段路线
 
 ### 第一段：让模型成为会行动的 Agent
 
@@ -56,13 +57,20 @@ flowchart TD
 14. [Mind 服务化与 Conversation Actor](./14-mind-service-actors/)
 15. [Face 协议、快照、订阅与请求重放](./15-face-protocol/)
 16. [异步审批、并发竞争与断线恢复](./16-async-approval/)
-17. [Headless Face 与全屏 TUI](./17-face-clients/)
+17. [Face 客户端：全屏 TUI、Headless 与 WebUI](./17-face-clients/)
 
 ### 第五段：走向可发布的系统
 
 18. [管理 CLI、跨平台边界与进程验收](./18-operations/)
 19. [为什么最终需要统一 Lifecycle 与可靠审计](./19-lifecycle-audit/)
 20. [上下文为什么会溢出，以及如何安全压缩](./20-context-compaction/)
-21. [毕业章：完整请求及主要异常路径](./21-graduation/)
+
+### 第六段：生产级鲁棒性、隔离与数据面
+
+21. [Prompt Cache 稳定性与运行时鲁棒性](./21-runtime-robustness/)
+22. [Hand OS 级沙箱与受控提权](./22-os-sandbox/)
+23. [Super-agent：可靠汇报、委派与跨 Hand Work](./23-super-agent/)
+24. [Artifact 文件传输与密钥保险箱](./24-artifacts-and-vault/)
+25. [毕业章：完整请求及主要异常路径](./21-graduation/)
 
 第一次阅读建议从 [第一章](./01-model-is-not-agent/) 开始。已经掌握主线时，可以直接跳到 [架构手册](../architecture/) 回查模块边界、状态机和源码入口。

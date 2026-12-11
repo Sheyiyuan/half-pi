@@ -38,7 +38,7 @@ sidebar:
 </section>
 </div>
 
-注意 Half-Pi 里**仍然有** `exec_command`——完全禁止命令执行会让 Agent 失去大量实用能力。区别在于它是一个有明确边界的工具：参数是结构化的，有专门的安全策略（黑名单、灰名单），执行时能设超时，取消时会杀掉整个进程树。它是「一个受管的危险工具」，不是「一个没有边界的后门」。
+注意 Half-Pi 里**仍然有** `exec_command`（以及配对的 `write_stdin`）——完全禁止命令执行会让 Agent 失去大量实用能力。区别在于它们是有明确边界的 **Unified Exec** 原语：参数结构化，受专门的安全策略（Shell Token 前缀规则、黑/灰名单）和 OS 级沙箱约束，短命令在 `yield_time_ms` 内直接返回，长交互命令返回 `session_id` 供 `write_stdin` 续接，后台任务通过 `durable: true` 持久化管理，取消时会杀掉整个进程树。它是「一个受管的危险工具」，不是「一个没有边界的后门」。
 
 ## 拆开一个工具定义
 
@@ -106,16 +106,24 @@ flowchart LR
 
 图里最后一个方框是本章故意留下的缺口。我们现在能找到实现、能校验参数形状了，但还没有回答任何关于「许可」的问题。
 
-## Half-Pi 现有的工具分两层
+## Half-Pi 的 10 个核心对内原语
 
-通用能力放在共享模块 `half-pi-core/tools`，Mind 特有的放在 Mind 内部：
+为了既覆盖真实研发场景又不让工具清单无序膨胀（每增加一个顶层工具都会占用提示词上下文，并在会话中途变动时击穿 Prompt Cache），Half-Pi 将默认对内工具收敛为 **10 个静态核心原语**，按职责分为三组：
 
-| 层 | 工具 | 为什么在这层 |
+| 类别 | 工具 | 所在层与核心职责 |
 |---|---|---|
-| 通用（core） | `read_file`、`write_file`、`edit_file`、`grep`、`grep_regex`、`list_files`、`exec_command` | Mind 和 Hand 都需要，共享实现避免两份代码漂移 |
-| Mind 特有 | `view_skill`、`list_skills`、`list_hands`、`use_hand`、`select_hand`、任务查询与取消等 | 只有 Mind 有 Skill 库和 Hand 连接，Hand 上不存在这些概念 |
+| **Unified Exec**（2） | `exec_command`、`write_stdin` | `half-pi-core/tools`；统一短命令、交互式 PTY（`tty: true` + `yield_time_ms` 返回 `session_id`）与持久后台任务（`durable: true`） |
+| **受控文件与搜索**（5） | `read_file`、`edit_file`、`write_file`、`grep`、`list_files` | `half-pi-core/tools`；分段读文件、精确/批量原子编辑与 unified diff、合并正则与 `.gitignore` 的内容搜索、结构化目录列举 |
+| **Mind 内核控制面**（3） | `hand`、`read_tool_output`、`view_skill` | Mind 特有；设备状态/默认工作区/后台任务统一控制面（取代早期分散的设备与任务工具）、溢出工具输出分页取证、受工作区隔离的 Skill 按需读取 |
 
-这个划分在 [第 12 章](../12-hand-guard/) 会有一个直接后果：Mind 和 Hand 各自持有自己的目录，两边的工具集**可能不一致**。Hand 上没有的工具，Mind 不能要求它执行。
+在此之上，还有两类不常驻或按需挂载的能力：启用只读子代理委派时挂载 `delegate_task`，启用 Artifact 文件传输时挂载 `publish_file` / `fetch_artifact`；而 `use_hand` 则退居为调用自定义 Hand 扩展工具的隐藏兜底。
+
+这 10 个核心原语同时落地了两项关键工程约束：
+
+1. **统一 `hand_id` 路由**：前 7 个工作环境原语直接接受可选 `hand_id` 参数。模型不再需要记住一套「本地工具 + 另一套远程包装工具」，Mind 会在审批前把路由解析并冻结为确定的 `target_hand_id`，纯服务模式下绝不静默回退到 Mind 宿主机。
+2. **双层先读后写 + SHA-256 守卫**：`read_file` 读取文件时会返回内容与 `{ canonical_path, sha256, size, mtime_unix_ns }`，由 Mind 会话 Actor 登记到观测表 `observedFiles`；之后调用 `edit_file` 或覆写已有文件的 `write_file` 时，未读过的文件在审批前直接拒绝，通过后 Mind 会把 `expected_sha256` 一并传给目标设备，落盘前再次比对磁盘指纹，防止盲改和并发覆盖。
+
+通用原语（前 7 个）与 Mind 控制面（后 3 个）的划分在 [第 12 章](../12-hand-guard/) 还有一个直接后果：Mind 和 Hand 各自持有自己的 Catalog，两边的工具集与策略**可能不一致**。Hand 上禁用或不存在的工具，Mind 不能强迫它执行。
 
 <details class="checkpoint"><summary>检查点：把工具描述写得非常严格（「禁止读取任何密钥文件」），能代替参数校验吗？</summary>
 
@@ -147,6 +155,7 @@ flowchart LR
 |---|---|
 | [`executor/types.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-core/executor/types.go) | Tool、Schema、确认标志与 Reviewer 参数投影契约 |
 | [`executor/catalog_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-core/executor/catalog_test.go) | Catalog 隔离、拷贝和派生行为 |
-| [`half-pi-core/tools/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-core/tools) | 通用工具的实际实现与参数定义 |
+| [`half-pi-core/tools/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-core/tools) | 通用原语、Unified Exec 与先读后写 SHA-256 的实际实现 |
+| [`docs/tool-suite-redesign.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/tool-suite-redesign.md) | 10 核心原语收敛、`hand_id` 路由与 Unified Exec 设计 |
 
 <nav class="tutorial-progress"><a href="../03-model-providers/">← 上一章</a><span>4 / 21</span><a href="../05-registration-is-not-safety/">下一章 →</a></nav>

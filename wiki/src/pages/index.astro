@@ -214,8 +214,9 @@ const frontmatter = {
                     <h3>Mind · 灵魂</h3>
                 </div>
                 <p>
-                    常驻的智能与状态中心。保存会话、驱动 LLM
-                    决策、调度设备、管理审批与审计。不管你从哪台终端进入，她都能恢复对话和正在处理的任务。
+                    常驻的智能与状态中心。保存会话与稳定 Prompt Cache，驱动 LLM
+                    决策与多设备调度，统一治理审批、密钥保险箱、Artifact
+                    中转与全链路审计。无论你从哪台终端进入，她都能无缝恢复对话与任务。
                 </p>
             </div>
 
@@ -227,8 +228,9 @@ const frontmatter = {
                     <h3>Face · 交互</h3>
                 </div>
                 <p>
-                    无状态交互入口。全屏终端工作台、Headless
-                    JSONL、未来的浏览器和 IM——同一套加密协议，同一个她。
+                    无状态多端交互入口。纯静态 React WebUI、全屏终端
+                    TUI、Headless JSONL 与 <code>report-follow</code>——同一套
+                    HTTPS/SSE 协议，同一个她。
                 </p>
             </div>
 
@@ -240,8 +242,8 @@ const frontmatter = {
                     <h3>Hand · 执行</h3>
                 </div>
                 <p>
-                    部署在每台设备上的轻量执行节点。读文件、跑构建、查服务状态——Mind
-                    发出意图，Hand 执行并保留最终守门权。
+                    部署在每台设备上的轻量执行节点，经 TLS gRPC 主动连回 Mind。提供
+                    10 个核心对内原语、交互式终端、OS 级沙箱与本机最终守门权。
                 </p>
             </div>
         </div>
@@ -260,57 +262,59 @@ const frontmatter = {
             <div class="home-scenario">
                 <div class="home-scenario-title">
                     <RefreshCw aria-hidden="true" size={18} />
-                    <strong>跨设备上下文延续</strong>
+                    <strong>跨设备上下文与文件流转</strong>
                 </div>
                 <p>
-                    通勤路上用手机指挥她运维服务器，到办公室坐下打开电脑——上下文无缝跟上。她不会问「你是谁」，她知道是你。
+                    通勤路上用手机 WebUI 指挥服务器，到办公室打开电脑 TUI——上下文、中途插话（Steer）与双向
+                    Artifact 文件传输无缝衔接，她知道是你。
                 </p>
             </div>
 
             <div class="home-scenario">
                 <div class="home-scenario-title">
                     <SquareTerminal aria-hidden="true" size={18} />
-                    <strong>远程执行与后台任务</strong>
+                    <strong>交互终端、后台任务与跨 Hand 委派</strong>
                 </div>
                 <p>
-                    你在外面，家里 PC
-                    在跑一个耗时很长的任务。掏出手机问她「那个跑完了吗？」——她告诉你结果。任务跨断线继续，不需要你守着。
+                    Unified Exec 统一短命令与交互式 PTY，耗时作业作为 durable
+                    task 跨断线运行；支持单设备只读委派、跨 Hand Work
+                    汇总与规则报告自动跟进。
                 </p>
             </div>
 
             <div class="home-scenario">
                 <div class="home-scenario-title">
                     <ShieldCheck aria-hidden="true" size={18} />
-                    <strong>安全审批，全程可审计</strong>
+                    <strong>OS 级沙箱与全程可审计审批</strong>
                 </div>
                 <p>
-                    不管你在 REPL 里还是在远程 Face
-                    上，审批走同一个流程：SHA-256 绑定
-                    run、设备和参数摘要，不可篡改，从 admission
-                    到结果全链路审计。
+                    Hand 侧提供 Linux <code>bwrap</code> / macOS Seatbelt
+                    沙箱与单次提权闭环，配合先读后写 + SHA-256 防篡改、Shell
+                    Token 词法策略与全链路无秘密审计。
                 </p>
             </div>
 
             <div class="home-scenario">
                 <div class="home-scenario-title">
                     <LockKeyhole aria-hidden="true" size={18} />
-                    <strong>端到端加密通信</strong>
+                    <strong>TLS 传输与密钥保险箱盲注入</strong>
                 </div>
                 <p>
-                    Face 与 Hand 使用独立凭据，token + application key
-                    共同派生方向隔离密钥，AES-128-GCM 强制加密全部业务
-                    payload，单调序号防重放。
+                    Hand 使用 TLS gRPC 双向流、Face 使用 HTTPS/SSE；Mind
+                    AES-256-GCM 密钥保险箱经句柄盲注入与双向输出脱敏，明文永不进入
+                    LLM 上下文与日志。
                 </p>
             </div>
 
             <div class="home-scenario">
                 <div class="home-scenario-title">
                     <MonitorSmartphone aria-hidden="true" size={18} />
-                    <strong>不挑平台</strong>
+                    <strong>跨平台原生与零 BFF WebUI</strong>
                 </div>
                 <p>
-                    Mind / Face / Hand 全部提供 Linux、macOS 和 Windows
-                    原生二进制。Unix 杀进程组，Windows Job Object 杀进程树。
+                    Mind / Face / Hand 均提供 Linux、macOS、Windows
+                    原生二进制（Unix 进程组 / Windows Job Object 清理）；纯静态
+                    React WebUI 与框架无关 Web SDK 直连 Mind。
                 </p>
             </div>
 
@@ -320,8 +324,9 @@ const frontmatter = {
                     <strong>自托管，你掌握一切</strong>
                 </div>
                 <p>
-                    数据留在你的机器上，Mind
-                    运行在你自己的服务器里。没有第三方看见你的会话、文件和凭据。
+                    会话、Artifact 与加密保险箱留在你自己的服务器里。支持
+                    OpenAI 兼容 / Gemini / Anthropic 多 Provider
+                    与实时模型发现，没有第三方看见你的数据与凭据。
                 </p>
             </div>
         </div>
@@ -375,11 +380,11 @@ const frontmatter = {
                     >。只描述代码与测试能够证明的能力。
                 </p>
                 <ul>
-                    <li>五个 Go 模块的职责与依赖方向</li>
-                    <li>三条信任边界：模型 · 协议 · 设备</li>
-                    <li>Gateway 协议、握手、加密与 Hub</li>
-                    <li>关键状态机与终态竞争规则</li>
-                    <li>权威状态归属与内容覆盖矩阵</li>
+                    <li>五个 Go 模块与 <code>web/</code> 前端工作区的职责与依赖方向</li>
+                    <li>四条信任边界：模型 · 传输 · 设备与沙箱 · 密钥盲注入</li>
+                    <li>Hand TLS gRPC、Face HTTPS/SSE 与 WebUI SDK 架构</li>
+                    <li>10 个核心对内原语、Super-agent 委派 / Work 与 Artifact 中转</li>
+                    <li>关键状态机、终态竞争规则与内容覆盖矩阵</li>
                 </ul>
                 <a class="home-module-link" href="./architecture/">
                     <span>查看架构手册</span>

@@ -99,14 +99,15 @@ Mind 已经持有对话、审批和协调状态了。让它顺便决定「Hand �
 
 ## 五个模块支撑三个进程
 
-代码组织上是五个 Go 模块：
+代码组织上是五个 Go 模块加一个纯前端 `web/` 工作区：
 
 ```
-gateway-core/    # 通信协议、握手、加密、Hub
-half-pi-core/    # ToolRuntime、安全策略、Lifecycle、通用工具
+gateway-core/    # Hand TLS gRPC、Face HTTPS/SSE、协议 DTO、Hub
+half-pi-core/    # 10 核心原语、ToolRuntime、OS 沙箱、安全策略、Lifecycle
 half-pi-mind/    # Mind：智能 + 状态 + 协调
-half-pi-hand/    # Hand：设备侧执行
-half-pi-face/    # Face：客户端
+half-pi-hand/    # Hand：设备侧执行 + OS 沙箱
+half-pi-face/    # Face：原生 TUI / Headless / report-follow 客户端
+web/             # WebUI Face：@half-pi/face-web-sdk + 纯静态 React SPA
 ```
 
 前两个是共享库，这样 Mind 和 Hand 用的是**同一份** ToolRuntime 和安全策略实现——不是两份看起来一样的代码。跨模块只能导入公开路径，`internal/` 下的东西不能跨模块引用，模块间通过导出接口交互。
@@ -126,9 +127,9 @@ sequenceDiagram
     U->>F: 读 README 并总结
     F->>M: 带 conversation 和 request 身份
     M-->>F: 已接纳
-    M->>M: Agent 循环，模型选择 use_hand
+    M->>M: Agent 循环，模型调用 read_file(hand_id="study-pc")
     M->>M: 授权 + 创建 RemoteRun
-    M->>H: 加密 RPC
+    M->>H: TLS gRPC 加密 RPC
     H->>H: 本地再裁决一次
     H-->>M: 结果
     M->>M: 先提交权威状态

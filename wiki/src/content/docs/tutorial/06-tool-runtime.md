@@ -20,7 +20,7 @@ sidebar:
 <div class="lenses" style="--cols:3">
 <section>
 <h3>确定性策略</h3>
-<p>硬编码规则。<code>rm -rf /</code>、<code>mkfs</code>、fork 炸弹在黑名单里；<code>rm</code>、<code>sudo</code>、<code>chmod</code> 在灰名单里。</p>
+<p>纯 Go Shell Token 词法解析 + <code>Deny &gt; Ask &gt; Allow</code> 前缀规则。硬编码黑名单（如 <code>rm -rf /</code>、<code>mkfs</code>、fork 炸弹）直接拒绝；遇到命令替换 <code>$(...)</code>、复合链 <code>&amp;&amp;</code>/<code>|</code>、重定向或未闭合引号时自动禁用前缀放行，降级为人工确认。</p>
 <p class="verdict">快、可预测、不可协商</p>
 </section>
 <section>
@@ -43,11 +43,13 @@ sidebar:
 
 | 裁决 | 能被 Reviewer 放宽吗 | 能被用户放宽吗 | 说明 |
 |---|---|---|---|
-| strict 模式下的硬拒绝 | 否 | 否 | 黑名单命令没有「我确定要执行」这个选项 |
+| 硬编码黑名单 / `strict` 硬拒绝 | 否 | 否 | 黑名单命令没有「我确定要执行」这个选项 |
 | Hand 设备侧本地拒绝 | 否 | 否 | 设备所有者的边界，Mind 无权覆盖（[第 12 章](../12-hand-guard/)） |
-| 工具声明的 `DefaultConfirm` | 否 | —— | 工具作者的不变量；Reviewer 说 allow 也照样问用户 |
-| 模型传入 `confirm: true` | 否 | —— | 模型主动要求确认，不能被自动放行吃掉 |
-| 灰名单命中 | 否 | 是 | 升级为用户审批，用户可以批准 |
+| 沙箱提权（`sandbox_escalate`）/ 未沙箱化 `tty` / `require_confirm` 密钥与高危披露命令 | 否 | 是（仅人工） | 即使在 `review` 或 `yolo` 模式下也强制进入人工审批，不能由 Reviewer 或自动模式放行 |
+| `ReviewRequireUser` 参数投影 | 否 | 是（仅人工） | 含敏感内容的字段不得发给 Reviewer，强制升级人工审批 |
+| 工具声明的 `DefaultConfirm`（如 `edit_file`、`write_file`） | 仅 `review` 模式下的工作区编辑 | 是 | `normal` 需人工确认，`review` 由无工具 Reviewer 审阅，`yolo` 放行，`strict` 拒绝；但敏感发布等独立标记仍强制问人 |
+| 模型传入 `confirm: true` | 否 | 是 | 模型主动要求确认，不能被自动放行吃掉 |
+| 灰名单或 Shell 语法降级命中 | 否 | 是 | 升级为用户审批，用户可以批准 |
 
 <div class="keypoint">
 <p>规则只有一句：<b>每一层只能收紧，不能放宽。</b>任何一个环节说「拒绝」或「必须问人」，后面的环节都不能把它改回「自动允许」。</p>
@@ -61,10 +63,10 @@ sidebar:
 
 | 模式 | 行为 |
 |---|---|
-| `strict` | 最严。硬拒绝不可覆盖 |
-| `normal` | 黑名单拒绝，灰名单（`rm`、`sudo`、`chmod` 等）要求用户确认 |
-| `review` | 需要判断时调用独立 AI Reviewer；它只能返回 allow 或 require_user |
-| `yolo` | 大部分自动放行——但仍然**不能**越过 `DefaultConfirm` 和硬拒绝 |
+| `strict` | 最严。硬拒绝与工作区写入拒绝不可覆盖 |
+| `normal` | 黑名单拒绝；灰名单（`rm`、`sudo`、`chmod` 等）、Shell 复杂语法降级与 `DefaultConfirm` 工具要求用户确认 |
+| `review` | 工作区编辑等需要语义判断的操作交给独立 AI Reviewer（可通过 `review_model_id` 动态指定审查模型）；Reviewer 只能返回 `allow` 或 `require_user` |
+| `yolo` | 常规操作与工作区编辑自动放行——但仍然**不能**越过硬拒绝、Hand 本地拒绝、`sandbox_escalate` 沙箱提权、未沙箱化 `tty` 以及 `require_confirm` 密钥 / 高危密钥披露命令 |
 
 配置里还能读到 `trust` 和 `ai_review` 两个名字，它们是历史别名，读取时兼容，持久化时统一写成 `review`。
 
@@ -132,15 +134,15 @@ flowchart TD
 
 ## 审批对象绑定了什么
 
-用户点「允许」时，到底允许了什么？绑定内容包括：approval ID、request ID、run ID、工具名、**参数摘要**和过期时间。
+用户点「允许」时，到底允许了什么？绑定内容包括：approval ID、request ID、run ID、冻结的目标设备 `target_hand_id`、工具名、**规范参数摘要**、所引用的密钥句柄版本以及过期时间。
 
-参数摘要是 [第 5 章](../05-registration-is-not-safety/) 那个 TOCTOU 攻击的直接对策：批准与具体参数绑死，参数一改摘要就不匹配，批准自动失效。过期时间则解决另一个问题——一个几小时前弹出的审批框，用户可能早已不记得上下文，此时点允许是没有意义的同意。
+参数摘要是 [第 5 章](../05-registration-is-not-safety/) 那个 TOCTOU 攻击的直接对策：批准与具体参数、目标设备、密钥版本绑死，任何一项变化都会导致摘要不匹配，批准自动失效。无论是常规工具调用、OS 沙箱单次提权（`sandbox_escalate` + `justification`），还是需要注入保险箱密钥的命令，都必须经过同一条 `ToolRuntime` 审批与审计链，不存在任何旁路。过期时间则解决另一个问题——一个几小时前弹出的审批框，用户可能早已不记得上下文，此时点允许是没有意义的同意。
 
 审批还有一个特点：它是**进程级**的。同一个审批可能同时展示在本地 REPL 和多个远程 Face 上，谁先做出合法裁决谁生效。这条并发路径本章只是提一句，[第 16 章](../16-async-approval/) 会完整处理它。
 
-<details class="checkpoint"><summary>检查点：yolo 模式能不能越过工具声明的 DefaultConfirm？</summary>
+<details class="checkpoint"><summary>检查点：yolo 模式是不是意味着「彻底关闭安全检查」？</summary>
 
-不能。`DefaultConfirm` 表达的是工具作者的不变量——「这个操作无论在什么模式下都该让人看一眼」。安全模式调整的是默认倾向，不是推翻工具自身的声明。这也是「只能收紧」原则的一个实例。
+不是。`yolo` 模式只是放宽了常规灰名单和工作区编辑（`DefaultConfirm`）的人工确认，但硬编码黑名单、Hand 设备侧本地拒绝、OS 沙箱单次提权（`sandbox_escalate`）、未沙箱化的交互 `tty`，以及带 `require_confirm` 的密钥注入和高危披露命令（如 `env`、`printenv`、`echo`、`base64`）依然强制拦截或升级人工审批。安全模式调整的是摩擦等级，不是拆掉底线。
 
 </details>
 

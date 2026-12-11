@@ -1,27 +1,27 @@
 ---
-title: 17. Headless Face 与全屏 TUI
-description: 一套协议，两种交互形态——共享什么、各自负责什么，以及为什么终端要转义控制字符。
+title: 17. Face 客户端：全屏 TUI、Headless 与 WebUI
+description: 一套 HTTPS/SSE 协议支撑三种官方形态——全屏 TUI、Headless JSONL（含 report-follow）与纯静态 WebUI SPA，以及各自的渲染安全边界。
 sidebar:
   order: 17
   label: 17 · Face 客户端
 ---
 
-<p class="stage-marker">阶段 17 · 一个协议，两种交互形态</p>
+<p class="stage-marker">阶段 17 · 一个协议，三种交互形态</p>
 
 <div class="bridge">
 <p><strong>上一章的结论：</strong>审批可以从任意客户端异步处理，首裁决胜出且审计先行。</p>
-<p><strong>本章要动的那一块：</strong>协议齐备了，但还没有真正的客户端。而两类用户的需求几乎相反——人要富交互界面，程序要干净的机器可读输出。</p>
+<p><strong>本章要动的那一块：</strong>协议齐备了，但还没有真正的客户端。而三类使用场景的需求截然不同——终端开发者要全屏键盘工作台，自动化脚本与其他 Agent 要干净的机器可读流，图形桌面与移动端用户要开箱即用的浏览器界面。</p>
 </div>
 
-## 两种需求，两种形态
+## 三种需求，三种官方形态
 
-| | 人类用户 | 自动化程序 |
-|---|---|---|
-| 想要 | 浏览对话、看进度、处理审批、查任务 | stdout 上只有可解析的协议消息 |
-| 输出 | 富文本、布局、颜色 | 严格 JSONL，一行一条 |
-| 最怕 | 信息看不清、界面错乱 | 混进一行提示日志，管道就废了 |
+| | 全屏 TUI（`half-pi-face`） | Headless & `report-follow`（`half-pi-face`） | WebUI Face（`web-ui` + Web SDK） |
+|---|---|---|---|
+| **面向** | 终端交互用户 | 脚本、E2E 测试、其他 Agent | 桌面/移动端浏览器用户 |
+| **输出** | Bubble Tea 全屏布局、Markdown 渲染 | 严格 JSONL，一行一条（stdout 零杂音） | React 19 SPA、虚拟滚动、图片/Diff 预览 |
+| **最怕** | 控制字符注入、视口跳动、误触审批 | 混进一行提示日志导致管道崩溃 | XSS 注入、凭据泄露、跨标签页抢连 |
 
-Half-Pi 因此有两种模式：**TUI**（Bubble Tea 全屏工作台）和 **Headless**（JSONL 管道）。
+Half-Pi 因此在同一套 Mind Face HTTPS/SSE 协议之上提供三种官方客户端：**Bubble Tea 全屏 TUI**、**Headless JSONL（含 `report-follow` 持久游标消费）**，以及 **WebUI Face**（`@half-pi/face-web-sdk` + `web-ui` 纯静态 SPA）。
 
 ## 共享什么，各自负责什么
 
@@ -29,30 +29,32 @@ Half-Pi 因此有两种模式：**TUI**（Bubble Tea 全屏工作台）和 **Hea
 
 <div class="lenses" style="--cols:2">
 <section>
-<h3>两者共享</h3>
-<p>同一个加密 <code>client.Connection</code>、同一套 <code>face.*</code> command / event / result 结构、同样的 scope 检查、同样的重连与 replay 语义。</p>
+<h3>三者共享</h3>
+<p>同一套 Mind Face HTTPS/SSE 传输（<code>GET /api/v1/events</code> + <code>POST /api/v1/*</code> + <code>/api/v1/artifacts</code>）、同一套 <code>face.*</code> 命令与事件契约、同样的 scope 检查、同样的能力协商与 <code>chat_receipts.v1</code> 恢复语义。</p>
 <p class="verdict">身份与协议不分叉</p>
 </section>
 <section class="is-chosen">
 <h3>各自负责</h3>
-<p>怎么渲染、怎么组织本地状态、怎么响应输入。TUI 有 reducer 和布局，Headless 直接透传。</p>
+<p>怎么渲染、怎么组织本地状态、怎么响应输入。TUI 有 Bubble Tea 单 reducer，Headless / <code>report-follow</code> 直接透传 JSONL，WebUI 基于纯 TypeScript SDK 驱动浏览器视图。</p>
 <p class="verdict">只有表现层不同</p>
 </section>
 </div>
 
 ```mermaid
 flowchart TD
-    CONN["共同的加密 Connection"] --> H["Headless JSONL"]
-    CONN --> T["Bubble Tea TUI"]
-    H --> AUTO["脚本 / 其他 Agent"]
-    T --> R["单一 reducer"]
-    R --> V["Chat / Activity / Composer"]
-    V --> HUMAN["人类用户"]
+    GW["Mind Face HTTPS/SSE<br/>/api/v1/events · /api/v1/* · /api/v1/artifacts"] --> NATIVE["half-pi-face (Go 客户端)"]
+    GW --> SDK["@half-pi/face-web-sdk (纯 TS)"]
+    NATIVE --> H["Headless JSONL / report-follow"]
+    NATIVE --> T["Bubble Tea 全屏 TUI"]
+    SDK --> W["web-ui (React 19 纯静态 SPA)"]
+    H --> AUTO["脚本 / 游标消费者 / 其他 Agent"]
+    T --> HUMAN1["终端用户"]
+    W --> HUMAN2["浏览器 / 移动端用户"]
 ```
 
-为什么不给 Headless 开一条直接调用 Mind 内部函数的捷径？因为那样测出来的**集成信心是假的**。真实协议、加密握手、scope 检查恰恰是最需要验收的部分——绕过它们的测试通过了，只说明绕过的那条路能用。这和 [第 3 章](../03-model-providers/) 的 ScriptedProvider、[第 5 章](../05-registration-is-not-safety/) 拒绝 `SkipChecks` 是同一条原则。
+为什么不给 Headless 开一条直接调用 Mind 内部函数的捷径，也不为 WebUI 单独写一个带 Cookie 的 Go BFF 网关？因为那样测出来和维护的**安全边界是分叉的**。真实 HTTPS/SSE 协议、凭据鉴权、scope 检查恰恰是最需要统一验收的部分——绕过它们的测试通过了，只说明绕过的那条路能用。这和 [第 3 章](../03-model-providers/) 的 ScriptedProvider、[第 5 章](../05-registration-is-not-safety/) 拒绝 `SkipChecks` 是同一条原则。
 
-实际收益是：Headless Face 可以直接用于真实进程的端到端测试，也可以让**另一个 Agent** 通过它接入 Half-Pi。
+实际收益是：Headless Face 可以直接用于真实进程的端到端测试、让**另一个 Agent** 接入 Half-Pi，而 `report-follow` 模式通过持久本地游标持续拉取可靠报告与规则报告 JSONL（断线重启后从水位断点续读，按 `report_id` 幂等去重）。
 
 ## 终端要防的三件事
 
@@ -78,6 +80,20 @@ operator TUI 默认以 `transparent` 订阅：工具卡片展示经过投影的�
 
 **非交互环境明确失败。** 在管道里请求 TUI 模式会直接报错并提示用 `--mode headless`，而不是降级成一堆乱码。
 
+## WebUI Face：零 BFF 的纯静态 SPA 与 Web SDK
+
+浏览器端没有引入额外的 Go Web 后端或 Cookie 会话层，而是拆成两层纯 TypeScript 工程：
+
+- **`@half-pi/face-web-sdk`（`web/packages/face-web-sdk`）**：框架无关、零 DOM / React 依赖的协议核心。直接用 `fetch()` 读取 `GET /api/v1/events` 的 SSE 流并核验 `Half-Pi-Session-ID` 与 `registered` 事件；通过单连接串行 `POST` 队列对齐 Mind 的命令互斥语义（遇偶发 `503` 做有界退避，切换 `connectionGeneration` 时立即取消旧队列）；并通过 `BroadcastChannel` 协调同源多标签页（仅按 `serverUrl + label` 探测占用，绝不广播凭据）。
+- **`web-ui`（`web/apps/web-ui`）**：基于 React 19 + Vite + Tailwind v4 + shadcn/ui（`--hp-*` Design System）构建的纯静态 SPA，覆盖虚拟滚动对话、执行过程折叠块、草稿对话 Hand 工作区选择、独立 Hand 管理页、Artifact 图片/文本预览、Settings 模型发现与 Write-Only 密钥保险箱面板，以及针对 `sandbox_escalate` 和高危密钥披露命令的审批高亮警示。
+
+部署上支持两种零 BFF 形态，安全边界同样严格：
+
+- **形态 A · 独立静态托管**：将 `dist/` 放到 Nginx / Caddy / CDN，在 Mind 配置精确白名单 `server.cors_allowed_origins`（严禁通配符 `*`，暴露 `Half-Pi-Session-ID` 与 Artifact 响应头）。
+- **形态 B · Mind 同源挂载**：配置 `server.web_dir` 直接由 Mind HTTPS 端口托管静态资源，免 CORS 且附带严格 CSP 与路径穿越防护。
+
+与终端转义 C0/C1 控制字符同理，浏览器侧也必须防**输出侧注入**：Markdown 经 `DOMPurify` 白名单净化，Diff / Log / 工具参数始终作为纯文本节点渲染；凭据默认仅驻留内存，仅在用户勾选「记住凭据」时存入同源 `localStorage`（遇 `401`、`principal_changed` 或登出立即清空，禁止写入 Cookie 或 URL）。
+
 ## 重连时的克制
 
 Connector 持有凭据，按 generation 隔离连接，断线自动退避重连。恢复行为遵循 [第 15 章](../15-face-protocol/) 的规则：
@@ -91,7 +107,7 @@ Headless 始终输出经过严格校验的结构化 JSONL。summary 客户端即
 
 <details class="checkpoint"><summary>检查点：为了方便测试，Headless 直接调 Mind 的本地函数、跳过 Gateway，可以吗？</summary>
 
-不可以。加密握手、scope 检查、command 路由正是要验收的行为。绕过它们的测试只能证明「绕过后的路径能跑」，而生产环境走的是另一条路。Half-Pi 的进程 E2E 用真实的 `-race` 二进制、真实端口、真实握手，理由就是这个。
+不可以。HTTPS/SSE 鉴权、scope 检查、command 路由正是要验收的行为。绕过它们的测试只能证明「绕过后的路径能跑」，而生产环境走的是另一条路。Half-Pi 的进程 E2E 用真实的 `-race` 二进制、真实端口、真实 TLS 传输，理由就是这个。
 
 </details>
 
@@ -117,9 +133,11 @@ Headless 始终输出经过严格校验的结构化 JSONL。summary 客户端即
 
 | 证据 | 证明什么 |
 |---|---|
-| [`headless/runner.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-face/internal/headless/runner.go) | Headless JSONL 走正式协议循环 |
+| [`headless/runner.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-face/internal/headless/runner.go) | Headless JSONL 与 `report-follow` 走正式 HTTPS/SSE 协议循环 |
 | [`tui/reducer_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-face/internal/tui/reducer_test.go) | 首次发送、gap 恢复与 generation 隔离 |
+| [`web/packages/face-web-sdk`](https://github.com/Sheyiyuan/half-pi/tree/main/web/packages/face-web-sdk) | 纯 TypeScript SSE 客户端、串行命令队列与多标签页协调 |
+| [`docs/web-face-architecture.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/web-face-architecture.md) | WebUI 纯静态 SPA、CORS / `server.web_dir` 与前端安全边界 |
 | [`docs/ai-face-protocol.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/ai-face-protocol.md) | Headless Face 的接入约定 |
-| [`docs/tool-visibility.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/tool-visibility.md) | TUI/Headless 详情模式与恢复边界 |
+| [`docs/tool-visibility.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/tool-visibility.md) | TUI/Headless/WebUI 详情模式与恢复边界 |
 
 <nav class="tutorial-progress"><a href="../16-async-approval/">← 上一章</a><span>17 / 21</span><a href="../18-operations/">下一章 →</a></nav>

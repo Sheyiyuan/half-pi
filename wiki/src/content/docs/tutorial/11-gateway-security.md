@@ -6,11 +6,11 @@ sidebar:
   label: 11 · Gateway 安全
 ---
 
-<p class="stage-marker">阶段 11 · 不把 WebSocket 当裸管道</p>
+<p class="stage-marker">阶段 11 · 从裸管道到标准 TLS gRPC 与 HTTPS/SSE</p>
 
 <div class="bridge">
 <p><strong>上一章的结论：</strong>拆成三个进程，权威状态在 Mind，设备许可在 Hand。</p>
-<p><strong>本章要动的那一块：</strong>「Face 连上 Mind」这句话现在还没有任何内容。Mind 凭什么相信连进来的是 Face 而不是别人？这一章用五个版本逐步回答，每一版都先让攻击者赢一次。</p>
+<p><strong>本章要动的那一块：</strong>「Face 和 Hand 连上 Mind」这句话现在还没有任何内容。Mind 凭什么相信连进来的是合法客户端而不是别人？本章先通过历史上的四个协议版本，看清身份、加密、transcript 完整性与前向保密的坑，最后落到 Half-Pi 当前生产采用的 <strong>Hand TLS gRPC + Face HTTPS/SSE</strong> 架构。</p>
 </div>
 
 ## v0：明文 JSON over WebSocket
@@ -126,19 +126,44 @@ type HandshakeTranscript struct {
 
 这和 [第 9 章](../09-skills/) 里 `view_skill` 对「不存在」和「无权限」返回同一个错误是同一个模式：**错误信息的差异本身就是信息。**
 
-## 还没解决的问题
+## 生产落地：为什么演进为 Hand TLS gRPC + Face HTTPS/SSE
 
-诚实地列出当前边界：
+v3 堵住了应用层握手的漏洞，但也诚实地暴露出自定义 WebSocket 协议的三个边界：
 
-- 没有 TLS 时，握手**元数据**仍是明文可见的——peer 类型、label、时序、消息长度
-- 没有静态非对称服务端身份，客户端无法在首次连接前独立验证服务端
-- 没有握手限流，暴力尝试没有速率限制
+- 没有 TLS 时，握手**元数据**（peer 类型、label、时序、消息长度）仍是明文可见的
+- 没有静态非对称服务端身份，客户端无法在首次连接前独立验证服务端证书
+- 浏览器 WebUI、二进制大文件分块流、健康检查与反向代理生态，在自定义加密 WebSocket 上都需要反复造轮子
 
-这些是已知缺口，不是本章假装解决了的东西。
+因此，Half-Pi 将 WebSocket v3 保留在 `gateway-core/wss/` 作为历史演进与兼容测试层，**生产传输全面演进为按角色分道的两套标准 TLS 协议**：
 
-<details class="checkpoint"><summary>检查点：已经用 wss（TLS）了，应用层的序号和 session 还有必要吗？</summary>
+```mermaid
+flowchart LR
+    H["Hand 节点"] <-->|"handgrpc · TLS :15708<br/>Connect 双向流 + Artifact 分块流"| M["Mind Hub<br/>Principal · Generation · 即时撤权"]
+    F["Face (TUI / Headless / WebUI)"] <-->|"facehttp · HTTPS :15707<br/>GET /api/v1/events (SSE) · POST /api/v1/*"| M
+```
 
-有必要，两者管的不是同一件事。TLS 保证的是「这条 TCP 连接上的字节没被窃听或篡改」。应用层序号和 session 保证的是「这条业务消息属于哪个已认证 peer、在该连接内是第几条、不能被挪用到别的连接」。一条在 TLS 内合法传输的消息，仍然可以被服务端自己错误地当成另一个连接的消息处理。
+<div class="lenses" style="--cols:2">
+<section class="is-chosen">
+<h3>Hand ↔ Mind：TLS gRPC（<code>handgrpc/</code>，默认 :15708）</h3>
+<p>Hand 主动外连，无需在受管设备上开放入站端口。控制面走 <code>Connect</code> 双向 Protobuf 流（承载注册、<code>HandInfo</code>、工具 RPC、取消、有界进度及独立瞬时字段 <code>TransientSecret</code>）；文件数据面走独立 <code>UploadArtifact</code> / <code>DownloadArtifact</code> 分块流，互不阻塞心跳与取消。</p>
+<p class="verdict">面向长连接执行节点</p>
+</section>
+<section class="is-chosen">
+<h3>Face ↔ Mind：HTTPS / OpenAPI / SSE（<code>facehttp/</code>，默认 :15707）</h3>
+<p>天然兼容原生客户端与浏览器纯静态 SPA。<code>GET /api/v1/events</code> 建立 SSE 事件流并在响应头 <code>Half-Pi-Session-ID</code> 与首条 <code>registered</code> 事件中绑定连接；<code>POST /api/v1/*</code> 串行提交 JSON 命令（契约发布于 <code>/api/v1/openapi.json</code>）；<code>/api/v1/artifacts</code> 承载鉴权二进制流。</p>
+<p class="verdict">面向多形态交互端</p>
+</section>
+</div>
+
+从 v3 演进到标准 TLS 传输后，**前几节学到的核心边界一条都没有丢**：
+
+- **独立凭据与秘密分离**：Hand 与 Face 使用各自独立的凭据体系；`token` 与 `application_key` 仍保持分离（Face 支持 HTTP Basic `label:token.application_key` 以及单 Token 多连接 Bearer 鉴权，严禁在 URL Query 传递凭据）。
+- **传输层与业务身份分层**：TLS 证书（可选配置 `ca_file`）负责通道加密、前向保密与服务端身份验证；Hub 与 `Half-Pi-Session-ID` / `connection generation` 负责绑定已认证主体、单调事件序号与即时撤权。
+- **不静默降级**：证书不受信、凭据撤权或协议不匹配一律 fail closed，绝不回退到明文或旧版握手。
+
+<details class="checkpoint"><summary>检查点：已经用 TLS（gRPC / HTTPS）了，应用层的 session ID、连接代际和事件序号还有必要吗？</summary>
+
+有必要，两者管的不是同一件事。TLS 保证的是「这条传输连接上的字节没被窃听或篡改，且服务端证书可信」。应用层的 `Half-Pi-Session-ID`、连接 `generation` 和单调序号保证的是「这条业务消息属于哪个已认证 principal、属于哪一代连接、不能被跨连接错配或被撤权后的旧连接继续使用」。一条在 TLS 内合法传输的请求，仍然必须通过应用层主体与代际校验。
 
 </details>
 
@@ -164,8 +189,10 @@ type HandshakeTranscript struct {
 
 | 证据 | 证明什么 |
 |---|---|
-| [`wss/handshake.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/gateway-core/wss/handshake.go) | v3 握手、ECDH、proof 与方向密钥派生 |
-| [`wss/handshake_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/gateway-core/wss/handshake_test.go) | 旧协议、错误秘密、transcript 篡改与 label 枚举均被拒绝 |
-| [`protocol/protocol.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/gateway-core/protocol/protocol.go) | Transcript 字段与 Envelope / AAD 结构 |
+| [`handgrpc/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/gateway-core/handgrpc) | Hand ↔ Mind 生产 TLS gRPC `Connect` 与 Artifact 分块流 |
+| [`facehttp/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/gateway-core/facehttp) | Face ↔ Mind 生产 HTTPS / OpenAPI / SSE 传输与会话绑定 |
+| [`hub/hub.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/gateway-core/hub/hub.go) | Principal、连接代际与即时撤权管理 |
+| [`docs/gateway-transport.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/gateway-transport.md) | 生产 TLS gRPC + HTTPS/SSE 传输架构契约 |
+| [`wss/handshake.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/gateway-core/wss/handshake.go) | 历史 v3 应用层握手、ECDH 与 transcript 完整性演进参考 |
 
 <nav class="tutorial-progress"><a href="../10-face-mind-hand/">← 上一章</a><span>11 / 21</span><a href="../12-hand-guard/">下一章 →</a></nav>

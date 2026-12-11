@@ -1,65 +1,90 @@
 ---
 title: half-pi-mind
-description: Agent Core、Conversation、Store、Skill、Approval、Remote Execution、Face Gateway、Compact 与 Management。
+description: PromptAssembler、Agent Runtime 鲁棒性、Conversation、Approval、Super-agent A–E、Artifact 中转、密钥保险箱与 Face Gateway。
 sidebar:
   order: 4
 ---
 
-Mind 是智能与协调状态中心。它不拥有目标设备的最终执行许可，也不承担 Face 的具体渲染。
+Mind 是 Half-Pi 的智能与权威协调中心。它管理模型请求、会话状态、审批、多设备调度、可靠报告、跨设备委派与文件/密钥中转；它不拥有目标设备的最终执行许可，也不承担 Face 的具体渲染。
 
 ```mermaid
 flowchart TD
-    FG["Face Gateway"] --> CM["Conversation Manager"] --> ACT["Actor"] --> AC["Agent Core"]
-    AC <--> LLM["LLM adapters"]
-    AC --> SK["Skill Store"]
-    AC --> LC["Lifecycle + Authorizer"]
+    FG["Face Gateway (HTTPS/SSE)"] --> CM["Conversation Manager"] --> ACT["Conversation Actor"]
+    ACT --> PA["PromptAssembler + Agent Core"]
+    PA <--> LLM["LLM Adapters + Idle Watchdog"]
+    PA --> SK["Skill Store"]
+    PA --> LC["Lifecycle + Authorizer"]
     LC --> AP["Approval Broker"]
-    AC --> RE["Remote Authority / Registry"]
+    PA --> RE["Remote Authority / TaskReconciler"]
+    PA --> SA["Super-agent<br/>Reports · Delegation · Work · Rules"]
+    PA --> VAULT["Secret Vault (AES-256-GCM)"]
+    PA --> ART["Artifact Service / Store"]
+    FG <--> ART
     ACT --> CO["Compact Engine"]
     CM --> ST[("SQLite Store")]
     AP --> ST
     RE --> ST
+    SA --> ST
+    VAULT --> ST
+    ART --> ST
     CO --> ST
-    MG["Management Service"] --> ST
+    MG["Management Service (CLI / IPC)"] --> ST
     MG --> FG
 ```
 
-## Agent Core 与 Provider
+## PromptAssembler 与 Prompt Cache
 
-Core 构造上下文、调用统一 Provider、消费完整流批次并运行工具循环。OpenAI 兼容、Gemini、Anthropic 三种适配器隔离 wire 差异；Scripted Provider 只提供确定性测试 fixture。
+`agentcore` 移除了硬编码人设，通过 `PromptAssembler` 按固定段序确定性组装静态前缀（接入 `soul.md`、信任层级说明、精简工具原则、当前 `SessionGroup` 可见 Skill 索引），保证整个会话期间 `request.System` 100% 字节不可变：
 
-## Conversation 与 Store
+- 动态或低信任内容——`<runtime_context>`（模式、默认 Hand、可用密钥元数据 `<available_secrets>`）、工作区 `AGENTS.md`（受字节预算约束）、本轮 `@path` / `/skill` 引用与 `<session_reports trust="untrusted_data">`——全部下沉至消息流尾部以增量 XML 块注入，并随对应轮次的历史投影冻结。
+- `internal/compact` 维持原始消息 append-only，生成版本化 Context Summary（CAS 原子提交），并在条件允许时复用热前缀避免压缩冷启动重算；压缩完成后自动清空会话 `observedFiles` 观测表。
 
-Manager 恢复每 conversation 独立 Actor。Actor 持有 Core、mode、active Hand 和审批缓存，用 mutation lease 串行化 Chat / compact。SQLite 保存 session group、session、message、approval audit、remote run / task、凭据、管理审计、summary 与 outbox。
+## Agent Core、Provider 与 P0 鲁棒性
 
-工具展示投影也由 Store 保存：admission 记录 conversation、request、tool、冻结的 detail mode、参数摘要和版本化参数投影；terminal 只完成一次并记录结果投影。`summary` admission 不会因为后来连接改用 transparent 而产生原文，透明记录则可以在 Face 侧降级为 summary。投影日志与安全审计分开，后者仍只保存摘要和结构化裁决。
+Core 驱动统一 LLM 适配器（OpenAI 兼容、Gemini、Anthropic，及确定性测试用 `ScriptedProvider`）与工具循环，并内置三项运行时 P0 保护：
 
-## Skill
+- **Doom-Loop Guard**：基于稳定进度指纹检测模型陷入重复无效调用循环，触发后经完整 assistant delivery 管线安全终止。
+- **Abort Partial Retention**：Chat 中途取消或中断时保留已完成工具结果与已投递局部正文，将 partial 与 `cancelled` 回执同事务提交，并按能力协商向 Face 投影 `aborted`。
+- **流式 Idle Watchdog**：在 OpenAI / Anthropic / Gemini 流式响应长时间无新数据时触发空闲超时保护，避免 Actor 永久挂起。
 
-Store 递归加载 `.skill.md`，按路径确定重名优先级，支持 `groups` allowlist、`always`、revision / digest。索引只放名称和简介；正文通过 `view_skill` 按需读取。
+## Conversation、Store 与 Approval
 
-## Approval 与安全
+- `Conversation Manager` 为每段会话恢复独立 Actor，用 mutation lease 串行化 Chat、Steer（`chat_steer.v1`）与 Compact。
+- SQLite 持久化保存 `session_groups`、`sessions`、`messages`、`approval_audits`、`security_decisions`、`lifecycle_outbox`、`remote_runs` / `remote_tasks`、`artifacts`、`vault_secrets` / `vault_meta`、委派/Work/规则报告及凭据与 `management_audits`。
+- 进程级 `Approval Broker` 由 REPL 与所有 Face 共用，同一审批对象绑定 `request_id`、`run_id`、`target_hand_id`、`tool`、密钥句柄版本与 `args_digest`，首个合法裁决持久化成功后唤醒执行；重启恢复时未决 pending 统一收束为 `cancelled`。
 
-Authorizer 组合确定性策略、隔离 Reviewer 与进程级 Approval Broker。Reviewer 只返回 allow / require_user；Broker 首裁决持久化成功后才唤醒执行。
+## Super-agent A–E（可靠恢复、汇报、委派与规则分析）
 
-## Remote Execution
+| 阶段 | 核心机制 |
+|---|---|
+| **A · 恢复基础** | `chat_receipts.v1` 持久回执（与最终 assistant 消息检查点同事务提交）；`history_pagination.v1` 4 MiB 预算分页；Hand `tasks.lock` 与取消回查对账 |
+| **B · 可靠汇报** | `TaskReconciler`（默认每 5s 补查）与手动查询将已确认的任务终态、审批过期或中断事实与唯一报告同事务提交，经 `reports.v1` 按权限展示 |
+| **C · 设备执行与上下文预算** | 工具调用与路径补全共用设备执行服务，派发前复核连接与工作区；模型工具结果按单条/整批预算截断，溢出脱敏落盘并经 `read_tool_output` / `tool_output.v1` 分页取证 |
+| **D · 单设备只读委派与跨 Hand Work** | `delegations.v1` 隔离上下文只读 Worker（支持 `delegation_approvals.v1` 详细证据单次审批）；`work.v1` / `work_control.v1` / `work_cancel.v1` 编排跨 Hand 失败诊断与成功对照，支持持久接管、交还与永久取消 |
+| **E · 规则报告与只读分析** | 任务失败规则同事务写入触发记录、规则报告（`rule_reports.v1`）与处理水位；支持显式授权的只读分析（`rule_analysis.v1`）与 Face `report-follow` 游标消费 |
 
-Authority 是 Hand accepted / rejected / progress / result / cancel 的服务级路由；Registry 仲裁唯一终态并持久化迁移。TaskService 管理 Mind 侧脱敏 task 快照和 Hand 对账。
+## Artifact 中转（`internal/artifact/`）
 
-## Face Gateway
+Mind 担任 Hand ↔ Face 文件中转中心：
 
-按 principal / scope / ownership 路由 command，提供 snapshot、subscribe、Chat replay、审批和取消。Gateway 在工具、前台 run 或后台 task admission 时把协商的 `detail_mode` 绑定到调用，之后只允许降级投影。每连接独立有界队列与单调 event sequence；领域 hook 直接投影结构化事件。`chat.tool.progress` 可丢，工具终态与 snapshot history 用 Store 恢复。
+- 控制面在 `publish_file` 派发前预登记 `artifacts`（`status=uploading`）并签发 5 分钟有效的一次性内存 `TransferTicket`，执行完成后向 Face 推送轻量 `ArtifactRef` 与 `artifact.ready` 事件（文件字节绝不进入 LLM 上下文或 SQLite `messages`）。
+- 数据面将文件原子落盘于 `~/.half-pi/data/artifacts/<ab>/<artifact_id>.blob`（`0700`/`0600`），按内容嗅探校正 MIME，支持 Hand → Face 下载、Face → Hand 上传、跨 Hand 中转、多模态看图与 UTF-8 文本审查，并由后台 GC 按 TTL 与总配额回收。
 
-REPL 是服务上的交互适配器，默认使用 `transparent`；它和 Face、EventBus 共用同一 ToolRuntime/lifecycle 路径，不存在透明模式旁路。透明控制台或文件日志可能包含用户自己传入的秘密。
+## 密钥保险箱（`internal/vault/`）
 
-## Compact
+- 使用 AES-256-GCM 加密存储于 `vault_secrets`（每条独立 96-bit Nonce，AAD 绑定 `(secret_id, name, version)`），并通过 `vault_meta` 认证主密钥（`HALF_PI_VAULT_KEY` 或 `0600` `~/.half-pi/run/vault.key`）；主密钥校验失败严格 fail closed。
+- 配置了主密钥或存在保险箱记录时，Mind 自动禁用未隔离的本机工具，强制通过远程 Hand 执行。
+- 管理入口严格 Write-Only：`half-pi-mind secret set|list|verify|remove`（stdin 静默读入）与 Face `secrets.v1`（`face:secrets:manage` scope + 限流恒定时间 `verify`），绝不暴露为 LLM 工具，也绝不回读明文。
+- 执行期经审批绑定密钥 ID 与版本，派发前解密装入 gRPC `TransientSecret` 并在返回后执行 Mind 二次兜底输出脱敏与内存清零。
 
-原始消息 append-only，Context Summary 覆盖旧前缀并形成 Provider 视图。Engine 校验预算、完整 tool batch、环境摘要、generation 和版本，再以 CAS 原子提交 summary 与 outbox。
+## Face Gateway、模型管理与本地 CLI
 
-## Management
-
-在线 CLI 经本地 IPC、离线 CLI 经状态锁调用同一 Service。凭据 mutation 与无秘密审计同事务，撤销在线凭据后立即断开 peer。
+- Face Gateway 按 principal / scope / ownership 路由命令，支撑 `models.v1`（实时模型发现与连通性测试）、`hands_manage.v1`（远程 Hand 凭据管理）、`projects.v1`、`settings.v1`、`chat_thinking.v1`、`chat_usage.v1`、`chat_steer.v1`、`artifacts.v1`、`secrets.v1` 等能力协商；每连接独立有界队列与单调 `event_seq`，慢 Face 单独断连。
+- Mind HTTP 服务可选开启精确 CORS 白名单（`server.cors_allowed_origins`）与同源静态托管（`server.web_dir`）。
+- 本地管理 CLI（`config` / `face` / `hand` / `secret` / `work cancel` / `status` / `peers` / `ready`）在线走本地 IPC（Unix socket / Windows named pipe + DACL），离线经 OS 状态锁直接打开 Store，与 REPL `/face`、`/hand`、`/peers` 共用同一 `management.Service` 与 `management_audits`。
 
 ## 证据入口
 
-核心恢复与隔离看 [`conversation/manager_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/conversation/manager_test.go)；Face 行为看 [`facegateway/gateway_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/facegateway/gateway_test.go)；压缩不变量看 [`compact/engine_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/compact/engine_test.go)。
+- 核心与会话：[`agentcore/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/agentcore)、[`conversation/manager_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/conversation/manager_test.go)
+- Face Gateway 与 Super-agent：[`facegateway/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/facegateway)、[`delegation/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/delegation)、[`work/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/work)、[`rules/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/rules)
+- Artifact、Vault 与 Compact：[`artifact/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/artifact)、[`vault/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-mind/internal/vault)、[`compact/engine_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/compact/engine_test.go)

@@ -37,13 +37,21 @@ sidebar:
 <p>核心区分：<b>历史是事实，发给模型的内容是一个视图。</b>压缩改的是视图，不是事实。</p>
 </div>
 
+## 先守住前缀与预算：`PromptAssembler` 与溢出分页
+
+在真正触发压缩之前，Half-Pi 先通过两道防线控制上下文膨胀并保护 **Prompt Cache**：
+
+1. **`PromptAssembler` 不可变静态前缀**：整个会话期间，`request.System` 保持 **100% 字节不可变**（按固定段序组装 `soul.md`、信任层级说明、静态 10 核心原语定义与当前 `SessionGroup` 可见 Skill 索引）。所有动态或低信任内容——`<runtime_context>`（安全模式、默认 Hand、可用密钥元数据 `<available_secrets>`）、受字节预算约束的工作区 `AGENTS.md`、本轮 `@path` / `/skill` 引用，以及 `<session_reports trust="untrusted_data">`——全部下沉到**消息流尾部**以增量 XML 块注入，绝不污染系统前缀。
+2. **工具输出溢出分页（`read_tool_output`）**：单条或整批工具输出超出上下文预算时，Mind 先截断并把脱敏后的完整输出落盘，模型按需通过 `read_tool_output`（Face 侧对应 `tool_output.v1`）分页取证，避免一次几万行的构建日志直接撑爆窗口。
+
 ```mermaid
 flowchart TD
+    SYS["PromptAssembler 静态前缀<br/>request.System 100% 字节不可变"] --> VIEW["Provider 视图<br/>热前缀 + 摘要 + 未覆盖尾部 XML"]
     RAW["原始消息 1…N<br/>append-only，永不改写"] --> RANGE["选一段完整安全前缀"]
-    RANGE --> SUM["摘要模型生成候选"]
+    RANGE --> SUM["摘要模型生成候选（复用热前缀）"]
     SUM --> CHECK["校验：预算 / 版本 / 环境摘要 / CAS"]
-    CHECK --> ACTIVE["活动 Context Summary"]
-    ACTIVE --> VIEW["Provider 视图<br/>摘要 + 未覆盖的尾部"]
+    CHECK --> ACTIVE["活动 Context Summary<br/>清空 observedFiles 防盲改"]
+    ACTIVE --> VIEW
     RAW --> VIEW
 ```
 
@@ -68,6 +76,11 @@ flowchart TD
 举个具体的失败例子：压缩开始时 Skill 库有 3 个技能，摘要生成花了 5 秒，这期间用户执行了 `/skill reload` 加载了第 4 个。这份摘要是基于旧环境生成的——**提交它就等于让后续请求基于一个不再成立的环境**。Engine 拒绝提交，由后续操作重试。
 
 最后的提交用 compare-and-swap，摘要和 lifecycle outbox 原子写入。冲突时不覆盖新事实。
+
+此外，压缩过程还有两项和成本、安全直接相关的细节：
+
+- **热前缀复用**：在条件允许时，`/compact` 与自动压缩会复用当前会话的热前缀（`PromptAssembler` 稳定前缀）生成摘要，避免每次压缩都触发 Prompt Cache 冷启动重算。
+- **压缩后清空 `observedFiles`**：回顾 [第 4 章](../04-tools/) 的「先读后写 + SHA-256 守卫」。压缩会把早期的 `read_file` 原文折叠成有损摘要，如果会话仍把那些文件标记为「已读」，模型就可能基于模糊摘要去盲改代码。因此压缩提交后，Mind 会自动清空该会话的 `observedFiles` 观测表，强制模型在修改前重新 `read_file`。
 
 ## 自动压缩的节奏
 
@@ -111,7 +124,7 @@ flowchart TD
 
 严格的版本、环境和并发校验意味着压缩**可能失败并重试**，而且每次都要额外花一次模型调用。换来的是它不会悄悄改写事实。
 
-到这里，21 章的结构全部就位。最后一章把它们串成一次完整的请求——以及所有主要的异常路径。
+到这里，上下文压缩已经把窗口上限守住了。但窗口装得下不代表长会话就能稳定跑完——下一章进入第六段，先解决 Prompt Cache 成本失控、模型死循环、中途取消丢成果和流式响应卡死。
 
 ## 实现证据地图
 
@@ -121,4 +134,4 @@ flowchart TD
 | [`compact/engine_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/compact/engine_test.go) | 增量摘要、环境变化与限流行为 |
 | [`store/compact_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/store/compact_test.go) | append-only 投影与原子提交 |
 
-<nav class="tutorial-progress"><a href="../19-lifecycle-audit/">← 上一章</a><span>20 / 21</span><a href="../21-graduation/">毕业章 →</a></nav>
+<nav class="tutorial-progress"><a href="../19-lifecycle-audit/">← 上一章</a><span>20 / 25</span><a href="../21-runtime-robustness/">下一章 →</a></nav>

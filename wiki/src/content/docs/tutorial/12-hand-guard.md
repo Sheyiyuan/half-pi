@@ -37,16 +37,17 @@ sidebar:
 ```mermaid
 flowchart LR
     M1["Mind ToolRuntime<br/>PrepareExternal"] --> R["RemoteRun + 外部摘要"]
-    R --> RPC["加密 RPC"]
+    R --> RPC["TLS gRPC Connect 流"]
     RPC --> H1["Hand 校验绑定<br/>来源 / deadline / 审批证明"]
     H1 --> H2["Hand 自己的 ToolRuntime<br/>本地 Authorizer"]
-    H2 --> OS["文件 / 进程"]
+    H2 --> SB["OS 级沙箱 (bwrap / Seatbelt)<br/>+ 受限工作区"]
+    SB --> OS["文件 / 进程"]
     OS --> RES["RPC result"] --> AUTH["Mind Authority 仲裁唯一终态"]
 ```
 
-**Mind 侧：** `use_hand` 选定目标，创建 RemoteRun，走完 [第 6 章](../06-tool-runtime/) 的授权链。然后通过 `PrepareExternal` 冻结一份**外部执行契约**，生成一次性摘要，绑定：run ID、Hand ID、工具名、参数、是否后台、契约版本。
+**Mind 侧：** Mind 解析并冻结工具的 `target_hand_id`，创建 RemoteRun，走完 [第 6 章](../06-tool-runtime/) 的授权链。然后通过 `PrepareExternal` 冻结一份**外部执行契约**，生成一次性摘要，绑定：run ID、Hand ID、工具名、参数、是否后台、契约版本。
 
-**Hand 侧：** 收到 RPC 后先校验绑定是否匹配、deadline 有没有过、审批证明是否有效。通过之后，**再进一次自己的 ToolRuntime**——用 Hand 自己的 Catalog、自己的 Authorizer、自己的安全策略。
+**Hand 侧：** Hand 通过独立 `token` + `application_key` 主动建立 TLS gRPC 连接（无需开放入站端口）。收到 RPC 后先校验绑定是否匹配、deadline 有没有过、审批证明是否有效。通过之后，**再进一次自己的 ToolRuntime**——用 Hand 自己的 Catalog、自己的 Authorizer、自己的安全策略与 OS 沙箱边界。
 
 注意这不是「又检查一遍相同的规则」。Hand 用的是完全独立的一套配置：它自己的 allow/deny 列表、自己的工作目录限制、自己的输出上限。Mind 的批准是**输入**，不是结论。
 
@@ -92,6 +93,22 @@ Mind 和 Hand 各自持有自己的 Catalog（[第 4 章](../04-tools/) 提过�
 
 按项目约定，这类差异用 build tag 加平台文件（`_unix.go` / `_windows.go`）在**编译期**决定，不用运行时 `if runtime.GOOS` 判断。理由是让不适用的系统 API 在编译期就被排除，而不是留在二进制里等着被误调用。
 
+对于 [第 4 章](../04-tools/) 引入的 Unified Exec 交互会话（`exec_command` 返回 `session_id` 后由 `write_stdin` 续接），Hand 在本地维护有界会话表（默认最多 32 个活跃会话，支持空闲超时与 LRU 淘汰），并把 `write_stdin` 严格绑定到**精确的 Hand 连接实例**——一旦连接断开重连，旧会话绝不接受来自新连接的输入。同时，文件工具在跨平台层使用非阻塞常规文件打开（防止 FIFO 管道竞争阻塞），落盘前复核 Mind 随 RPC 传入的 `expected_sha256`。
+
+## 从进程内拦截到 OS 级沙箱（Phase 5b）
+
+光靠 Hand 进程内的参数检查和 allow/deny 还不够：一条看似无害的 `exec_command` 启动构建脚本后，子进程依然可能去读 `~/.ssh`、`.env` 或改写工作区外的文件。
+
+因此 Half-Pi 在 Hand 侧落地了跨平台 **OS 级沙箱**（三档隔离：`read-only`、`workspace-write`、`danger-full-access`，默认 `mode = "auto"`、`allow_network = true`，显式模式不可用时 fail closed）：
+
+| 平台 | 隔离机制 | 关键边界 |
+|---|---|---|
+| **Linux** | `bubblewrap`（`bwrap`） | 隔离挂载、命名空间与 Unix socket，遮蔽工作区内外敏感目录，并清洗子进程环境变量（绝不透传 Hand 连接凭据） |
+| **macOS** | Seatbelt（`sandbox-exec`） | 限制文件系统读写边界，并对 `extra_ro_paths` 规范化路径强制写保护 |
+| **Windows** | 受限工作区边界 + Job Object | 约束工作区访问并保证取消时清理整棵进程树 |
+
+在 `read-only` 沙箱模式下，Hand 在接纳阶段就会直接拒绝 `write_file`、`edit_file` 与 `fetch_artifact`。如果某条命令确实需要突破沙箱（例如安装系统依赖），必须显式携带 `sandbox_escalate: true` 和 `justification` 经过 Mind 的**强制人工提权审批**——且提权执行关闭 stdin、拒绝 `tty` 并等待进程退出，绝不产生可被 `write_stdin` 持续操控的交互会话。
+
 ## 错误信息也要收敛
 
 Hand 执行失败时，原始错误经常带着绝对路径（`/home/alice/secret-project/...`）、内部结构、甚至配置片段。这些直接回传给 Mind 再投影给 Face，就成了信息泄露——**Face 侧不应该知道那台机器的目录结构。**
@@ -126,7 +143,8 @@ Hand 执行失败时，原始错误经常带着绝对路径（`/home/alice/secre
 
 | 证据 | 证明什么 |
 |---|---|
-| [`hand/hand_exec.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-hand/internal/hand/hand_exec.go) | Hand 校验 RPC 绑定后进入本地 ToolRuntime |
+| [`hand/hand_exec.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-hand/internal/hand/hand_exec.go) | Hand 校验 RPC 绑定后进入本地 ToolRuntime 与连接绑定会话 |
+| [`half-pi-core/sandbox/`](https://github.com/Sheyiyuan/half-pi/tree/main/modules/half-pi-core/sandbox) | Linux `bwrap` / macOS Seatbelt / Windows OS 级沙箱与提权边界 |
 | [`remoteexec/authority_test.go`](https://github.com/Sheyiyuan/half-pi/blob/main/modules/half-pi-mind/internal/remoteexec/authority_test.go) | 来源校验、connection generation 与终态路由 |
 | [`docs/archive/remote-execution-closed-loop.md`](https://github.com/Sheyiyuan/half-pi/blob/main/docs/archive/remote-execution-closed-loop.md) | 双重守门与 RemoteRun 的决策背景 |
 
