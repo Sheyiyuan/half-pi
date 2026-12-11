@@ -54,8 +54,22 @@ func TestServiceExpandsProfiles(t *testing.T) {
 	if contains(observer, protocol.FaceScopeRunsOutput) || !contains(operator, protocol.FaceScopeRunsOutput) {
 		t.Fatalf("run output scope: observer=%v operator=%v", observer, operator)
 	}
+	if contains(observer, protocol.FaceScopeHandsManage) || !contains(operator, protocol.FaceScopeHandsManage) {
+		t.Fatalf("hands manage scope: observer=%v operator=%v", observer, operator)
+	}
 	if _, err := ExpandProfile("admin"); err == nil {
 		t.Fatal("unknown profile accepted")
+	}
+}
+
+func TestServiceHandURLReflectsRuntime(t *testing.T) {
+	service, _ := newTestService(t)
+	if got := service.HandURL(); got != "" {
+		t.Fatalf("initial HandURL = %q, want empty", got)
+	}
+	service.UpdateRuntime(Runtime{Mode: "service", HubEnabled: true, HandURL: "grpcs://127.0.0.1:15708"})
+	if got := service.HandURL(); got != "grpcs://127.0.0.1:15708" {
+		t.Fatalf("updated HandURL = %q, want grpcs://127.0.0.1:15708", got)
 	}
 }
 

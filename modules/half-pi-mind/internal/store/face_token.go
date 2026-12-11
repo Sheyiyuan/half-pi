@@ -21,6 +21,7 @@ var validFaceScopes = map[protocol.FaceScope]struct{}{
 	protocol.FaceScopeRunsOutput:    {},
 	protocol.FaceScopeApprove:       {},
 	protocol.FaceScopeHandsRead:     {},
+	protocol.FaceScopeHandsManage:   {},
 	protocol.FaceScopeTasksRead:     {},
 	protocol.FaceScopeTasksCancel:   {},
 	protocol.FaceScopePathsComplete: {},

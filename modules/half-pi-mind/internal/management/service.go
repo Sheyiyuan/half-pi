@@ -21,6 +21,8 @@ const (
 	SourceREPL       = "repl"
 	SourceIPC        = "ipc"
 	SourceOfflineCLI = "offline_cli"
+	// SourceFace 标识通过 Face 协议发起的管理操作。
+	SourceFace = "face"
 
 	ProfileObserver = "observer"
 	ProfileOperator = "operator"
@@ -68,6 +70,14 @@ func (s *Service) UpdateRuntime(rt Runtime) {
 	s.rtMu.Lock()
 	s.rt = rt
 	s.rtMu.Unlock()
+}
+
+// HandURL 返回当前 Mind runtime 暴露的 Hand gRPC 连接地址。
+func (s *Service) HandURL() string {
+	s.rtMu.RLock()
+	url := s.rt.HandURL
+	s.rtMu.RUnlock()
+	return url
 }
 
 // CredentialDTO 是不含秘密的凭据摘要。
@@ -141,6 +151,7 @@ func ExpandProfile(profile string) ([]protocol.FaceScope, error) {
 			protocol.FaceScopeRunsOutput,
 			protocol.FaceScopeApprove,
 			protocol.FaceScopeHandsRead,
+			protocol.FaceScopeHandsManage,
 			protocol.FaceScopeTasksRead,
 			protocol.FaceScopeTasksCancel,
 			protocol.FaceScopePathsComplete,

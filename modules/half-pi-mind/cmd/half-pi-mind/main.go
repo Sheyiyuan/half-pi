@@ -289,6 +289,7 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 		PID: os.Getpid(), StartedAt: startedAt, Mode: mode, HubEnabled: cfg.Server.Enabled,
 	}
 	managementService := management.New(db, wsHub, managementRuntime)
+	faceGateway.SetManagementService(managementService)
 	adminServer, err := adminipc.Start(env.ControlEndpoint, managementService)
 	if err != nil {
 		return fmt.Errorf("start management IPC: %w", err)

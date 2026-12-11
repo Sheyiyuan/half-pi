@@ -95,6 +95,8 @@ func (g *Gateway) handleCommand(state *connection, identity protocol.FaceIdentit
 		g.handleHandGet(state, identity, env)
 	case protocol.TypeFaceHandSelect:
 		g.handleHandSelect(state, identity, env)
+	case protocol.TypeFaceHandCredentialList, protocol.TypeFaceHandAdd, protocol.TypeFaceHandRemove:
+		g.handleHandManageCommand(state, identity, env)
 	case protocol.TypeFacePathComplete:
 		g.handlePathComplete(state, identity, env)
 	case protocol.TypeFaceSkillList:
@@ -154,6 +156,9 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	if g.artifacts != nil && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureArtifacts)) {
 		nextFeatures[protocol.FaceFeatureArtifacts] = struct{}{}
 	}
+	if g.managementService() != nil && slices.Contains(request.AcceptFeatures, string(protocol.FaceFeatureHandsManage)) {
+		nextFeatures[protocol.FaceFeatureHandsManage] = struct{}{}
+	}
 	if _, ok := nextFeatures[protocol.FaceFeatureArtifacts]; ok {
 		maxArtifactBytes = g.artifacts.MaxFileBytes()
 	}
@@ -197,7 +202,7 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 		protocol.FaceFeatureToolResultBlocks, protocol.FaceFeatureTaskResults, protocol.FaceFeatureReports,
 		protocol.FaceFeatureToolOutput, protocol.FaceFeatureDelegations, protocol.FaceFeatureDelegationApprovals,
 		protocol.FaceFeatureDelegationApprovalState, protocol.FaceFeatureRuleReports, protocol.FaceFeatureRuleAnalysis, protocol.FaceFeatureWork,
-		protocol.FaceFeatureWorkControl, protocol.FaceFeatureWorkCancel, protocol.FaceFeatureArtifacts,
+		protocol.FaceFeatureWorkControl, protocol.FaceFeatureWorkCancel, protocol.FaceFeatureArtifacts, protocol.FaceFeatureHandsManage,
 	} {
 		if _, ok := nextFeatures[feature]; ok {
 			features = append(features, feature)
@@ -213,6 +218,11 @@ func (g *Gateway) handleCapabilitiesGet(state *connection, identity protocol.Fac
 	if !hasModels && !hasSettings && len(identity.Scopes) > 1 && hasScope(identity, protocol.FaceScopeModelsManage) {
 		identity.Scopes = slices.DeleteFunc(slices.Clone(identity.Scopes), func(scope protocol.FaceScope) bool {
 			return scope == protocol.FaceScopeModelsManage
+		})
+	}
+	if _, ok := nextFeatures[protocol.FaceFeatureHandsManage]; !ok && len(identity.Scopes) > 1 && hasScope(identity, protocol.FaceScopeHandsManage) {
+		identity.Scopes = slices.DeleteFunc(slices.Clone(identity.Scopes), func(scope protocol.FaceScope) bool {
+			return scope == protocol.FaceScopeHandsManage
 		})
 	}
 	streamBytes, streamChunks := protocol.MaxFaceChatStreamBytes, protocol.MaxFaceChatStreamChunks
@@ -836,6 +846,8 @@ func commandScope(messageType string) protocol.FaceScope {
 		return protocol.FaceScopeRunsCancel
 	case protocol.TypeFaceHandList, protocol.TypeFaceHandGet:
 		return protocol.FaceScopeHandsRead
+	case protocol.TypeFaceHandCredentialList, protocol.TypeFaceHandAdd, protocol.TypeFaceHandRemove:
+		return protocol.FaceScopeHandsManage
 	case protocol.TypeFaceHandSelect:
 		return protocol.FaceScopeSessionsWrite
 	case protocol.TypeFacePathComplete:

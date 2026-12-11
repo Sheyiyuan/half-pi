@@ -80,13 +80,19 @@ const (
 	TypeFaceHandList             = "face.hand.list"
 	TypeFaceHandGet              = "face.hand.get"
 	TypeFaceHandSelect           = "face.hand.select"
-	TypeFacePathComplete         = "face.path.complete"
-	TypeFaceSkillList            = "face.skill.list"
-	TypeFaceTaskList             = "face.task.list"
-	TypeFaceTaskGet              = "face.task.get"
-	TypeFaceTaskLog              = "face.task.log"
-	TypeFaceTaskCancel           = "face.task.cancel"
-	TypeFaceTaskResult           = "face.task.result"
+	// TypeFaceHandCredentialList 请求列出已注册的 Hand 凭据及在线状态。
+	TypeFaceHandCredentialList = "face.hand.credentials.list"
+	// TypeFaceHandAdd 请求创建新的 Hand 凭据。
+	TypeFaceHandAdd = "face.hand.add"
+	// TypeFaceHandRemove 请求撤销指定的 Hand 凭据。
+	TypeFaceHandRemove   = "face.hand.remove"
+	TypeFacePathComplete = "face.path.complete"
+	TypeFaceSkillList    = "face.skill.list"
+	TypeFaceTaskList     = "face.task.list"
+	TypeFaceTaskGet      = "face.task.get"
+	TypeFaceTaskLog      = "face.task.log"
+	TypeFaceTaskCancel   = "face.task.cancel"
+	TypeFaceTaskResult   = "face.task.result"
 
 	TypeFaceAccepted = "face.accepted"
 	TypeFaceResult   = "face.result"
@@ -113,6 +119,8 @@ const (
 	FaceScopeRunsOutput    FaceScope = "face:runs:output"
 	FaceScopeApprove       FaceScope = "face:approve"
 	FaceScopeHandsRead     FaceScope = "face:hands:read"
+	// FaceScopeHandsManage 允许 Face 列出、创建和撤销 Hand 凭据。
+	FaceScopeHandsManage   FaceScope = "face:hands:manage"
 	FaceScopeTasksRead     FaceScope = "face:tasks:read"
 	FaceScopeTasksCancel   FaceScope = "face:tasks:cancel"
 	FaceScopePathsComplete FaceScope = "face:paths:complete"
@@ -140,6 +148,8 @@ const (
 	FaceFeatureTaskResults       FaceFeature = "task_results.v1"
 	// FaceFeatureArtifacts 协商会话产物查询、下载和变更事件。
 	FaceFeatureArtifacts FaceFeature = "artifacts.v1"
+	// FaceFeatureHandsManage 协商 Hand 凭据管理能力。
+	FaceFeatureHandsManage FaceFeature = "hands_manage.v1"
 )
 
 // FaceProfile 是凭据的用户角色。observer 永远不能请求透明工具详情。
@@ -308,15 +318,21 @@ const (
 	FaceOperationHandList             FaceOperation = "hand.list"
 	FaceOperationHandGet              FaceOperation = "hand.get"
 	FaceOperationHandSelect           FaceOperation = "hand.select"
-	FaceOperationPathComplete         FaceOperation = "path.complete"
-	FaceOperationSkillList            FaceOperation = "skill.list"
-	FaceOperationTaskList             FaceOperation = "task.list"
-	FaceOperationTaskGet              FaceOperation = "task.get"
-	FaceOperationTaskLog              FaceOperation = "task.log"
-	FaceOperationTaskCancel           FaceOperation = "task.cancel"
-	FaceOperationTaskResult           FaceOperation = "task.result"
-	FaceOperationConversationCompact  FaceOperation = "conversation.compact"
-	FaceOperationCompactStatus        FaceOperation = "conversation.compact.status"
+	// FaceOperationHandCredentialList 标识列出 Hand 凭据的操作。
+	FaceOperationHandCredentialList FaceOperation = "hand.credentials.list"
+	// FaceOperationHandAdd 标识创建 Hand 凭据的操作。
+	FaceOperationHandAdd FaceOperation = "hand.add"
+	// FaceOperationHandRemove 标识撤销 Hand 凭据的操作。
+	FaceOperationHandRemove          FaceOperation = "hand.remove"
+	FaceOperationPathComplete        FaceOperation = "path.complete"
+	FaceOperationSkillList           FaceOperation = "skill.list"
+	FaceOperationTaskList            FaceOperation = "task.list"
+	FaceOperationTaskGet             FaceOperation = "task.get"
+	FaceOperationTaskLog             FaceOperation = "task.log"
+	FaceOperationTaskCancel          FaceOperation = "task.cancel"
+	FaceOperationTaskResult          FaceOperation = "task.result"
+	FaceOperationConversationCompact FaceOperation = "conversation.compact"
+	FaceOperationCompactStatus       FaceOperation = "conversation.compact.status"
 )
 
 // FaceCompactTrigger 表示 Compact 由人工还是自动策略触发。

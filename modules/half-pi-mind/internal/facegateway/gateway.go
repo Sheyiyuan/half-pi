@@ -17,6 +17,7 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/artifact"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/conversation"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/management"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -35,6 +36,7 @@ type Config struct {
 	Authority     *remoteexec.Authority
 	Tasks         *remoteexec.TaskService
 	Artifacts     *artifact.Service
+	Management    *management.Service
 	QueueSize     int
 
 	Delegations         *delegation.Service
@@ -53,6 +55,7 @@ type Gateway struct {
 	authority     *remoteexec.Authority
 	tasks         *remoteexec.TaskService
 	artifacts     *artifact.Service
+	management    *management.Service
 	queueSize     int
 
 	delegations         *delegation.Service
@@ -122,7 +125,7 @@ func New(config Config) (*Gateway, error) {
 	}
 	gateway := &Gateway{
 		hub: config.Hub, store: config.Store, conversations: config.Conversations, approvals: config.Approvals,
-		authority: config.Authority, tasks: config.Tasks, artifacts: config.Artifacts, queueSize: config.QueueSize,
+		authority: config.Authority, tasks: config.Tasks, artifacts: config.Artifacts, management: config.Management, queueSize: config.QueueSize,
 		connections: make(map[*hub.Peer]*connection),
 		chats:       newChatRegistry(),
 		delegations: config.Delegations, delegationAllowed: config.DelegationAllowed, delegationGrant: config.DelegationGrant,
@@ -143,6 +146,20 @@ func New(config Config) (*Gateway, error) {
 	config.Store.SubscribeConversationReports(gateway.PublishReportChanged)
 	config.Store.SubscribeDelegations(gateway.PublishDelegationChanged)
 	return gateway, nil
+}
+
+// SetManagementService 注入本地管理服务，用于启用 Face Hand 凭据管理能力。
+func (g *Gateway) SetManagementService(svc *management.Service) {
+	g.mu.Lock()
+	g.management = svc
+	g.mu.Unlock()
+}
+
+func (g *Gateway) managementService() *management.Service {
+	g.mu.Lock()
+	svc := g.management
+	g.mu.Unlock()
+	return svc
 }
 
 // AuthenticateHTTP 验证 Bearer token 或旧版 Basic 凭据，并返回当前 Face 身份。

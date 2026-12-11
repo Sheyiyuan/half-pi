@@ -51,6 +51,9 @@ var commandPayloads = map[string]any{
 	protocol.TypeFaceHandGet:                 protocol.FaceHandGet{},
 	protocol.TypeFaceHandList:                protocol.FaceHandList{},
 	protocol.TypeFaceHandSelect:              protocol.FaceHandSelect{},
+	protocol.TypeFaceHandCredentialList:      protocol.FaceHandCredentialList{},
+	protocol.TypeFaceHandAdd:                 protocol.FaceHandAdd{},
+	protocol.TypeFaceHandRemove:              protocol.FaceHandRemove{},
 	protocol.TypeFacePathComplete:            protocol.FacePathComplete{},
 	protocol.TypeFaceReportList:              protocol.FaceReportList{},
 	protocol.TypeFaceRuleAnalysisSet:         protocol.FaceRuleAnalysisSet{},
@@ -74,15 +77,18 @@ var commandPayloads = map[string]any{
 }
 
 var commandResultPayloads = map[string]any{
-	protocol.TypeFaceArtifactList:   protocol.FaceArtifactListResult{},
-	protocol.TypeFaceArtifactGet:    protocol.FaceArtifactGetResult{},
-	protocol.TypeFaceArtifactDelete: protocol.FaceArtifactDeleteResult{},
-	protocol.TypeFaceChatSteer:      protocol.FaceChatSteerResult{},
-	protocol.TypeFaceProjectList:    protocol.FaceProjectListResult{},
-	protocol.TypeFaceProjectUpsert:  protocol.FaceProject{},
-	protocol.TypeFaceProjectDelete:  struct{}{},
-	protocol.TypeFaceSettingsGet:    protocol.FaceSettingsResult{},
-	protocol.TypeFaceSettingsSet:    protocol.FaceSettingsResult{},
+	protocol.TypeFaceArtifactList:       protocol.FaceArtifactListResult{},
+	protocol.TypeFaceArtifactGet:        protocol.FaceArtifactGetResult{},
+	protocol.TypeFaceArtifactDelete:     protocol.FaceArtifactDeleteResult{},
+	protocol.TypeFaceChatSteer:          protocol.FaceChatSteerResult{},
+	protocol.TypeFaceProjectList:        protocol.FaceProjectListResult{},
+	protocol.TypeFaceProjectUpsert:      protocol.FaceProject{},
+	protocol.TypeFaceProjectDelete:      struct{}{},
+	protocol.TypeFaceSettingsGet:        protocol.FaceSettingsResult{},
+	protocol.TypeFaceSettingsSet:        protocol.FaceSettingsResult{},
+	protocol.TypeFaceHandCredentialList: protocol.FaceHandCredentialListResult{},
+	protocol.TypeFaceHandAdd:            protocol.FaceHandAddResult{},
+	protocol.TypeFaceHandRemove:         protocol.FaceHandRemoveResult{},
 
 	protocol.TypeFaceModelList:               protocol.FaceModelListResult{},
 	protocol.TypeFaceProviderUpsert:          protocol.FaceProviderView{},
@@ -289,6 +295,11 @@ func commandOperation(typ string, dto reflect.Type) object {
 			{"required": []string{"default_mode"}},
 			{"required": []string{"review_model_id"}},
 		}
+	case protocol.TypeFaceHandRemove:
+		schema["anyOf"] = []object{
+			{"required": []string{"id"}},
+			{"required": []string{"label"}},
+		}
 	case protocol.TypeFaceWorkCreate, protocol.TypeFaceWorkGet, protocol.TypeFaceWorkList,
 		protocol.TypeFaceWorkResume, protocol.TypeFaceWorkTakeover, protocol.TypeFaceWorkCancel:
 		schema["required"] = append(schema["required"].([]string), "conversation_id")
@@ -325,6 +336,9 @@ func commandOperation(typ string, dto reflect.Type) object {
 			operation["x-face-feature"] = protocol.FaceFeatureProjects
 		case protocol.TypeFaceSettingsGet, protocol.TypeFaceSettingsSet:
 			operation["x-face-feature"] = protocol.FaceFeatureSettings
+		case protocol.TypeFaceHandCredentialList, protocol.TypeFaceHandAdd, protocol.TypeFaceHandRemove:
+			operation["x-face-feature"] = protocol.FaceFeatureHandsManage
+			operation["x-face-scope"] = protocol.FaceScopeHandsManage
 		default:
 			operation["x-face-feature"] = protocol.FaceFeatureModels
 		}

@@ -31,7 +31,8 @@ func IsFaceCommandType(typ string) bool {
 		TypeFaceConversationCompact, TypeFaceCompactStatus,
 		TypeFaceSubscribe, TypeFaceApprovalResolve,
 		TypeFaceRunGet, TypeFaceRunCancel, TypeFaceHandList, TypeFaceHandGet,
-		TypeFaceHandSelect, TypeFacePathComplete, TypeFaceSkillList,
+		TypeFaceHandSelect, TypeFaceHandCredentialList, TypeFaceHandAdd, TypeFaceHandRemove,
+		TypeFacePathComplete, TypeFaceSkillList,
 		TypeFaceTaskList, TypeFaceTaskGet, TypeFaceTaskLog, TypeFaceTaskCancel, TypeFaceTaskResult:
 		return true
 	default:
@@ -127,13 +128,31 @@ func ValidateFacePayload(typ string, payload json.RawMessage) error {
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id")
 		}
-	case TypeFaceProjectList, TypeFaceSettingsGet:
+	case TypeFaceProjectList, TypeFaceSettingsGet, TypeFaceHandCredentialList:
 		var v struct {
 			RequestID string `json:"request_id"`
 		}
 		err = decodeFacePayload(payload, &v)
 		if err == nil {
 			err = requireFields(v.RequestID, "request_id")
+		}
+	case TypeFaceHandAdd:
+		var v FaceHandAdd
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id")
+		}
+		if err == nil && strings.TrimSpace(v.Label) == "" {
+			err = fmt.Errorf("label is required")
+		}
+	case TypeFaceHandRemove:
+		var v FaceHandRemove
+		err = decodeFacePayload(payload, &v)
+		if err == nil {
+			err = requireFields(v.RequestID, "request_id")
+		}
+		if err == nil && (v.ID < 0 || (v.ID == 0 && strings.TrimSpace(v.Label) == "")) {
+			err = fmt.Errorf("id or label is required")
 		}
 	case TypeFaceProjectUpsert:
 		var v FaceProjectUpsert
@@ -810,6 +829,8 @@ func ValidateFaceResultData(operation FaceOperation, data json.RawMessage) error
 		err = validateFaceProjectResult(operation, data)
 	case FaceOperationSettingsGet, FaceOperationSettingsSet:
 		err = validateFaceSettingsResult(data)
+	case FaceOperationHandCredentialList, FaceOperationHandAdd, FaceOperationHandRemove:
+		err = validateFaceHandManageResult(operation, data)
 	case FaceOperationModelList, FaceOperationProviderUpsert, FaceOperationProviderDelete, FaceOperationProviderTest, FaceOperationProviderModels,
 		FaceOperationModelUpsert, FaceOperationModelDelete, FaceOperationModelDefaultSet, FaceOperationConversationSettingsSet:
 		err = validateFaceModelResult(operation, data)
@@ -2268,7 +2289,7 @@ func validFaceErrorCode(code FaceErrorCode) bool {
 func validFaceScope(scope FaceScope) bool {
 	switch scope {
 	case FaceScopeChat, FaceScopeSessionsRead, FaceScopeSessionsWrite, FaceScopeRunsRead,
-		FaceScopeRunsCancel, FaceScopeRunsOutput, FaceScopeApprove, FaceScopeHandsRead, FaceScopeTasksRead,
+		FaceScopeRunsCancel, FaceScopeRunsOutput, FaceScopeApprove, FaceScopeHandsRead, FaceScopeHandsManage, FaceScopeTasksRead,
 		FaceScopeTasksCancel, FaceScopePathsComplete, FaceScopeSkillsUse, FaceScopeRulesManage, FaceScopeModelsManage:
 		return true
 	default:
@@ -2279,7 +2300,7 @@ func validFaceScope(scope FaceScope) bool {
 func validFaceFeature(feature FaceFeature) bool {
 	switch feature {
 	case FaceFeatureProjects, FaceFeatureSettings, FaceFeatureChatUsage, FaceFeatureChatSteer, FaceFeatureModels, FaceFeatureChatThinking, FaceFeatureChatStream, FaceFeatureChatStreamResume, FaceFeatureChatReceipts, FaceFeatureChatCorrelation, FaceFeatureRunProgress, FaceFeatureMessagePaging, FaceFeatureHistoryPaging,
-		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection,
+		FaceFeatureContextCompaction, FaceFeatureToolVisibility, FaceFeatureHandSelection, FaceFeatureHandsManage,
 		FaceFeaturePathCompletion, FaceFeatureSkillReferences, FaceFeatureToolResultBlocks, FaceFeatureTaskResults, FaceFeatureReports, FaceFeatureArtifacts,
 		FaceFeatureToolOutput, FaceFeatureDelegations, FaceFeatureDelegationApprovals, FaceFeatureDelegationApprovalState,
 		FaceFeatureRuleReports, FaceFeatureRuleAnalysis, FaceFeatureWork, FaceFeatureWorkControl, FaceFeatureWorkCancel:
@@ -2352,7 +2373,8 @@ func validFaceOperation(operation FaceOperation) bool {
 		FaceOperationConversationCreate, FaceOperationConversationSnapshot,
 		FaceOperationConversationRename, FaceOperationConversationMessages, FaceOperationConversationToolHistory, FaceOperationReportList, FaceOperationSubscribe, FaceOperationApprovalResolve,
 		FaceOperationRunGet, FaceOperationRunCancel, FaceOperationHandList, FaceOperationHandGet,
-		FaceOperationHandSelect, FaceOperationPathComplete, FaceOperationSkillList,
+		FaceOperationHandSelect, FaceOperationHandCredentialList, FaceOperationHandAdd, FaceOperationHandRemove,
+		FaceOperationPathComplete, FaceOperationSkillList,
 		FaceOperationTaskList, FaceOperationTaskGet, FaceOperationTaskLog, FaceOperationTaskCancel, FaceOperationTaskResult,
 		FaceOperationDelegationList, FaceOperationDelegationGet, FaceOperationDelegationCancel, FaceOperationRuleAnalysisSet,
 		FaceOperationWorkCreate, FaceOperationWorkGet, FaceOperationWorkTakeover, FaceOperationWorkResume, FaceOperationWorkCancel, FaceOperationWorkList,
