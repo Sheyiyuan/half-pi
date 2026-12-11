@@ -53,10 +53,7 @@ export function ApprovalCard({ approvalId, conversationId, onOpen, expiredReport
     : projectedJustification?.state === "preview" && typeof projectedJustification.preview === "string"
       ? projectedJustification.preview.trim() || undefined
       : undefined;
-  const sandboxEscalate = Boolean(
-    (projectedEscalate?.state === "show" && (projectedEscalate.value === true || projectedEscalate.value === "true")) ||
-    escalationJustification,
-  );
+  const sandboxEscalate = projectedEscalate?.state === "show" && projectedEscalate.value === true;
   const targetNode = request?.target_node || undefined;
   const hand = request?.delegation?.hand_id ?? targetNode ?? (run?.conversationId === conversationId ? (run.change ?? run.summary)?.hand_id : undefined) ??
     (projectedHand?.state === "show" && typeof projectedHand.value === "string" ? projectedHand.value : undefined);

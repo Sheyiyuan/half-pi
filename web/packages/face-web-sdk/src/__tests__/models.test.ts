@@ -167,9 +167,11 @@ describe("Batch 2B protocol", () => {
     expect(validateResultData("chat.stream.get", { ...resume, responses: [{ ...responses[0], thinking: reasoning + "a" }] })).toBe(false);
     const message = { id: 1, seq: 1, role: "assistant", content: "Answer", reasoning_content: reasoning, created_at: time };
     expect(validateResultData("conversation.messages", { messages: [message], has_more: false })).toBe(true);
+    expect(validateResultData("conversation.messages", { messages: [{ ...message, aborted: true }], has_more: false })).toBe(true);
+    expect(validateResultData("conversation.messages", { messages: [{ id: 1, seq: 1, role: "user", content: "Hi", aborted: true, created_at: time }], has_more: false })).toBe(false);
     expect(validateResultData("conversation.messages", { messages: [{ ...message, role: "user" }], has_more: false })).toBe(false);
     expect(validateResultData("conversation.messages", { messages: [{ ...message, reasoning_content: reasoning + "a" }], has_more: false })).toBe(false);
-    const snapshot = { ...snapshots, messages: [message], model_id: "", reasoning_effort: "xhigh", context_window: 0 };
+    const snapshot = { ...snapshots, messages: [{ ...message, aborted: true }], model_id: "", reasoning_effort: "xhigh", context_window: 0 };
     expect(validateServerMessage("face.snapshot", { request_id: "req", snapshot })).toBe(true);
     expect(validateServerMessage("face.snapshot", { request_id: "req", snapshot: { ...snapshot, context_window: -1 } })).toBe(false);
   });

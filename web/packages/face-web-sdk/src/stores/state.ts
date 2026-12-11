@@ -40,6 +40,7 @@ export interface ChatStream {
   gap: boolean;
   status?: FaceResultStatus;
   request?: FaceChat;
+  originDraftId?: string;
   historyBase?: number;
   pendingSteers?: readonly { steerId: string; content: string }[];
   appliedSteers?: readonly { steerId: string; messageSeq: number; responseIndex: number }[];

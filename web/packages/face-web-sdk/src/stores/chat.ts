@@ -11,6 +11,7 @@ import { hasScope, matchesChat, mergeMessages, summaryMessage } from "./reducer.
 import { emptyDraft, put, type ChatStream, type Draft } from "./state.js";
 
 export type ChatOptions = Pick<FaceChat, "path_references" | "skill_references" | "delegation"> & {
+  readonly conversationId?: string;
   readonly artifactIds?: readonly string[];
   readonly activeHandId?: string;
   readonly projectId?: string;
@@ -43,7 +44,9 @@ export class ChatActions {
 
   readonly send = async (text?: string, options: ChatOptions = {}): Promise<FaceResult> => {
     const state = this.engine.state();
-    const selection = state.selection;
+    const selection = options.conversationId === undefined ? state.selection : {
+      id: options.conversationId, isDraftNew: state.selection.id === options.conversationId && state.selection.isDraftNew,
+    };
     let id = selection.id;
     const content = text ?? state.drafts[id]?.text ?? "";
     if (text !== undefined) this.updateDraft(text, id);
@@ -81,7 +84,7 @@ export class ChatActions {
           conversations: [...next.conversations.filter(c => c.conversation_id !== id), conversation],
           selection: next.selection.id === selection.id ? { id, isDraftNew: false } : next.selection,
         });
-        await this.engine.subscribeToConversations({ id, isDraftNew: false });
+        await this.engine.subscribeToConversations();
         await this.engine.snapshot(id);
       }
       if (settings && this.engine.hasFeature(F.Models)) {
@@ -98,9 +101,20 @@ export class ChatActions {
         request_id: requestId, conversation_id: id, content, path_references, skill_references, delegation,
         ...(artifactIds?.length ? { artifact_ids: [...artifactIds] } : {}),
       };
-      this.setStream(id, {
+      const stream: ChatStream = {
+        ...(selection.isDraftNew ? { originDraftId: selection.id } : {}),
         requestId, request, historyBase: this.engine.state().timelines[id]?.messages.at(-1)?.seq ?? 0, phase: "submitting", httpAccepted: false, cancelling: false, responses: [], lastSeq: 0, gap: false,
-      });
+      };
+      this.setStream(id, stream);
+      if (this.engine.state().selection.id !== id && hasScope(this.engine.state(), "face:sessions:read")) {
+        try {
+          await this.engine.subscribeToConversations();
+          this.engine.checkGeneration(generation);
+        } catch (error) {
+          if (this.engine.generation() === generation) this.unconfirmed(id, stream, errorCode(error));
+          throw error;
+        }
+      }
       return await this.submit(request, generation);
     } catch (error) {
       if (this.engine.generation() === generation && !(error instanceof FaceCommandError && error.chatResult)) {
@@ -275,9 +289,20 @@ export class ChatActions {
         case "terminal":
           if (hasScope(this.engine.state(), "face:sessions:read")) await this.refreshHistory(id, generation, stream.historyBase, receipt.history_seq);
           if (this.engine.state().timelines[id]?.stream?.requestId === stream.requestId) {
-            this.finish(id, stream, receipt.result?.status ?? "succeeded", {
+            const abortedCheckpoint = receipt.state === "history_committed" &&
+              this.engine.state().timelines[id]?.messages.some(message => message.seq === receipt.history_seq && message.aborted);
+            if (abortedCheckpoint) this.unconfirmed(id, stream, "chat_receipt_interrupted");
+            else this.finish(id, stream, receipt.result?.status ?? "succeeded", {
               code: receipt.result?.error_code, message: receipt.result?.error,
             });
+          }
+          break;
+        case "interrupted":
+          if (hasScope(this.engine.state(), "face:sessions:read")) {
+            await this.refreshHistory(id, generation, stream.historyBase);
+          }
+          if (this.engine.state().timelines[id]?.stream?.requestId === stream.requestId) {
+            this.unconfirmed(id, stream, "chat_receipt_interrupted");
           }
           break;
         default:

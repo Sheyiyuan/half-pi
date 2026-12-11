@@ -27,6 +27,8 @@ export interface WorkspacePickerSheetProps {
   onClose: () => void;
   draftProjectId?: string;
   onSelectDraftProject?: (projectId?: string) => void;
+  draftHandId?: string;
+  onSelectDraftHand?: (handId?: string) => void;
   onOpenProjects?: () => void;
   onOpenHands?: () => void;
 }
@@ -37,6 +39,8 @@ export function WorkspacePickerSheet({
   onClose,
   draftProjectId,
   onSelectDraftProject,
+  draftHandId,
+  onSelectDraftHand,
   onOpenProjects,
   onOpenHands,
 }: WorkspacePickerSheetProps) {
@@ -75,6 +79,8 @@ export function WorkspacePickerSheet({
         onOpenHands={handleOpenHands}
         draftProjectId={draftProjectId}
         onSelectDraftProject={onSelectDraftProject}
+        draftHandId={draftHandId}
+        onSelectDraftHand={onSelectDraftHand}
       />;
 
   if (mobile) {
@@ -113,6 +119,8 @@ function WorkspacePickerView({
   onOpenHands,
   draftProjectId,
   onSelectDraftProject,
+  draftHandId,
+  onSelectDraftHand,
 }: {
   onClose: () => void;
   onSelected: () => void;
@@ -121,6 +129,8 @@ function WorkspacePickerView({
   onOpenHands?: () => void;
   draftProjectId?: string;
   onSelectDraftProject?: (projectId?: string) => void;
+  draftHandId?: string;
+  onSelectDraftHand?: (handId?: string) => void;
 }) {
   const sdk = useSDK();
   const state = useFaceState();
@@ -130,7 +140,8 @@ function WorkspacePickerView({
   const conversationId = isDraftNew ? undefined : id;
   const allowed = can(state, "face:hands:read");
   const canWriteSessions = can(state, "face:sessions:write");
-  const selectHandAllowed = Boolean(conversationId && allowed && canWriteSessions && supports(state, FaceFeature.HandSelection));
+  const draftSelectHandAllowed = Boolean(allowed && canWriteSessions && supports(state, FaceFeature.HandSelection));
+  const selectHandAllowed = Boolean(conversationId && draftSelectHandAllowed);
   const canSyncProject = Boolean(
     conversationId && canWriteSessions && can(state, "face:chat") &&
     supports(state, FaceFeature.Projects) && supports(state, FaceFeature.Models),
@@ -140,7 +151,7 @@ function WorkspacePickerView({
     : undefined;
   const currentProjectId = resolveConversationProjectId(state, draftProjectId);
   const currentWorkspaceDir = conversationId ? state.conversationSettings[conversationId]?.active_workspace_dir || "" : "";
-  const active = resolveActiveWorkspace(state, { draftProjectId });
+  const active = resolveActiveWorkspace(state, { draftProjectId, draftHandId });
   const projectWorkspaces = listProjectWorkspaces(state);
   const handWorkspaces = listHandWorkspaces(state, { hiddenHandIds });
   const switching = Boolean(conversationId && state.handSelections[conversationId]) || selection.busy;
@@ -175,10 +186,9 @@ function WorkspacePickerView({
 
   function selectHandWorkspace(entry: HandWorkspaceEntry) {
     if (isDraftNew) {
-      if (draftProjectId && onSelectDraftProject) {
-        onSelectDraftProject(undefined);
-        onSelected();
-      }
+      if (!draftSelectHandAllowed || !entry.online || !onSelectDraftHand) return;
+      onSelectDraftHand(entry.handId);
+      onSelected();
       return;
     }
     if (!conversationId) return;
@@ -203,7 +213,7 @@ function WorkspacePickerView({
   const currentSummary = active.kind === "project"
     ? `${active.projectName} · ${displayText(active.handId ?? "")}${active.workDir ? ` (${active.workDir})` : ""}`
     : active.kind === "hand"
-      ? `${active.primaryLabel}${active.workDir ? ` · ${active.workDir}` : ""}`
+      ? `${active.primaryLabel} · ${active.workDir ?? active.secondaryHint ?? "默认工作目录"}`
       : "未选择";
 
   return <section className="activity-panel" aria-label="快速切换工作区">
@@ -299,7 +309,7 @@ function WorkspacePickerView({
             const isProjectUnderlyingHand = active.kind === "project" &&
               (entry.handId === currentHand || entry.handId === active.handId);
             const selectable = isDraftNew
-              ? Boolean(draftProjectId && onSelectDraftProject)
+              ? Boolean(draftSelectHandAllowed && entry.online && onSelectDraftHand)
               : entry.handId !== currentHand
                 ? Boolean(selectHandAllowed && entry.online)
                 : Boolean(active.kind === "project" && canSyncProject);
@@ -331,7 +341,7 @@ function WorkspacePickerView({
                     </>}
                     {entry.sandbox && <SandboxBadge sandbox={entry.sandbox} />}
                     {isCurrent && <span className="shrink-0 font-medium text-hp-accent-text">· 当前工作区</span>}
-                    {isProjectUnderlyingHand && !canSyncProject && <span className="shrink-0 text-hp-text-muted">· 当前设备</span>}
+                    {isProjectUnderlyingHand && !selectable && <span className="shrink-0 text-hp-text-muted">· 当前设备</span>}
                   </span>
                 </span>
               </WorkspaceEntryRow>

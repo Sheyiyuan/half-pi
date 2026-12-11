@@ -43,6 +43,21 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
   });
   let nextProject = 0;
   let nextDraft = 0;
+  let nextCreated = 0;
+  const create = vi.fn<FaceWebSDK["conversations"]["create"]>(async (options = {}) => {
+    const id = `conv-new-${++nextCreated}`;
+    const created = {
+      conversation_id: id,
+      name: options.name ?? "新对话",
+      mode: "normal" as const,
+      message_count: 0,
+      updated_at: phaseNow,
+      ...(options.activeHandId ? { active_hand: options.activeHandId } : {}),
+      ...(options.projectId ? { project_id: options.projectId } : {}),
+    };
+    patch({ conversations: [...state.conversations, created] });
+    return created;
+  });
   const startNewDraft = vi.fn<FaceWebSDK["conversations"]["startNewDraft"]>(() => {
     const id = `draft-${++nextDraft}`;
     patch({ selection: { id, isDraftNew: true }, drafts: { ...state.drafts, [id]: { text: "" } } });
@@ -91,6 +106,14 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
   };
   const hands: FaceWebSDK["hands"] = {
     ...idle.hands,
+    select: vi.fn<FaceWebSDK["hands"]["select"]>(async (conversationId, handId) => {
+      patch({
+        conversations: state.conversations.map(item =>
+          item.conversation_id === conversationId ? { ...item, active_hand: handId } : item,
+        ),
+      });
+      return { conversation_id: conversationId, active_hand: handId };
+    }),
     listCredentials: vi.fn<FaceWebSDK["hands"]["listCredentials"]>(async () => ({
       credentials: currentHandCredentials(),
       hand_url: "grpcs://127.0.0.1:15708",
@@ -131,7 +154,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
       return () => { listeners.delete(listener); };
     },
     disconnect: vi.fn(async () => { patch({ authenticated: false }); }),
-    conversations: { ...idle.conversations, select, startNewDraft },
+    conversations: { ...idle.conversations, create, select, startNewDraft },
     projects, settings, hands,
     models: { ...idle.models, setConversationSettings },
     chat: { ...idle.chat, steer: vi.fn(async (_text, id = state.selection.id) => ({

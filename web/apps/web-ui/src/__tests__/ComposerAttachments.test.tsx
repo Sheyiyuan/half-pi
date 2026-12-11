@@ -107,7 +107,7 @@ test("已有对话支持选文件、拖拽高亮与剪贴板粘贴，发送携�
 
   // 4. Send forwards remaining artifact_ids in order and clears chips once accepted.
   await user.click(screen.getByRole("button", { name: "发送" }));
-  expect(send).toHaveBeenCalledExactlyOnceWith(undefined, { artifactIds: ["art_up1", "art_up3"] });
+  expect(send).toHaveBeenCalledExactlyOnceWith(undefined, { conversationId: "conv-1", artifactIds: ["art_up1", "art_up3"] });
   expect(screen.queryByRole("list", { name: "已添加附件" })).toBeNull();
 });
 
@@ -124,7 +124,8 @@ test("新对话草稿暂存附件，发送时先创建会话再上传文件并�
     return uploadedRef(1, conversationId, name, 4);
   });
   const send = vi.fn<FaceWebSDK["chat"]["send"]>(async (text, options) => {
-    events.push(`send:${text}:${options?.artifactIds?.join(",")}`);
+    const target = options?.conversationId ?? sdk.getState().selection.id;
+    events.push(`send:${target}:${text ?? sdk.getState().drafts[target]?.text}:${options?.artifactIds?.join(",")}`);
     return { request_id: "sent", status: "succeeded" };
   });
 
@@ -161,7 +162,7 @@ test("新对话草稿暂存附件，发送时先创建会话再上传文件并�
   expect(events).toEqual([
     "create",
     "upload:conv-created:spec.txt",
-    "send:结合附件给出方案:art_up1",
+    "send:conv-created:结合附件给出方案:art_up1",
   ]);
   expect(screen.queryByRole("list", { name: "已添加附件" })).toBeNull();
 });

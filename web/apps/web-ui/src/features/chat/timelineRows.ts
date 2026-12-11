@@ -78,7 +78,8 @@ export function committedHistory(messages: Timeline["messages"] = [], tools: Tim
   for (const message of messages) {
     messageOffsets.set(message.seq, rows.length);
     appendTools(Date.parse(message.created_at));
-    if (message.role === "user" || (message.role === "assistant" && (message.content.trim() !== "" || Boolean(message.reasoning_content?.trim())))) {
+    if (message.role === "user" || (message.role === "assistant" &&
+      (message.aborted || message.content.trim() !== "" || Boolean(message.reasoning_content?.trim())))) {
       rows.push({ kind: "message", key: `message:${message.seq}`, message });
     }
   }
@@ -250,13 +251,15 @@ export function timelineRows(
 
     const hasRunningTool = turnItems.some(item =>
       (item.kind === "tool" && !item.tool.complete) || (item.kind === "liveTool" && !item.tool.completed));
-    const last = turnItems.at(-1);
+    // A stopped tool batch stores its assistant message before the paired tool results.
+    const last = turnItems.find(item => item.kind === "message" && item.message.aborted) ?? turnItems.at(-1);
     let preFinalItems = turnItems;
     let finalThinkingStep: ProcessStep | undefined;
     let finalReplyRow: TurnBodyRow | undefined;
 
-    if (!hasRunningTool && last?.kind === "message" && last.message.role === "assistant" && last.message.content.trim() !== "") {
-      preFinalItems = turnItems.slice(0, -1);
+    if (last?.kind === "message" && last.message.role === "assistant" &&
+      (last.message.aborted || (!hasRunningTool && last.message.content.trim() !== ""))) {
+      preFinalItems = turnItems.filter(item => item !== last);
       if (last.message.reasoning_content?.trim()) {
         finalThinkingStep = {
           key: `${last.key}:thinking`, kind: "thinking",

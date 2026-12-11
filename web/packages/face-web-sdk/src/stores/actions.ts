@@ -336,10 +336,12 @@ export class DomainActions {
 
   async createConversation({ name, activeHandId, projectId }: ConversationCreateOptions) {
     this.engine.ready("face:sessions:write");
+    if (activeHandId) this.engine.ready("face:hands:read", F.HandSelection);
     const { conversation } = await this.engine.data("conversation.create", {
       name, active_hand_id: activeHandId,
       ...(this.engine.hasFeature(F.Projects) && projectId !== undefined && { project_id: projectId }),
     });
+    if (activeHandId && conversation.active_hand !== activeHandId) throw new SDKError("invalid_response");
     return this.visibleConversation(conversation);
   }
 

@@ -201,6 +201,7 @@ describe("connection reconciliation", () => {
     const { sdk } = await auth(transport);
     const requested = transport.last("face.capabilities.get").payload.accept_features;
     expect(requested).toEqual(WEB_OPT_IN_FEATURES);
+    expect(requested).toEqual(expect.arrayContaining([F.ChatAbortRetention, F.HandSandbox]));
     for (const feature of MIND_ALWAYS_ON_FEATURES) expect(requested).not.toContain(feature);
     expect(sdk.getState().capabilities?.features).toEqual(expect.arrayContaining([...MIND_ALWAYS_ON_FEATURES]));
     expect(transport.last("face.subscribe").payload.detail_mode).toBe("summary");
@@ -538,6 +539,7 @@ describe("chat lifecycle", () => {
       .toEqual(["face.conversation.create", "face.subscribe", "face.conversation.snapshot", "face.chat"]);
     expect(sdk.getState().drafts[draft]).toBeUndefined();
     expect(sdk.getState().drafts.conv?.scrollAnchor?.offset).toBe(44);
+    expect(sdk.getState().timelines.conv?.stream?.originDraftId).toBe(draft);
     expect(call.payload).toMatchObject({ conversation_id: "conv", content: "first message" });
     await sdk.chat.cancel();
     expect(sdk.getState().timelines.conv?.stream?.cancelling).toBe(true);
@@ -551,6 +553,88 @@ describe("chat lifecycle", () => {
     expect(sdk.getState().timelines.conv?.stream).toBeUndefined();
     expect(sdk.getState().drafts.conv?.text).toBe("next question");
   });
+
+  it("dispatches an explicit background send using that conversation's draft and subscription", async () => {
+    const { sdk, transport } = await auth();
+    const draft = sdk.conversations.startNewDraft();
+    sdk.chat.updateDraft("unrelated draft");
+    sdk.chat.updateDraft("pinned content", "conv");
+    const sending = sdk.chat.send(undefined, { conversationId: "conv" });
+    await eventually(() => expect(transport.last("face.chat")).toBeTruthy());
+    const call = transport.last("face.chat");
+    expect(call.payload).toMatchObject({ conversation_id: "conv", content: "pinned content" });
+    expect(transport.last("face.subscribe").payload.conversation_ids).toContain("conv");
+    transport.result(call, undefined, { chat_id: "chat-id", content: "done" });
+    await expect(sending).resolves.toMatchObject({ status: "succeeded" });
+    expect(sdk.getState().selection).toEqual({ id: draft, isDraftNew: true });
+    expect(sdk.getState().drafts[draft]?.text).toBe("unrelated draft");
+  });
+
+  it("recovers the pinned draft if background subscription fails before sending", async () => {
+    const { sdk, transport } = await auth();
+    sdk.conversations.startNewDraft();
+    sdk.chat.updateDraft("pinned content", "conv");
+    transport.overrides.set("face.subscribe", () => {});
+    const sending = sdk.chat.send(undefined, { conversationId: "conv" });
+    await eventually(() => expect(transport.last("face.subscribe").payload.conversation_ids).toContain("conv"));
+    const subscription = transport.last("face.subscribe");
+    sdk.chat.updateDraft("", "conv"); // The composer cleared the submitting text.
+    transport.fail(subscription, "busy");
+    await expect(sending).rejects.toMatchObject({ code: "busy" });
+    expect(sdk.getState().drafts.conv?.text).toBe("pinned content");
+    expect(sdk.getState().timelines.conv?.stream).toBeUndefined();
+    expect(transport.sent.some(call => call.type === "face.chat")).toBe(false);
+  });
+
+  it("keeps a draft when its Hand binding is rejected and sends only after a bound creation succeeds", async () => {
+    const { sdk, transport } = await auth();
+    const draft = sdk.conversations.startNewDraft();
+    sdk.chat.updateDraft("use the selected Hand");
+    transport.overrides.set("face.conversation.create", call => transport.fail(call, "hand_offline"));
+    await expect(sdk.chat.send(undefined, { activeHandId: "chosen" })).rejects.toMatchObject({ code: "hand_offline" });
+    expect(transport.last("face.conversation.create").payload.active_hand_id).toBe("chosen");
+    expect(transport.sent.some(call => call.type === "face.chat")).toBe(false);
+    expect(sdk.getState().selection).toEqual({ id: draft, isDraftNew: true });
+    expect(sdk.getState().drafts[draft]?.text).toBe("use the selected Hand");
+    transport.overrides.delete("face.conversation.create");
+    const sending = sdk.chat.send(undefined, { activeHandId: "chosen" });
+    await eventually(() => expect(transport.last("face.chat")).toBeTruthy());
+    expect(sdk.getState().conversations[0]?.active_hand).toBe("chosen");
+    transport.result(transport.last("face.chat"), undefined, { chat_id: "chat-id", content: "done" });
+    await expect(sending).resolves.toMatchObject({ status: "succeeded" });
+  });
+
+  it.each(["cancelled", "interrupted", "legacy checkpoint"] as const)(
+    "reconciles a retained partial from %s without marking the reply successful", async outcome => {
+      const { sdk, transport } = await auth();
+      await sdk.conversations.select("conv");
+      transport.overrides.set("face.chat", () => {});
+      const sending = sdk.chat.send("keep original");
+      const rejected = expect(sending).rejects.toMatchObject({ code: "disconnected" });
+      await eventually(() => expect(sdk.getState().timelines.conv?.stream?.httpAccepted).toBe(true));
+      const requestId = transport.last("face.chat").payload.request_id;
+      transport.overrides.set("face.chat.receipt.get", call => {
+        const base = { target_request_id: requestId, chat_id: "chat-id" };
+        transport.result(call, outcome === "cancelled" ? {
+          ...base, state: "terminal", history_seq: 5,
+          result: { request_id: requestId, chat_id: "chat-id", conversation_id: "conv", status: "cancelled",
+            error_code: "cancelled", error: "Chat cancelled" },
+        } : outcome === "interrupted" ? { ...base, state: "interrupted" } :
+          { ...base, state: "history_committed", history_seq: 5 });
+      });
+      transport.overrides.set("face.conversation.messages", call => {
+        transport.result(call, { messages: [{ ...message(5, "partial"), request_id: "chat-id", aborted: true }], has_more: false });
+      });
+      await reconnect(sdk, transport);
+      await rejected;
+      const timeline = sdk.getState().timelines.conv;
+      expect(timeline?.stream).toBeUndefined();
+      expect(timeline?.messages.at(-1)).toMatchObject({ content: "partial", aborted: true });
+      expect(timeline?.lastChatStatus).toBe(outcome === "cancelled" ? "cancelled" : undefined);
+      if (outcome !== "cancelled") expect(sdk.getState().notice?.code).toBe("chat_receipt_interrupted");
+      expect(transport.sent.filter(call => call.type === "face.chat")).toHaveLength(1);
+    },
+  );
 
   it.each(["active", "terminal", "history_committed", "unknown", "interrupted", "expired", "missing"] as const)(
     "recovers a 202 without acceptance using the %s receipt state", async receiptState => {
@@ -610,6 +694,13 @@ describe("chat lifecycle", () => {
 });
 
 describe("domain actions", () => {
+  it("accepts an empty Hand binding on a Mind without Hand selection", async () => {
+    const transport = new MockMindTransport();
+    transport.capFeatures = transport.capFeatures.filter(feature => feature !== F.HandSelection);
+    const { sdk } = await auth(transport);
+    await expect(sdk.conversations.create({ activeHandId: "" })).resolves.toMatchObject({ conversation_id: "conv" });
+  });
+
   it("keeps the confirmed Hand through a busy rejection and updates only on success", async () => {
     const { sdk, transport } = await auth();
     transport.overrides.set("face.hand.select", () => {});

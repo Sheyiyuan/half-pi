@@ -1,3 +1,4 @@
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ArtifactCard, UserAttachmentCard } from "@/components/agent/ArtifactCard";
 import { cn } from "@/lib/utils";
@@ -475,5 +476,13 @@ const CommittedMessage = memo(function CommittedMessage({ message, attachments }
   return <article className="message assistant-message min-w-0" data-message-seq={message.seq}>
     {message.reasoning_content && <ThinkingBlock content={message.reasoning_content} streaming={false} />}
     {message.content.trim() ? <SafeMarkdown content={message.content} /> : null}
+    {message.role === "assistant" && message.aborted && (
+      <div className="mt-1.5 flex items-center gap-2 text-[11px] leading-none text-hp-text-muted">
+        <Badge variant="warning">已中止</Badge>
+        <time dateTime={message.created_at}>
+          {new Date(message.created_at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+        </time>
+      </div>
+    )}
   </article>;
 });

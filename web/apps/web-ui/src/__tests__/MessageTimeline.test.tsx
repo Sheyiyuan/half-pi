@@ -360,3 +360,36 @@ test("执行过程折叠时待处理审批与交付文件卡始终保持在折�
   expect(screen.getByRole("button", { name: /publish_file/ })).toBeVisible();
   expect(screen.getAllByRole("button", { name: "下载" })).toHaveLength(1);
 });
+
+test("被中止后保留的部分助手回复展示已中止徽章与时间戳，正常回复不展示该徽章", () => {
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: access(),
+    timelines: {
+      [id]: {
+        ...emptyTimeline,
+        messages: [
+          message(1, "user", "开始生成长文"),
+          { ...message(2, "assistant", "这是中止前已流式输出的部分内容"), aborted: true },
+          message(3, "user", "重新简短回答"),
+          message(4, "assistant", "完整回复"),
+          { ...message(5, "user", "继续下一步"), request_id: "interrupted-tools" },
+          { ...message(6, "assistant", ""), request_id: "interrupted-tools", aborted: true },
+          { ...message(7, "tool", ""), request_id: "interrupted-tools" },
+        ],
+        toolHistory: [{ ...earlierTool, request_id: "interrupted-tools", created_at: "2099-12-09T10:19:00Z" }],
+      },
+    },
+  });
+  const { pane } = renderTimeline(sdk);
+
+  const partialRow = pane.querySelector<HTMLElement>('[data-message-seq="2"]')!;
+  const normalRow = pane.querySelector<HTMLElement>('[data-message-seq="4"]')!;
+  expect(within(partialRow).getByText("这是中止前已流式输出的部分内容")).toBeVisible();
+  expect(within(partialRow).getByText("已中止")).toBeVisible();
+  expect(partialRow.querySelector("time")).toHaveAttribute("datetime", phaseNow);
+  expect(within(normalRow).getByText("完整回复")).toBeVisible();
+  expect(within(normalRow).queryByText("已中止")).toBeNull();
+  const reasoningOmittedRow = pane.querySelector<HTMLElement>('[data-message-seq="6"]')!;
+  expect(within(reasoningOmittedRow).getByText("已中止")).toBeVisible();
+});

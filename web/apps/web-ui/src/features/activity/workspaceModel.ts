@@ -2,6 +2,7 @@ import { FaceFeature, type FaceSDKState, type SandboxInfo } from "@half-pi/face-
 import { useEffect, useMemo } from "react";
 import { can, displayText, supports } from "../../sdk/presentation";
 import { useUIPrefs } from "../../sdk/uiPrefs";
+import { describeSandbox } from "./SandboxBadge";
 
 export interface ProjectWorkspaceBinding {
   readonly key: string;
@@ -217,7 +218,7 @@ export function listHandWorkspaces(
 
 export function resolveActiveWorkspace(
   state: FaceSDKState,
-  options: { draftProjectId?: string } = {},
+  options: { draftProjectId?: string; draftHandId?: string } = {},
 ): ActiveWorkspaceSummary {
   const { id, isDraftNew } = state.selection;
   const canReadSessions = can(state, "face:sessions:read");
@@ -225,8 +226,13 @@ export function resolveActiveWorkspace(
   const conversation = canReadSessions && !isDraftNew
     ? state.conversations.find(item => item.conversation_id === id)
     : undefined;
-  const activeHand = canReadHands && conversation?.active_hand ? conversation.active_hand : undefined;
   const projectId = resolveConversationProjectId(state, options.draftProjectId);
+  const draftHand = isDraftNew && !projectId && options.draftHandId?.trim()
+    ? options.draftHandId.trim()
+    : undefined;
+  const activeHand = canReadHands
+    ? (isDraftNew ? draftHand : conversation?.active_hand || undefined)
+    : undefined;
   const projectWorkspaces = listProjectWorkspaces(state);
 
   if (projectId) {
@@ -275,6 +281,15 @@ export function resolveActiveWorkspace(
     const safeHand = displayText(activeHand);
     const workDir = hand?.work_dir?.trim() ? displayText(hand.work_dir.trim()) : undefined;
     const compactDir = compactWorkDir(workDir);
+    const sandboxHint = hand?.sandbox ? describeSandbox(hand.sandbox).label : undefined;
+    const secondaryHint = compactDir ?? sandboxHint;
+    const tooltipParts = [
+      "切换工作区",
+      safeHand,
+      ...(workDir ? [workDir] : []),
+      ...(sandboxHint ? [sandboxHint] : []),
+      statusLabel,
+    ];
     return {
       kind: "hand",
       handId: activeHand,
@@ -282,9 +297,9 @@ export function resolveActiveWorkspace(
       compactDir,
       online,
       primaryLabel: safeHand,
-      secondaryHint: compactDir,
+      secondaryHint,
       statusLabel,
-      tooltip: `切换工作区 · ${safeHand}${workDir ? ` · ${workDir}` : ""} · ${statusLabel}`,
+      tooltip: tooltipParts.join(" · "),
     };
   }
 

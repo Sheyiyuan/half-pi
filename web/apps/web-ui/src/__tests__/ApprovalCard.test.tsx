@@ -178,3 +178,23 @@ test("沙箱提权审批突出显示申请沙箱提权徽章与提权理由", ()
   expect(screen.queryByText("申请沙箱提权")).not.toBeInTheDocument();
   expect(screen.queryByRole("note", { name: "沙箱提权说明" })).not.toBeInTheDocument();
 });
+
+test.each([undefined, false, "true"])("普通审批理由不能触发沙箱提权标记 (%s)", value => {
+  const { sdk } = sdkFixture({
+    ...phaseOnline,
+    capabilities: scopes,
+    approvals: { "approval-1": { conversationId: "conv-1", submitting: false, request: {
+      ...request,
+      args: {
+        projection_version: "tool-display.v1", bytes: 50, truncated: false, warnings: null,
+        fields: {
+          justification: { state: "show", value: "Explain a regular command" },
+          ...(value !== undefined ? { sandbox_escalate: { state: "show" as const, value } } : {}),
+        },
+      },
+    } } },
+  });
+  render(<SDKProvider sdk={sdk}><ApprovalCard approvalId="approval-1" conversationId="conv-1" /></SDKProvider>);
+  expect(screen.queryByText("申请沙箱提权")).not.toBeInTheDocument();
+  expect(screen.queryByRole("note", { name: "沙箱提权说明" })).not.toBeInTheDocument();
+});

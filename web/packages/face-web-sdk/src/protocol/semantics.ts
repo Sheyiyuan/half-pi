@@ -21,7 +21,7 @@ const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const toolOrder = (a: p.ToolHistoryProjection, b: p.ToolHistoryProjection) =>
   (orderTime(a.created_at, b.created_at) || a.ordinal - b.ordinal || compare(a.request_id, b.request_id)) < 0;
 const msgOrder = (messages: p.FaceMessage[]) =>
-  messages.every(m => m.id > 0 && (m.reasoning_content === undefined ||
+  messages.every(m => m.id > 0 && (!m.aborted || m.role === "assistant") && (m.reasoning_content === undefined ||
     (m.role === "assistant" && utf8Bytes(m.reasoning_content) <= p.MAX_REASONING_BYTES))) && ascending(messages, (a, b) => a.seq < b.seq);
 
 function validCapabilities(v: p.FaceCapabilitiesResult): boolean {

@@ -29,6 +29,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const [settingsDialog, setSettingsDialog] = useState<{ section: SettingsSection; editModelId?: string }>();
   const [projectFilter, setProjectFilter] = useState("all");
   const [draftProject, setDraftProject] = useState<{ draftId: string; projectId: string }>();
+  const [draftHand, setDraftHand] = useState<{ draftId: string; handId: string }>();
   const [sidebar, setSidebar] = useState(true);
   const [activity, setActivity] = useState(false);
   const [previewArtifact, setPreviewArtifact] = useState<{ artifact: ArtifactRef; selectionId: string; generation: number }>();
@@ -59,6 +60,9 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
   const knownConversation = !isDraftNew && canRead && state.conversations.some(item => item.conversation_id === id);
   const selectedId = knownConversation && state.timelines[id] ? id : undefined;
   const mayViewHands = can(state, "face:hands:read");
+  const handSelectionEnabled = mayViewHands && can(state, "face:sessions:write") && supports(state, FaceFeature.HandSelection);
+  const draftHandId = isDraftNew && !draftProjectId && draftHand?.draftId === id
+    ? draftHand.handId : undefined;
   const inChat = !mobile || (mobileTab === "conversations" && mobileChat);
   const docked = activity && viewport.layout === "wide";
   const pendingCount = pendingApprovals(state).length;
@@ -136,6 +140,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
     navigation.current++;
     const draftId = sdk.conversations.startNewDraft();
     setDraftProject(selectedProject ? { draftId, projectId: selectedProject.id } : undefined);
+    setDraftHand(undefined);
     showChat();
   }
 
@@ -179,6 +184,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
           }}
           handPickerOpen={Boolean(handAnchor)} onHands={setHandAnchor}
           draftProjectId={draftProjectId}
+          draftHandId={draftHandId}
           onOpenSettings={openSettings} />}
         <StatusBanners issue={issue} dismissIssue={() => setIssue(undefined)} />
         {inChat ? <MessageTimeline key={id} state={state} onError={setIssue} mobile={mobile}
@@ -193,7 +199,7 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
           mobileTab === "conversations" ? nav :
             mobileTab === "pending" ? <PendingView onOpen={open} /> : <HandsView onManageHands={() => openSettings("hands")} />}
         <div hidden={!inChat}><ConnectedComposer state={state} mobile={mobile} visible={inChat} onError={setIssue}
-          draftProjectId={draftProjectId} onPendingArtifactsChange={setPendingAttachmentIds}
+          draftProjectId={draftProjectId} draftHandId={draftHandId} onPendingArtifactsChange={setPendingAttachmentIds}
           onOpenModels={modelId => openSettings("models", modelId)}
           onOpenUsage={() => openSettings("usage")} /></div>
     </>}>
@@ -206,7 +212,17 @@ export function Workbench({ requested }: { requested: RefObject<string | undefin
       onClose={() => setHandAnchor(null)}
       draftProjectId={draftProjectId}
       onSelectDraftProject={isDraftNew && projectsEnabled
-        ? projectId => setDraftProject(projectId ? { draftId: id, projectId } : undefined)
+        ? projectId => {
+            setDraftProject(projectId ? { draftId: id, projectId } : undefined);
+            if (projectId) setDraftHand(undefined);
+          }
+        : undefined}
+      draftHandId={draftHandId}
+      onSelectDraftHand={isDraftNew && handSelectionEnabled
+        ? handId => {
+            setDraftHand(handId ? { draftId: id, handId } : undefined);
+            if (handId) setDraftProject(undefined);
+          }
         : undefined}
       onOpenProjects={() => openSettings("projects")}
       onOpenHands={() => openSettings("hands")}
@@ -223,13 +239,14 @@ type QueuedMessage = {
   phase: "waiting" | "ready" | "paused";
 };
 
-function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOpenUsage, draftProjectId, onPendingArtifactsChange }: {
+function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOpenUsage, draftProjectId, draftHandId, onPendingArtifactsChange }: {
   state: FaceSDKState;
   mobile: boolean;
   visible: boolean;
   onOpenModels: (modelId?: string) => void;
   onOpenUsage: () => void;
   draftProjectId?: string;
+  draftHandId?: string;
   onPendingArtifactsChange?: (ids: ReadonlySet<string>) => void;
   onError: (code: string) => void;
 }) {
@@ -271,8 +288,9 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
   useLayoutEffect(() => {
     const request = stream?.request;
     const local = submitted.current;
-    if (!request || !local || (local.id !== id && !local.initialDraft)) return;
+    if (!request || !local || (local.id !== id && (!local.initialDraft || stream.originDraftId !== local.id))) return;
     local.id = id;
+    local.initialDraft = false;
     if (local.requestId !== request.request_id) {
       local.requestId = request.request_id;
       if (sdk.getState().drafts[id]?.text === request.content) sdk.chat.updateDraft("", id);
@@ -309,8 +327,7 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
   }, [state.timelines, usable]);
 
   useEffect(() => {
-    // The SDK sends only to its current selection. Keep a completed follow-up queued
-    // until that conversation is selected again, without changing the user's view.
+    // Keep a completed follow-up queued until that conversation is selected again.
     if (queued?.phase !== "ready" || isDraftNew || !usable || !canChat || stream ||
       sending.current.has(id) || saving.current.has(id) || currentQueues.current.get(id) !== queued) return;
     const current = sdk.getState();
@@ -348,6 +365,7 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
     if (currentItems.some(item => item.status === "uploading" || item.status === "error")) return;
     sending.current.add(originId);
     const pendingDraftSettings = draftSettings;
+    const draftText = sdk.getState().drafts[originId]?.text ?? "";
     const local = {
       id: originId, initialDraft: isDraftNew,
       nextIdentical: undefined as string | undefined,
@@ -358,26 +376,39 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
     setSubmitting(new Set(sending.current));
     try {
       await execute(async () => {
-        if (!message && isDraftNew && currentItems.length > 0) {
-          const draftText = sdk.getState().drafts[originId]?.text ?? "";
-          const created = await sdk.conversations.create({ ...(draftProjectId ? { projectId: draftProjectId } : {}) });
+        if (!message && isDraftNew && (currentItems.length > 0 || draftHandId)) {
+          if (!draftText.trim()) throw new SDKError("invalid_command");
+          const created = await sdk.conversations.create({
+            ...(draftProjectId ? { projectId: draftProjectId } : {}),
+            ...(draftHandId ? { activeHandId: draftHandId } : {}),
+          });
           const targetId = created.conversation_id;
           sending.current.add(targetId);
+          setSubmitting(new Set(sending.current));
           local.id = targetId;
           local.initialDraft = false;
-          moveConversationAttachments(originId, targetId);
-          await sdk.conversations.select(targetId);
-          sdk.chat.updateDraft(draftText, targetId);
-          const uploadedIds = await uploadPendingForConversation(targetId);
-          if (!uploadedIds) return;
-          local.artifactIds = uploadedIds;
-          const result = await sdk.chat.send(draftText, {
+          if (currentItems.length > 0) moveConversationAttachments(originId, targetId);
+          const current = sdk.getState();
+          sdk.chat.updateDraft(current.drafts[originId]?.text ?? draftText, targetId);
+          sdk.chat.updateDraft("", originId);
+          if (current.selection.id === originId) await sdk.conversations.select(targetId);
+          if (currentItems.length > 0) {
+            const uploadedIds = await uploadPendingForConversation(targetId);
+            if (!uploadedIds) return;
+            local.artifactIds = uploadedIds;
+          }
+          const result = await sendTo(targetId, draftText, {
             ...(pendingDraftSettings ? { settings: pendingDraftSettings } : {}),
-            artifactIds: uploadedIds,
+            ...(local.artifactIds ? { artifactIds: local.artifactIds } : {}),
           });
-          if (!local.clearedArtifacts && result.status === "succeeded") {
-            local.clearedArtifacts = true;
-            clearSubmittedArtifacts(targetId, uploadedIds);
+          if (result.status === "succeeded") {
+            if (local.artifactIds && !local.clearedArtifacts) {
+              local.clearedArtifacts = true;
+              clearSubmittedArtifacts(targetId, local.artifactIds);
+            }
+            if (sdk.getState().drafts[targetId]?.text === draftText && !local.nextIdentical) {
+              sdk.chat.updateDraft("", targetId);
+            }
           }
           return result;
         }
@@ -385,14 +416,7 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
           const uploadedIds = await uploadPendingForConversation(originId);
           if (!uploadedIds) return;
           local.artifactIds = uploadedIds;
-          const result = await sdk.chat.send(
-            isDraftNew && draftProjectId ? sdk.getState().drafts[originId]?.text : undefined,
-            {
-              ...(isDraftNew && draftProjectId ? { projectId: draftProjectId } : {}),
-              ...(isDraftNew && pendingDraftSettings ? { settings: pendingDraftSettings } : {}),
-              artifactIds: uploadedIds,
-            },
-          );
+          const result = await sendTo(originId, draftText, { artifactIds: uploadedIds });
           if (!local.clearedArtifacts && result.status === "succeeded") {
             local.clearedArtifacts = true;
             clearSubmittedArtifacts(local.id, uploadedIds);
@@ -400,7 +424,7 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
           return result;
         }
         if (isDraftNew && draftProjectId) {
-          return sdk.chat.send(sdk.getState().drafts[originId]?.text, { projectId: draftProjectId, settings: pendingDraftSettings });
+          return sdk.chat.send(draftText, { projectId: draftProjectId, settings: pendingDraftSettings });
         }
         if (isDraftNew && pendingDraftSettings) return sdk.chat.send(undefined, { settings: pendingDraftSettings });
         if (!message) return sdk.chat.send();
@@ -431,6 +455,15 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
       sending.current.delete(local.id);
       setSubmitting(new Set(sending.current));
     }
+  }
+
+  function sendTo(conversationId: string, text: string, options: Parameters<typeof sdk.chat.send>[1]) {
+    const currentText = sdk.getState().drafts[conversationId]?.text ?? "";
+    const result = sdk.chat.send(currentText === text ? undefined : text, { ...options, conversationId });
+    if (currentText !== text && sdk.getState().drafts[conversationId]?.text === text) {
+      sdk.chat.updateDraft(currentText, conversationId);
+    }
+    return result;
   }
 
   async function submit() {
@@ -502,8 +535,7 @@ function ConnectedComposer({ state, mobile, visible, onError, onOpenModels, onOp
     sdk.chat.updateDraft(draft ? [message.text, draft].join("\n\n") : message.text, id);
   }
 
-  const preparing = submitting.has(id) || Boolean(submitted.current?.initialDraft && !stream &&
-    !submitted.current.requestId && !isDraftNew && submitting.has(submitted.current.id));
+  const preparing = submitting.has(id) || Boolean(stream?.originDraftId && submitting.has(stream.originDraftId));
   const catalog = supports(state, FaceFeature.Models) ? state.modelCatalog : undefined;
   const savingSettings = settingsSaving.has(id);
   return <ChatComposer key={id} conversationId={id} isDraft={isDraftNew} mobile={mobile} visible={visible} text={draft?.text ?? ""}

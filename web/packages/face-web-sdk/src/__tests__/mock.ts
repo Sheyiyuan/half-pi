@@ -80,9 +80,10 @@ export class MockMindTransport implements MindTransport {
       case "face.subscribe": this.accept(call); break;
       case "face.conversation.list": this.result(call, { conversations: [conversation] }); break;
       case "face.conversation.create": {
-        const { project_id } = call.payload;
+        const { project_id, active_hand_id } = call.payload;
         if (project_id) this.snapshot = { ...this.snapshot, project_id };
-        this.result(call, { conversation: { ...conversation, project_id } });
+        if (active_hand_id) this.snapshot = { ...this.snapshot, active_hand: active_hand_id };
+        this.result(call, { conversation: { ...conversation, project_id, active_hand: active_hand_id ?? conversation.active_hand } });
         break;
       }
       case "face.conversation.snapshot":
