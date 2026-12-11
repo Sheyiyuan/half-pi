@@ -59,6 +59,9 @@ func (r *Registry) ApplyRejectedFrom(handID, connectionID string, msg protocol.R
 	if msg.Code == protocol.RejectDuplicateRun && !run.AcceptedAt.IsZero() {
 		return nil
 	}
+	if run.redaction != nil {
+		msg.Reason = run.redaction.matcher.RedactString(msg.Reason)
+	}
 	rejection := msg
 	if err := r.transitionLocked(run, protocol.RunRejected, time.Now(), AuditTransition{
 		RejectCode: msg.Code, Error: msg.Reason, Message: msg.Reason,
@@ -100,6 +103,7 @@ func (r *Registry) FailClosed(id, reason string) {
 		return
 	}
 	run.Status = protocol.RunRejected
+	run.redaction = nil
 	run.FinishedAt = time.Now()
 	run.Error = reason
 	run.Rejection = &protocol.RPCRejected{RunID: id, Code: protocol.RejectInvalidRequest, Reason: reason}
@@ -123,6 +127,9 @@ func (r *Registry) ApplyResultFrom(handID, connectionID string, msg protocol.RPC
 	if protocol.IsTerminalRunStatus(run.Status) {
 		return nil
 	}
+	if run.redaction != nil {
+		run.redaction.result(&msg)
+	}
 	status := protocol.RunFailed
 	if msg.Success {
 		status = protocol.RunSucceeded
@@ -139,12 +146,12 @@ func (r *Registry) ApplyResultFrom(handID, connectionID string, msg protocol.RPC
 func (r *Registry) runFromPeerLocked(runID, handID, connectionID string) (*Run, error) {
 	run, ok := r.runs[runID]
 	if !ok {
-		return nil, fmt.Errorf("run %q not found", runID)
+		return nil, ErrRunNotFound
 	}
 	if run.HandID != handID {
 		return nil, fmt.Errorf("run %q source mismatch: got %q, want %q", runID, handID, run.HandID)
 	}
-	if run.ConnectionID != "" && connectionID != "" && run.ConnectionID != connectionID {
+	if run.ConnectionID != "" && run.ConnectionID != connectionID {
 		return nil, fmt.Errorf("run %q connection mismatch", runID)
 	}
 	return run, nil
@@ -176,6 +183,7 @@ func (r *Registry) transitionLocked(run *Run, to protocol.RunStatus, now time.Ti
 		}
 	}
 	if protocol.IsTerminalRunStatus(to) {
+		run.redaction = nil
 		run.FinishedAt = now
 		close(run.done)
 	}

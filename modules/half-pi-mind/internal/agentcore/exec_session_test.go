@@ -96,7 +96,7 @@ func TestUnifiedExecApprovalAndHardDenies(t *testing.T) {
 		}
 	}
 	blocked := core.ExecuteTool(ctx, "write_stdin", json.RawMessage(`{"session_id":"ignored","hand_id":"unified-exec-hand","chars":"mkfs\n"}`))
-	if !strings.Contains(blocked.Output, "blocked by security policy") || !strings.Contains(blocked.Output, "status=rejected") {
+	if !strings.Contains(blocked.Error, "远程 exec session 未知") {
 		t.Fatalf("blocked stdin = %+v", blocked)
 	}
 	select {

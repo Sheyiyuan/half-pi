@@ -74,7 +74,7 @@ func TestRequestRemoteCancelSendsRPCAndMarksTimeout(t *testing.T) {
 		if msg.Type == protocol.TypeRPCCancelResult {
 			result, decodeErr := protocol.DecodePayload[protocol.RPCCancelResult](&msg)
 			if decodeErr == nil {
-				_ = runs.ApplyCancelResult(peer.ID, result)
+				_ = runs.ApplyCancelResultFrom(peer.ID, peer.SessionID(), result)
 			}
 		}
 	})
@@ -150,7 +150,7 @@ func TestRequestRemoteCancelStillSendsWhenAuditFails(t *testing.T) {
 		if msg.Type == protocol.TypeRPCCancelResult {
 			result, decodeErr := protocol.DecodePayload[protocol.RPCCancelResult](&msg)
 			if decodeErr == nil {
-				_ = runs.ApplyCancelResult(peer.ID, result)
+				_ = runs.ApplyCancelResultFrom(peer.ID, peer.SessionID(), result)
 			}
 		}
 	})
@@ -215,12 +215,12 @@ func TestUseHandTimeoutSendsCancel(t *testing.T) {
 		case protocol.TypeRPCAccepted:
 			accepted, decodeErr := protocol.DecodePayload[protocol.RPCAccepted](&msg)
 			if decodeErr == nil {
-				_ = runs.ApplyAccepted(peer.ID, accepted)
+				_ = runs.ApplyAcceptedFrom(peer.ID, peer.SessionID(), accepted)
 			}
 		case protocol.TypeRPCCancelResult:
 			result, decodeErr := protocol.DecodePayload[protocol.RPCCancelResult](&msg)
 			if decodeErr == nil {
-				_ = runs.ApplyCancelResult(peer.ID, result)
+				_ = runs.ApplyCancelResultFrom(peer.ID, peer.SessionID(), result)
 			}
 		}
 	})

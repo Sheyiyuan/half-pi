@@ -45,6 +45,9 @@ func (r *Registry) ApplyCancelResultFrom(handID, connectionID string, msg protoc
 		run.Error = errMsg
 		return nil
 	case protocol.CancelFailed:
+		if run.redaction != nil {
+			msg.Error = run.redaction.matcher.RedactString(msg.Error)
+		}
 		if err := r.recordEventLocked(run, AuditTransition{EventType: "cancel_failed", Error: msg.Error, Message: msg.Error, At: time.Now()}); err != nil {
 			return err
 		}

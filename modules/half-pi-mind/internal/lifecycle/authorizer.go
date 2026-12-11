@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -216,14 +215,15 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 	}
 	sensitivePublication := mode == "review" && frozen.Tool == "publish_file" && decision == coreexec.DecisionConfirm
-	secretForceUser, secretReason, secretErrCode, secretErrMsg := evaluateSecretAccess(frozen, vaultSvc)
+	hasSecrets, secretReason, secretErrCode, secretErrMsg := evaluateSecretAccess(ctx, frozen, vaultSvc)
 	if secretErrCode != "" {
 		return denyAuthorization(secretErrMsg, secretErrCode)
 	}
+	secretForceUser := secretReason != ""
 	if secretForceUser {
 		decision = coreexec.DecisionConfirm
 		if reason != "" {
-			reason += "; " + secretReason
+			reason += ". " + secretReason
 		} else {
 			reason = secretReason
 		}
@@ -247,7 +247,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		}
 		reasonCode = "normal_policy"
 	case "review":
-		if !needsUser && reviewCandidate(found, tool, frozen.Args, policy, tty && targetSandboxed && !sandboxEscalate) {
+		if !needsUser && (hasSecrets || reviewCandidate(found, tool, frozen.Args, policy, tty && targetSandboxed && !sandboxEscalate)) {
 			metadata := reviewerMetadata(reviewer, policyVersion)
 			_ = notifyReview(reviewObserver, ctx, corelifecycle.PhaseSecurityReviewRequested, frozen, metadata, nil)
 			verdict, err := reviewSafely(ctx, reviewer, frozen, metadata, catalog)
@@ -283,7 +283,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 	}
 	// Review mode still reviews every new frozen Action; session allow only removes
 	// repeated user prompts after the reviewer has requested escalation.
-	if autoAllow && !hardForceUser {
+	if autoAllow && !hardForceUser && !hasSecrets {
 		return coreexec.Authorization{Allowed: true, Decision: "allow", ReasonCode: "session_allow"}
 	}
 	if approver == nil {
@@ -331,7 +331,7 @@ func (a *MindAuthorizer) Authorize(ctx context.Context, frozen coreexec.FrozenIn
 		result.Allowed = true
 		result.ReasonCode = "user_allow_once"
 	case resolution.Decision == protocol.FaceApprovalAllowSession:
-		if !hardForceUser {
+		if !hardForceUser && !hasSecrets {
 			a.autoAllow[key] = true
 		}
 		result.Allowed = true
@@ -485,7 +485,7 @@ func reviewerMetadata(reviewer Reviewer, policyVersion string) ReviewVerdict {
 	return metadata
 }
 
-func evaluateSecretAccess(frozen coreexec.FrozenInvocation, vaultSvc *vault.Service) (forceUser bool, reason, errCode, errMsg string) {
+func evaluateSecretAccess(ctx context.Context, frozen coreexec.FrozenInvocation, vaultSvc *vault.Service) (hasSecrets bool, reason, errCode, errMsg string) {
 	refs, err := tools.ExtractExecSecretRefs(frozen.Tool, frozen.Args)
 	if err != nil {
 		return false, "", "invalid_secret_args", err.Error()
@@ -493,33 +493,38 @@ func evaluateSecretAccess(frozen coreexec.FrozenInvocation, vaultSvc *vault.Serv
 	if len(refs) == 0 {
 		return false, "", "", ""
 	}
+	if frozen.TargetNode == "" {
+		return true, "", "local_secret_unsupported", "vault secret references require remote Hand execution"
+	}
 	if vaultSvc == nil {
-		return false, "", "vault_unavailable", "secret vault is unavailable"
+		return true, "", "vault_unavailable", "secret vault is unavailable"
 	}
-	var confirmHandles []string
-	for _, ref := range refs {
-		meta, err := vaultSvc.GetMeta(ref.SecretName)
-		if err != nil {
-			return false, "", "secret_not_found", fmt.Sprintf("secret %q lookup failed: %v", ref.SecretName, err)
-		}
-		if meta.Kind != ref.Kind {
-			return false, "", "secret_kind_mismatch", fmt.Sprintf("secret %q kind is %q, expected %q", ref.SecretName, meta.Kind, ref.Kind)
-		}
-		if !meta.AllowsHand(frozen.TargetNode) {
-			return false, "", "secret_hand_denied", fmt.Sprintf("secret %q is not allowed on hand %q", ref.SecretName, frozen.TargetNode)
-		}
-		if meta.RequireConfirm {
-			forceUser = true
-			handle := "vault:" + ref.SecretName
-			if !slices.Contains(confirmHandles, handle) {
-				confirmHandles = append(confirmHandles, handle)
-			}
-		}
+	confirmHandles, err := vaultSvc.BindDispatchAuthorization(ctx, frozen.TargetNode, refs)
+	if err != nil {
+		return true, "", "secret_access_denied", err.Error()
 	}
-	if forceUser {
+	if len(confirmHandles) != 0 {
 		reason = "secret access requires explicit approval: " + strings.Join(confirmHandles, ", ")
 	}
-	return forceUser, reason, "", ""
+	var command struct {
+		Command string `json:"command"`
+	}
+	if err := json.Unmarshal(frozen.Args, &command); err != nil {
+		return true, "", "invalid_secret_args", err.Error()
+	}
+	envNames := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		envNames = append(envNames, ref.EnvName)
+	}
+	if security.ExecSecretDisclosure(command.Command, envNames) {
+		const disclosure = "command may disclose an injected secret"
+		if reason == "" {
+			reason = disclosure
+		} else {
+			reason += ". " + disclosure
+		}
+	}
+	return true, reason, "", ""
 }
 
 func denyAuthorization(reason, code string) coreexec.Authorization {

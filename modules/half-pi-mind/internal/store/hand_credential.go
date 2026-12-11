@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"fmt"
+	"strconv"
 )
 
 // AddHandCredential 创建绑定到 label 的 Hand 凭据。
@@ -81,6 +82,18 @@ func (s *Store) AuthenticateHandCredential(label, token string) (*Credential, er
 		return nil, fmt.Errorf("authentication failed")
 	}
 	return credential, nil
+}
+
+// HandCredentialPrincipalID 返回指定 Hand label 当前绑定的不可复用凭据主体 ID。
+func (s *Store) HandCredentialPrincipalID(label string) (string, error) {
+	if err := validateCredentialLabel(label); err != nil {
+		return "", err
+	}
+	var id int64
+	if err := s.db.QueryRow(`SELECT id FROM hand_credentials WHERE label = ?`, label).Scan(&id); err != nil {
+		return "", fmt.Errorf("lookup Hand credential principal: %w", err)
+	}
+	return strconv.FormatInt(id, 10), nil
 }
 
 func (s *Store) handCredentialByLabel(label string) (*Credential, error) {

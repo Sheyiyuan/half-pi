@@ -3,14 +3,17 @@ package vault
 import (
 	"bytes"
 	"crypto/rand"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
@@ -128,7 +131,7 @@ func TestLoadOrCreateMasterKeyEnvAndFile(t *testing.T) {
 
 	// 1. 环境变量 64-char hex 优先于文件。
 	t.Setenv(MasterKeyEnv, hex.EncodeToString(keyBytes))
-	got, err := LoadOrCreateMasterKey(filepath.Join(t.TempDir(), "should-not-create.key"))
+	got, err := loadMasterKey(filepath.Join(t.TempDir(), "should-not-create.key"), true)
 	if err != nil {
 		t.Fatalf("LoadOrCreateMasterKey hex env: %v", err)
 	}
@@ -138,7 +141,7 @@ func TestLoadOrCreateMasterKeyEnvAndFile(t *testing.T) {
 
 	// 2. 环境变量 Base64。
 	t.Setenv(MasterKeyEnv, base64.StdEncoding.EncodeToString(keyBytes))
-	got, err = LoadOrCreateMasterKey("")
+	got, err = loadMasterKey("", true)
 	if err != nil {
 		t.Fatalf("LoadOrCreateMasterKey base64 env: %v", err)
 	}
@@ -149,7 +152,7 @@ func TestLoadOrCreateMasterKeyEnvAndFile(t *testing.T) {
 	// 3. 环境变量设置但非法时严格 fail closed，不降级到文件。
 	keyPath := filepath.Join(t.TempDir(), "vault.key")
 	t.Setenv(MasterKeyEnv, "not-a-valid-key")
-	if _, err := LoadOrCreateMasterKey(keyPath); err == nil {
+	if _, err := loadMasterKey(keyPath, true); err == nil {
 		t.Fatal("invalid env key was accepted")
 	}
 	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
@@ -160,7 +163,7 @@ func TestLoadOrCreateMasterKeyEnvAndFile(t *testing.T) {
 	if err := os.Unsetenv(MasterKeyEnv); err != nil {
 		t.Fatal(err)
 	}
-	created, err := LoadOrCreateMasterKey(keyPath)
+	created, err := loadMasterKey(keyPath, true)
 	if err != nil {
 		t.Fatalf("create key file: %v", err)
 	}
@@ -174,7 +177,7 @@ func TestLoadOrCreateMasterKeyEnvAndFile(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("key file perm = %04o, want 0600", info.Mode().Perm())
 	}
-	reloaded, err := LoadOrCreateMasterKey(keyPath)
+	reloaded, err := loadMasterKey(keyPath, true)
 	if err != nil {
 		t.Fatalf("reload key file: %v", err)
 	}
@@ -194,7 +197,7 @@ func TestLoadOrCreateMasterKeyFailClosedNeverOverwrites(t *testing.T) {
 	if err := os.WriteFile(badSizePath, original, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreateMasterKey(badSizePath); err == nil {
+	if _, err := loadMasterKey(badSizePath, true); err == nil {
 		t.Fatal("bad size key file was accepted")
 	}
 	after, err := os.ReadFile(badSizePath)
@@ -215,7 +218,7 @@ func TestLoadOrCreateMasterKeyFailClosedNeverOverwrites(t *testing.T) {
 		if err := os.Chmod(badPermPath, 0644); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadOrCreateMasterKey(badPermPath); err == nil {
+		if _, err := loadMasterKey(badPermPath, true); err == nil {
 			t.Fatal("0644 key file was accepted")
 		}
 
@@ -224,7 +227,7 @@ func TestLoadOrCreateMasterKeyFailClosedNeverOverwrites(t *testing.T) {
 		if err := os.Symlink(badPermPath, linkPath); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := LoadOrCreateMasterKey(linkPath); err == nil {
+		if _, err := loadMasterKey(linkPath, true); err == nil {
 			t.Fatal("symlink key file was accepted")
 		}
 	}
@@ -262,6 +265,11 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 	}
 
 	// 写入限定 Hand 的密钥。
+	credential, err := db.AddHandCredential("hand-staging")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stagingPrincipal := strconv.FormatInt(credential.ID, 10)
 	confirmFalse := false
 	scopedMeta, err := svc.Set(SetInput{
 		Name:           "deploy_ssh_key",
@@ -293,7 +301,7 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 	}
 
 	// ResolveForHand 校验 allowed_hands 与解密。
-	resolved, err := svc.ResolveForHand("github_token", "any-hand")
+	resolved, err := svc.ResolveForHand("github_token", "any-hand", "9", rotated.ID, rotated.Version)
 	if err != nil {
 		t.Fatalf("ResolveForHand global: %v", err)
 	}
@@ -302,27 +310,27 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 	}
 	resolved.Zero()
 
-	if _, err := svc.ResolveForHand("deploy_ssh_key", "hand-prod"); !errors.Is(err, ErrHandNotAllowed) {
+	if _, err := svc.ResolveForHand("deploy_ssh_key", "hand-prod", "9", scopedMeta.ID, scopedMeta.Version); !errors.Is(err, ErrHandNotAllowed) {
 		t.Fatalf("disallowed hand err = %v", err)
 	}
-	if _, err := svc.ResolveForHand("deploy_ssh_key", ""); !errors.Is(err, ErrHandNotAllowed) {
+	if _, err := svc.ResolveForHand("deploy_ssh_key", "", stagingPrincipal, scopedMeta.ID, scopedMeta.Version); !errors.Is(err, ErrHandNotAllowed) {
 		t.Fatalf("empty hand err = %v", err)
 	}
-	allowedResolved, err := svc.ResolveForHand("deploy_ssh_key", "hand-staging")
+	allowedResolved, err := svc.ResolveForHand("deploy_ssh_key", "hand-staging", stagingPrincipal, scopedMeta.ID, scopedMeta.Version)
 	if err != nil {
 		t.Fatalf("ResolveForHand allowed: %v", err)
 	}
 	allowedResolved.Zero()
 
 	// ListForHand 过滤。
-	prodList, err := svc.ListForHand("hand-prod")
+	prodList, err := svc.ListForHand("hand-prod", "9")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(prodList) != 1 || prodList[0].Name != "github_token" {
 		t.Fatalf("prodList = %+v", prodList)
 	}
-	stagingList, err := svc.ListForHand("hand-staging")
+	stagingList, err := svc.ListForHand("hand-staging", stagingPrincipal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,25 +338,14 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 		t.Fatalf("stagingList = %+v", stagingList)
 	}
 
-	// Verify 无需解密即可核验（即使使用错误主密钥的 Service 实例也能 Verify）。
-	wrongKeySvc, err := New(db, newTestKey(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer wrongKeySvc.Close()
-
-	matched, err := wrongKeySvc.Verify("github_token", []byte("ghp_v2_secret_value"))
+	matched, err := svc.Verify("github_token", []byte("ghp_v2_secret_value"))
 	if err != nil || !matched {
 		t.Fatalf("Verify matching without decrypt = (%v, %v)", matched, err)
 	}
-	matched, err = wrongKeySvc.Verify("github_token", []byte("ghp_v1_secret_value"))
+	matched, err = svc.Verify("github_token", []byte("ghp_v1_secret_value"))
 	if err != nil || matched {
 		t.Fatalf("Verify old value = (%v, %v)", matched, err)
 	}
-	if _, err := wrongKeySvc.ResolveForHand("github_token", "any-hand"); err == nil {
-		t.Fatal("wrongKeySvc should not decrypt")
-	}
-
 	// 并发读写检查 (-race)。
 	var wg sync.WaitGroup
 	for i := range 4 {
@@ -356,8 +353,8 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			for range 3 {
-				_, _ = svc.ListForHand("hand-staging")
-				r, err := svc.ResolveForHand("github_token", "hand-staging")
+				_, _ = svc.ListForHand("hand-staging", stagingPrincipal)
+				r, err := svc.ResolveForHand("github_token", "hand-staging", stagingPrincipal, rotated.ID, rotated.Version)
 				if err == nil {
 					r.Zero()
 				}
@@ -376,5 +373,202 @@ func TestServiceCRUDAllowedHandsVerifyAndConcurrency(t *testing.T) {
 	}
 	if err := svc.Delete("github_token"); !errors.Is(err, ErrSecretNotFound) {
 		t.Fatalf("second Delete = %v", err)
+	}
+}
+
+func TestVaultRestrictedGrantRejectsReplacementCredential(t *testing.T) {
+	svc, db := newTestVault(t)
+	const label = "builder"
+	original, err := db.AddHandCredential(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := SetInput{Name: "build_token", Kind: KindEnv, Value: []byte("secret-value"), AllowedHands: []string{label}}
+	meta, err := svc.Set(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.RemoveHandCredential(original.ID); err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := db.AddHandCredential(label)
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := strconv.FormatInt(replacement.ID, 10)
+	if _, err := svc.ResolveForHand(meta.Name, label, principal, meta.ID, meta.Version); !errors.Is(err, ErrHandNotAllowed) {
+		t.Fatalf("replacement credential resolved secret: %v", err)
+	}
+	if list, err := svc.ListForHand(label, principal); err != nil || len(list) != 0 {
+		t.Fatalf("replacement credential visible secrets = %v, %v", list, err)
+	}
+	legacy := insertLegacyVaultSecret(t, db, svc.key, "legacy_token", []byte("legacy-secret"), []string{label})
+	if _, err := svc.ResolveForHand(legacy.Name, label, strconv.FormatInt(original.ID, 10), legacy.ID, legacy.Version); !errors.Is(err, ErrHandNotAllowed) {
+		t.Fatalf("legacy label-only grant resolved secret: %v", err)
+	}
+	meta, err = svc.Set(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := svc.ResolveForHand(meta.Name, label, principal, meta.ID, meta.Version)
+	if err != nil {
+		t.Fatalf("explicit regrant rejected: %v", err)
+	}
+	resolved.Zero()
+}
+
+func TestVaultResolveRejectsRotatedAndRecreatedSecret(t *testing.T) {
+	svc, _ := newTestVault(t)
+	noConfirm := false
+	input := SetInput{Name: "deploy_token", Kind: KindEnv, Value: []byte("original-secret"), RequireConfirm: &noConfirm}
+	original, err := svc.Set(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Value = []byte("rotated-secret")
+	input.RequireConfirm = nil
+	rotated, err := svc.Set(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rotated.RequireConfirm || rotated.ID != original.ID || rotated.Version == original.Version {
+		t.Fatalf("rotation fixture = %+v", rotated)
+	}
+	if _, err := svc.ResolveForHand(input.Name, "builder", "1", original.ID, original.Version); !errors.Is(err, ErrSecretChanged) {
+		t.Fatalf("rotated secret resolved under old authorization: %v", err)
+	}
+	if err := svc.Delete(input.Name); err != nil {
+		t.Fatal(err)
+	}
+	recreated, err := svc.Set(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recreated.ID == original.ID || recreated.Version != original.Version {
+		t.Fatalf("recreated fixture = %+v", recreated)
+	}
+	if _, err := svc.ResolveForHand(input.Name, "builder", "1", original.ID, original.Version); !errors.Is(err, ErrSecretChanged) {
+		t.Fatalf("recreated secret resolved under old authorization: %v", err)
+	}
+}
+
+func TestVaultRejectsShortSecretsAtSetAndDispatch(t *testing.T) {
+	svc, db := newTestVault(t)
+	for _, kind := range []string{KindEnv, KindFile} {
+		for n := range 6 {
+			_, err := svc.Set(SetInput{Name: "too_short", Kind: kind, Value: bytes.Repeat([]byte{'a'}, n)})
+			if !errors.Is(err, ErrInvalidSecret) {
+				t.Fatalf("Set accepted %s secret of length %d: %v", kind, n, err)
+			}
+		}
+	}
+	// 模拟升级前保存的短密钥。
+	legacy := insertLegacyVaultSecret(t, db, svc.key, "legacy_short", []byte("12345"), nil)
+	if _, err := svc.ResolveForHand(legacy.Name, "builder", "1", legacy.ID, legacy.Version); !errors.Is(err, ErrInvalidSecret) {
+		t.Fatalf("legacy short secret unexpectedly resolved: %v", err)
+	}
+	meta, err := svc.Set(SetInput{Name: "minimum_size", Kind: KindFile, Value: []byte("123456")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := svc.ResolveForHand(meta.Name, "builder", "1", meta.ID, meta.Version)
+	if err != nil || !bytes.Equal(resolved.Value, []byte("123456")) {
+		t.Fatalf("minimum-length secret not resolved: %v", err)
+	}
+	resolved.Zero()
+}
+
+func insertLegacyVaultSecret(t *testing.T, db *store.Store, key []byte, name string, value []byte, allowedHands []string) store.VaultSecretRecord {
+	t.Helper()
+	id, err := generateSecretID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ciphertext, nonce, err := Encrypt(key, value, id, name, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	salt, hash, err := HashForVerify(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := db.UpsertVaultSecretAudited(store.VaultSecretRecord{
+		ID: id, Name: name, Kind: KindEnv, Ciphertext: ciphertext, Nonce: nonce,
+		VerifySalt: salt, VerifyHash: hash, Version: 1, AllowedHands: allowedHands,
+	}, store.ManagementAudit{
+		RequestID: "fixture-" + name, Source: "offline_cli", Actor: "fixture", Operation: "secret.set", TargetType: "secret",
+		CreatedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestVaultKeyCheckRejectsMissingWrongAndTamperedKeys(t *testing.T) {
+	t.Setenv(MasterKeyEnv, "")
+	if err := os.Unsetenv(MasterKeyEnv); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "vault.db")
+	keyPath := filepath.Join(dir, "vault.key")
+	db, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	key := newTestKey(t)
+	legacy := insertLegacyVaultSecret(t, db, key, "legacy_token", []byte("legacy-secret-value"), nil)
+	if _, err := NewFromKeyPath(db, keyPath); err == nil {
+		t.Fatal("missing legacy key accepted")
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing legacy key generated a file: %v", err)
+	}
+	wrongKey := newTestKey(t)
+	if _, err := New(db, wrongKey); err == nil {
+		t.Fatal("wrong key authenticated a populated legacy vault")
+	}
+	t.Setenv(MasterKeyEnv, hex.EncodeToString(key))
+	v, err := NewFromKeyPath(db, keyPath)
+	if err != nil {
+		t.Fatalf("migrate authenticated legacy vault: %v", err)
+	}
+	defer v.Close()
+	if _, err := New(db, wrongKey); err == nil {
+		t.Fatal("wrong key authenticated the migrated populated vault")
+	}
+	resolved, err := v.ResolveForHand(legacy.Name, "builder", "1", legacy.ID, legacy.Version)
+	if err != nil || !bytes.Equal(resolved.Value, []byte("legacy-secret-value")) {
+		t.Fatalf("migrated credential unavailable: %v", err)
+	}
+	resolved.Zero()
+	if err := v.Delete(legacy.Name); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Unsetenv(MasterKeyEnv); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewFromKeyPath(db, keyPath); err == nil {
+		t.Fatal("missing key accepted for previously initialized vault with no rows")
+	}
+	if _, err := os.Stat(keyPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("initialized vault generated a replacement key: %v", err)
+	}
+	t.Setenv(MasterKeyEnv, hex.EncodeToString(wrongKey))
+	if _, err := NewFromKeyPath(db, keyPath); err == nil {
+		t.Fatal("wrong environment key authenticated initialized vault with no rows")
+	}
+	rawDB, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rawDB.Close()
+	if _, err := rawDB.Exec(`UPDATE vault_meta SET nonce = zeroblob(12) WHERE name = 'key_check'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(db, key); err == nil {
+		t.Fatal("corrupted key check authenticated under correct master key")
 	}
 }

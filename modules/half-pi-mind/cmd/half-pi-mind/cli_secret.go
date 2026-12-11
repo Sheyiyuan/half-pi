@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"flag"
 	"fmt"
 	"io"
@@ -13,8 +14,6 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/management"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
-
-const maxCLISecretBytes = 1 << 20 // 1 MiB
 
 func runSecretCLI(args []string, output, prompt io.Writer) error {
 	return runSecretCLIWithInput(args, output, os.Stdin, prompt, isInteractiveTerminal(os.Stdin))
@@ -84,7 +83,7 @@ func runSecretSet(args []string, output io.Writer, input io.Reader, prompt io.Wr
 		Name:           name,
 		Description:    *desc,
 		Kind:           *kind,
-		Value:          string(rawValue),
+		Value:          rawValue,
 		AllowedHands:   allowedHands,
 		RequireConfirm: &requireConfirm,
 	}
@@ -163,7 +162,7 @@ func runSecretVerify(args []string, output io.Writer, input io.Reader, prompt io
 	}
 	defer vault.ZeroBytes(candidate)
 
-	params := management.SecretVerifyParams{Name: name, Candidate: string(candidate)}
+	params := management.SecretVerifyParams{Name: name, Candidate: candidate}
 	result, err := callManaged("secret.verify", params, func(svc *management.Service, meta management.RequestMeta) (any, error) {
 		return svc.VerifySecret(meta, name, candidate)
 	})
@@ -234,38 +233,34 @@ func runSecretRemove(args []string, output io.Writer, input io.Reader, prompt io
 }
 
 func readSecretInput(input io.Reader, prompt io.Writer, interactive bool, promptText string) ([]byte, error) {
+	var raw []byte
+	var err error
 	if interactive {
 		if prompt != nil {
 			fmt.Fprint(prompt, promptText)
 		}
 		if file, ok := input.(*os.File); ok && isInteractiveTerminal(file) {
-			raw, err := readline.ReadPassword(int(file.Fd()))
-			if prompt != nil {
-				fmt.Fprintln(prompt)
+			raw, err = readline.ReadPassword(int(file.Fd()))
+		} else {
+			raw, err = bufio.NewReader(io.LimitReader(input, management.MaxSecretInputBytes+2)).ReadBytes('\n')
+			raw = bytes.TrimRight(raw, "\r\n")
+			if err == io.EOF {
+				err = nil
 			}
-			if err != nil {
-				return nil, cliWrap("invalid_argument", 3, "read secret from terminal", err)
-			}
-			return raw, nil
 		}
-		line, err := bufio.NewReader(input).ReadString('\n')
 		if prompt != nil {
 			fmt.Fprintln(prompt)
 		}
-		if err != nil && err != io.EOF {
-			return nil, cliWrap("invalid_argument", 3, "read secret", err)
-		}
-		line = strings.TrimRight(line, "\r\n")
-		return []byte(line), nil
+	} else {
+		raw, err = io.ReadAll(io.LimitReader(input, management.MaxSecretInputBytes+1))
 	}
-
-	raw, err := io.ReadAll(io.LimitReader(input, maxCLISecretBytes+1))
 	if err != nil {
-		return nil, cliWrap("invalid_argument", 3, "read secret from stdin", err)
-	}
-	if len(raw) > maxCLISecretBytes {
 		vault.ZeroBytes(raw)
-		return nil, &cliError{code: "invalid_argument", exit: 3, msg: "secret value exceeds maximum allowed size (1 MiB)"}
+		return nil, cliWrap("invalid_argument", 3, "read secret", err)
+	}
+	if len(raw) > management.MaxSecretInputBytes {
+		vault.ZeroBytes(raw)
+		return nil, &cliError{code: "invalid_argument", exit: 3, msg: fmt.Sprintf("secret value exceeds maximum size of %d bytes", management.MaxSecretInputBytes)}
 	}
 	return raw, nil
 }

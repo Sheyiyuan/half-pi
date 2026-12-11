@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
 	corelifecycle "github.com/Sheyiyuan/half-pi/modules/half-pi-core/lifecycle"
-	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/tools"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/approval"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/delegation"
@@ -57,21 +55,20 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	}
 	// 1. 确定目标 Hand
 	handID := params.HandID
-	var boundPeer *hub.Peer
+	var boundSession execSessionEntry
+	var execSessionID string
 	if params.Tool == "write_stdin" {
-		if sid, _ := params.Args["session_id"].(string); sid != "" {
-			owner, sessionPeer, bound, err := bridge.ResolveExecSession(sid, handID)
-			if err != nil {
-				return &executor.ToolResult{Error: err.Error()}
-			}
-			if bound {
-				if handID == "" {
-					handID = owner
-				}
-				boundPeer = sessionPeer
-			}
+		execSessionID, _ = params.Args["session_id"].(string)
+		boundSession, err = bridge.resolveExecSession(execSessionID, handID)
+		if err != nil {
+			return &executor.ToolResult{Error: err.Error()}
 		}
+		if boundSession.peer == nil {
+			return &executor.ToolResult{Error: "远程 exec session 未知或已退出，已拒绝发送输入"}
+		}
+		handID = boundSession.peer.ID
 	}
+	boundPeer := boundSession.peer
 	if handID == "" && bridge.ActiveHand != nil {
 		handID = bridge.ActiveHand()
 	}
@@ -81,13 +78,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 
 	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
 	if peer == nil || peer.Type != hub.PeerHand {
-		if boundPeer != nil {
-			bridge.InvalidateExecSessionsForPeer(boundPeer)
-		}
 		return deviceCallFailure(remoteexec.ErrHandOffline)
 	}
 	if boundPeer != nil && peer != boundPeer {
-		bridge.InvalidateExecSessionsForPeer(boundPeer)
 		return &executor.ToolResult{Error: fmt.Sprintf("exec session 所属 Hand %q 连接已变化，已拒绝发送输入", handID)}
 	}
 	if step.DelegationID != "" && (peer.Info == nil || corelifecycle.HashString(peer.Info.WorkDir) != step.WorkspaceDigest) {
@@ -205,34 +198,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 	}()
 	sandboxEscalate, _ := tools.IsSandboxEscalateCommand(params.Tool, cleanArgs)
-	secretRefs, secretErr := tools.ExtractExecSecretRefs(params.Tool, cleanArgs)
-	if secretErr != nil {
-		return &executor.ToolResult{Error: secretErr.Error()}
-	}
-	var secretForceApproval bool
-	if len(secretRefs) > 0 {
-		if bridge.Vault == nil {
-			return &executor.ToolResult{Error: "密钥保险箱不可用"}
-		}
-		for _, ref := range secretRefs {
-			meta, err := bridge.Vault.GetMeta(ref.SecretName)
-			if err != nil {
-				return &executor.ToolResult{Error: fmt.Sprintf("校验密钥 %q 失败: %v", ref.SecretName, err)}
-			}
-			if meta.Kind != ref.Kind {
-				return &executor.ToolResult{Error: fmt.Sprintf("密钥 %q 类型为 %q，不能作为 %q 注入", ref.SecretName, meta.Kind, ref.Kind)}
-			}
-			if !meta.AllowsHand(handID) {
-				return &executor.ToolResult{Error: fmt.Sprintf("密钥 %q 不允许在 Hand %q 上使用", ref.SecretName, handID)}
-			}
-			if meta.RequireConfirm {
-				secretForceApproval = true
-			}
-		}
-	}
 	handSandboxed := handHasActiveSandbox(peer.Info)
 	ttyForceApproval := tty && !handSandboxed
-	forceApproval := sandboxEscalate || ttyForceApproval || secretForceApproval || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
+	forceApproval := sandboxEscalate || ttyForceApproval || remoteNeedsConfirmation(params.Confirm, params.Background, knownContract)
 	if requestctx.Auxiliary(ctx) && forceApproval {
 		return deviceCallFailure(remoteexec.ErrDeviceContractChanged)
 	}
@@ -254,6 +222,7 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		background = &executor.BackgroundContract{TaskTimeout: time.Duration(params.TaskTimeoutMs) * time.Millisecond}
 	}
 	prepareCtx := requestctx.WithTargetHandSandboxed(ctx, handSandboxed)
+	prepareCtx, secretAuthorization := vault.WithDispatchAuthorization(prepareCtx, handID, peer.PrincipalID)
 	remotePrepared, terminal := bridge.PrepareRemote(prepareCtx, executor.Invocation{
 		Meta: meta, Tool: params.Tool, Args: cleanArgs, TargetNode: handID, RunID: runID,
 		Timeout: timeout, Background: background, ForceUserApproval: forceApproval,
@@ -271,11 +240,12 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		if _, reserved := frozenArgs[remoteexec.ArtifactTransferArgument]; reserved {
 			return "", fmt.Errorf("工具参数包含保留的传输字段")
 		}
+		if params.Tool == "write_stdin" && frozenArgs["session_id"] != execSessionID {
+			return "", fmt.Errorf("冻结参数改变了已绑定的 exec session")
+		}
 		rpc.Args = frozenArgs
 		return protocol.RPCApprovalDigest(rpc, handID)
 	})
-	var redactorMu sync.RWMutex
-	var secretRedactor *security.SecretRedactor
 	var approvalExpired bool
 	if remotePrepared == nil {
 		confirmation.Blocked, confirmation.Reason = true, terminal.Output
@@ -291,12 +261,6 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 		digest = remotePrepared.Frozen().ApprovalDigest
 		unbindProgress := bridge.Authority.BindProgressPolicy(runID, func(observation remoteexec.ProgressObservation) bool {
-			redactorMu.RLock()
-			r := secretRedactor
-			redactorMu.RUnlock()
-			if r != nil {
-				observation.Progress.Data = r.RedactString(observation.Progress.Data)
-			}
 			progress := executor.Progress{
 				Kind: string(observation.Progress.Kind), Data: observation.Progress.Data,
 			}
@@ -364,8 +328,23 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		metadata.GroupID, metadata.PrincipalID = frozen.Meta.GroupID, frozen.Meta.PrincipalID
 		metadata.Source, metadata.NodeID = frozen.Meta.Source, frozen.Meta.NodeID
 	}
+	var resolved deviceSecrets
+	var resolveErr error
+	if !blocked {
+		refs, err := tools.ExtractExecSecretRefs(params.Tool, remotePrepared.Frozen().Args)
+		if err != nil {
+			resolveErr = err
+		} else {
+			resolved, resolveErr = resolveDeviceSecrets(refs, func(ref tools.ExecSecretRef) (vault.ResolvedSecret, error) {
+				return secretAuthorization.Resolve(bridge.Vault, ref)
+			})
+		}
+		defer resolved.zero()
+		rpc.TransientSecrets = resolved.payloads
+	}
+	// 密钥解析失败时只记录拒绝的 run，避免创建未下发的后台任务。
 	var createErr error
-	if params.Background && !blocked {
+	if params.Background && !blocked && resolveErr == nil {
 		task := remoteexec.Task{
 			HandPrincipalID: peer.PrincipalID,
 			DetailMode:      detailMode,
@@ -379,6 +358,12 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 	}
 	if createErr != nil {
 		return &executor.ToolResult{Error: fmt.Sprintf("创建远程执行记录失败: %v", createErr)}
+	}
+	if resolveErr != nil {
+		if err := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, resolveErr.Error()); err != nil {
+			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录密钥解析失败: %v", err))
+		}
+		return remoteRunResult(bridge, runID, handID, timeout)
 	}
 	if blocked {
 		rejectCode := protocol.RejectCheckFailed
@@ -398,6 +383,19 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 			Output:         output,
 			Data:           view,
 			ProgressDigest: remoteRunProgressDigest(view, nil),
+		}
+	}
+	redactor := resolved.redactor
+	if redactor == nil {
+		redactor = boundSession.redactor
+	}
+	if redactor != nil {
+		if err := bridge.Runs.BindSecretRedactor(runID, handID, peer.SessionID(), redactor); err != nil {
+			if params.Background {
+				bridge.Runs.FailClosed(runID, err.Error())
+				return failBackgroundStart(bridge, runID, sessionID, err.Error())
+			}
+			return remoteRunFailure(bridge, runID, err.Error())
 		}
 	}
 	approval := &protocol.Approval{
@@ -429,57 +427,6 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		defer revoke()
 	}
 
-	if len(secretRefs) > 0 {
-		if bridge.Vault == nil {
-			const reason = "密钥保险箱不可用"
-			if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, reason); rejectErr != nil {
-				return remoteRunFailure(bridge, runID, fmt.Sprintf("记录保险箱不可用失败: %v", rejectErr))
-			}
-			return &executor.ToolResult{Error: reason}
-		}
-		resolved := make([]vault.ResolvedSecret, 0, len(secretRefs))
-		defer func() {
-			for i := range resolved {
-				resolved[i].Zero()
-			}
-			for i := range rpc.TransientSecrets {
-				security.ZeroBytes(rpc.TransientSecrets[i].Value)
-				rpc.TransientSecrets[i].Value = nil
-			}
-		}()
-		redactionList := make([]security.RedactionSecret, 0, len(secretRefs))
-		for _, ref := range secretRefs {
-			sec, resolveErr := bridge.Vault.ResolveForHand(ref.SecretName, handID)
-			if resolveErr != nil {
-				if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, resolveErr.Error()); rejectErr != nil {
-					return remoteRunFailure(bridge, runID, fmt.Sprintf("记录密钥解析失败: %v", rejectErr))
-				}
-				return &executor.ToolResult{Error: fmt.Sprintf("解析密钥 %q 失败: %v", ref.SecretName, resolveErr)}
-			}
-			resolved = append(resolved, sec)
-			if sec.Meta.Kind != ref.Kind {
-				msg := fmt.Sprintf("密钥 %q 类型为 %q，不能作为 %q 注入", ref.SecretName, sec.Meta.Kind, ref.Kind)
-				if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectCheckFailed, msg); rejectErr != nil {
-					return remoteRunFailure(bridge, runID, fmt.Sprintf("记录密钥类型不匹配失败: %v", rejectErr))
-				}
-				return &executor.ToolResult{Error: msg}
-			}
-			rpc.TransientSecrets = append(rpc.TransientSecrets, protocol.TransientSecret{
-				EnvName:    ref.EnvName,
-				SecretName: ref.SecretName,
-				Kind:       ref.Kind,
-				Value:      sec.Value,
-			})
-			redactionList = append(redactionList, security.RedactionSecret{
-				Name:  ref.SecretName,
-				Value: sec.Value,
-			})
-		}
-		redactorMu.Lock()
-		secretRedactor = security.NewSecretRedactor(redactionList)
-		redactorMu.Unlock()
-	}
-
 	rpcEnv, err := protocol.NewEnvelope("", protocol.TypeRPC, rpc)
 	if err != nil {
 		if rejectErr := bridge.Runs.RejectLocal(runID, protocol.RejectInvalidRequest, err.Error()); rejectErr != nil {
@@ -500,7 +447,9 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		}
 		return remoteRunFailure(bridge, runID, fmt.Sprintf("发送状态更新失败: %v", err))
 	}
-	if err := bridge.Hub.SendPeerContext(operationCtx, peer, *rpcEnv); err != nil {
+	err = bridge.Hub.SendPeerContext(operationCtx, peer, *rpcEnv)
+	resolved.zero()
+	if err != nil {
 		if transitionErr := bridge.Runs.Transition(runID, protocol.RunLost); transitionErr != nil {
 			return remoteRunFailure(bridge, runID, fmt.Sprintf("记录 RPC 发送失败: %v", transitionErr))
 		}
@@ -539,33 +488,10 @@ func executeDeviceTool(ctx context.Context, bridge *RemoteBridge, params HandCal
 		requestRemoteCancel(bridge, runID, reason)
 	}
 	result := remoteRunResult(bridge, runID, handID, timeout)
-	redactorMu.RLock()
-	r := secretRedactor
-	redactorMu.RUnlock()
-	if r != nil && result != nil {
-		result.Output = r.RedactString(result.Output)
-		result.Error = r.RedactString(result.Error)
-		for i := range result.Blocks {
-			result.Blocks[i].Content = r.RedactString(result.Blocks[i].Content)
-			result.Blocks[i].Title = r.RedactString(result.Blocks[i].Title)
-		}
-	}
 	if !params.Background {
-		switch params.Tool {
-		case "exec_command":
-			if result.Success {
-				if sid := extractRunningExecSessionID(result.Output); sid != "" {
-					bridge.RecordExecSessionForPeer(sid, peer)
-				}
-			}
-		case "write_stdin":
-			if sid, _ := params.Args["session_id"].(string); sid != "" {
-				if !result.Success && bridge.Hub.PeerByType(hub.PeerHand, handID) != peer {
-					bridge.InvalidateExecSessionsForPeer(peer)
-				} else if !result.Success || !strings.Contains(result.Output, "running=true") {
-					bridge.ForgetExecSession(sid)
-				}
-			}
+		run, _ := bridge.Runs.Snapshot(runID)
+		if err := bridge.applyExecSessionResult(params.Tool, execSessionID, peer, redactor, run.Result); err != nil {
+			return &executor.ToolResult{Error: err.Error(), Data: result.Data, ProgressDigest: result.ProgressDigest}
 		}
 	}
 	if params.Background {

@@ -37,6 +37,7 @@ type Run struct {
 	done         chan struct{}
 	waiters      int
 	handRejected bool
+	redaction    *runSecretRedaction // 终态丢弃仍可能是密钥片段的进度尾部。
 }
 
 // RejectedByHand 判断是否已经记录来自 Hand 的拒绝。
@@ -72,8 +73,12 @@ type ProgressAdmission struct {
 // 审计失败为 best effort。审计当前仍在全局锁内，以保持进度接纳与所有状态
 // 审计的顺序；移出该锁需要为全部审计操作引入统一序列。
 func (r *Registry) ApplyProgressFrom(handID, connectionID string, msg protocol.RPCProgress) (ProgressAdmission, error) {
-	if err := protocol.ValidateRPCProgress(msg); err != nil {
-		return ProgressAdmission{}, err
+	return r.applyProgressFrom(handID, connectionID, &msg)
+}
+
+func (r *Registry) applyProgressFrom(handID, connectionID string, msg *protocol.RPCProgress) (ProgressAdmission, error) {
+	if err := protocol.ValidateRPCProgress(*msg); err != nil {
+		return ProgressAdmission{}, fmt.Errorf("invalid Hand progress message")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -98,6 +103,9 @@ func (r *Registry) ApplyProgressFrom(handID, connectionID string, msg protocol.R
 	run.ProgressSeq = msg.Seq
 	run.ProgressBytes += int64(len(msg.Data))
 	run.ProgressEvents++
+	if run.redaction != nil {
+		msg.Data = run.redaction.progress(msg.Kind, msg.Data)
+	}
 	if auditor, ok := r.auditor.(ProgressAuditor); ok {
 		_ = auditor.AppendRemoteRunProgress(AuditProgress{
 			RunID: msg.RunID, Seq: msg.Seq, Kind: msg.Kind, Data: msg.Data, Gap: gap, At: time.Now(),
@@ -285,6 +293,10 @@ func copyRun(run *Run) Run {
 	copy := *run
 	if run.Result != nil {
 		result := *run.Result
+		if run.Result.ExecSession != nil {
+			session := *run.Result.ExecSession
+			result.ExecSession = &session
+		}
 		copy.Result = &result
 	}
 	if run.Rejection != nil {
@@ -292,6 +304,7 @@ func copyRun(run *Run) Run {
 		copy.Rejection = &rejection
 	}
 	copy.done = nil
+	copy.redaction = nil
 	return copy
 }
 

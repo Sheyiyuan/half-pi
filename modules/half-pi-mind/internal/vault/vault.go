@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 )
 
@@ -30,12 +30,16 @@ var (
 	ErrSecretNotFound = errors.New("secret not found")
 	// ErrHandNotAllowed 表示指定 Hand 无权访问该密钥。
 	ErrHandNotAllowed = errors.New("hand is not allowed to access secret")
+	// ErrSecretChanged 表示授权时绑定的密钥记录或版本已变化。
+	ErrSecretChanged = errors.New("secret changed since authorization")
 
 	secretNamePattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,63}$`)
 )
 
 // Store 是保险箱依赖的持久化存储接口，由 *store.Store 实现。
 type Store interface {
+	OpenVaultKeyCheck(prepare func(bool, *store.VaultKeyCheck) (store.VaultKeyCheck, error), verifyLegacy func(store.VaultSecretRecord) error) error
+	HandCredentialPrincipalID(label string) (string, error)
 	UpsertVaultSecretAudited(record store.VaultSecretRecord, audit store.ManagementAudit) (store.VaultSecretRecord, error)
 	GetVaultSecretByName(name string) (store.VaultSecretRecord, error)
 	ListVaultSecrets() ([]store.VaultSecretRecord, error)
@@ -54,11 +58,28 @@ type SecretMeta struct {
 	RequireConfirm bool      `json:"require_confirm"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+
+	handPrincipals []string
 }
 
 // AllowsHand 判断目标 Hand 是否被允许使用该密钥。
-func (m SecretMeta) AllowsHand(handID string) bool {
-	return handAllowed(m.AllowedHands, handID)
+func (m SecretMeta) AllowsHand(handID, principalID string) bool {
+	if handID == "" || principalID == "" {
+		return false
+	}
+	if len(m.AllowedHands) == 0 {
+		return true
+	}
+	// 旧版记录没有主体身份，只能由管理员重新授权。
+	if len(m.AllowedHands) != len(m.handPrincipals) {
+		return false
+	}
+	for i, label := range m.AllowedHands {
+		if label == handID && m.handPrincipals[i] == principalID {
+			return true
+		}
+	}
+	return false
 }
 
 // SetInput 描述新增或轮换保险箱密钥的输入参数。
@@ -95,27 +116,19 @@ type Service struct {
 	mu    sync.Mutex
 }
 
-// New 使用给定持久化存储与 32 字节主密钥创建保险箱服务。
+// New 使用给定持久化存储和经认证的 32 字节主密钥创建保险箱服务。
 func New(s Store, masterKey []byte) (*Service, error) {
-	if s == nil {
-		return nil, fmt.Errorf("vault store is required")
-	}
 	if len(masterKey) != MasterKeySize {
 		return nil, fmt.Errorf("invalid master key size: got %d, want %d", len(masterKey), MasterKeySize)
 	}
-	keyCopy := make([]byte, MasterKeySize)
-	copy(keyCopy, masterKey)
-	return &Service{store: s, key: keyCopy}, nil
+	return openVault(s, func(bool) ([]byte, error) { return append([]byte(nil), masterKey...), nil })
 }
 
-// NewFromKeyPath 从环境变量或指定主密钥文件加载主密钥并创建保险箱服务。
+// NewFromKeyPath 加载并认证主密钥，仅在空的未初始化保险箱中创建密钥文件。
 func NewFromKeyPath(s Store, keyPath string) (*Service, error) {
-	key, err := LoadOrCreateMasterKey(keyPath)
-	if err != nil {
-		return nil, err
-	}
-	defer ZeroBytes(key)
-	return New(s, key)
+	return openVault(s, func(initialized bool) ([]byte, error) {
+		return loadMasterKey(keyPath, !initialized)
+	})
 }
 
 // Close 清零内存中保存的主密钥副本。
@@ -165,8 +178,8 @@ func (s *Service) SetAudited(input SetInput, audit store.ManagementAudit) (Secre
 	if err := ValidateKind(input.Kind); err != nil {
 		return SecretMeta{}, err
 	}
-	if len(input.Value) == 0 {
-		return SecretMeta{}, fmt.Errorf("%w: secret value must not be empty", ErrInvalidSecret)
+	if err := validateSecretLength(len(input.Value)); err != nil {
+		return SecretMeta{}, err
 	}
 	allowedHands, err := normalizeStringList("allowed_hands", input.AllowedHands)
 	if err != nil {
@@ -185,6 +198,15 @@ func (s *Service) SetAudited(input SetInput, audit store.ManagementAudit) (Secre
 	defer s.mu.Unlock()
 	if len(s.key) != MasterKeySize {
 		return SecretMeta{}, fmt.Errorf("vault is closed")
+	}
+
+	var handPrincipals []string
+	for _, label := range allowedHands {
+		principalID, err := s.store.HandCredentialPrincipalID(label)
+		if err != nil {
+			return SecretMeta{}, fmt.Errorf("%w: resolve allowed Hand %q: %w", ErrInvalidSecret, label, err)
+		}
+		handPrincipals = append(handPrincipals, principalID)
 	}
 
 	var (
@@ -226,6 +248,7 @@ func (s *Service) SetAudited(input SetInput, audit store.ManagementAudit) (Secre
 		VerifyHash:     hash,
 		Version:        version,
 		AllowedHands:   allowedHands,
+		HandPrincipals: handPrincipals,
 		AllowedHosts:   allowedHosts,
 		RequireConfirm: requireConfirm,
 		CreatedAt:      now,
@@ -265,10 +288,15 @@ func (s *Service) GetMeta(name string) (SecretMeta, error) {
 	return metaFromRecord(rec), nil
 }
 
-// ResolveForHand 校验目标 Hand 是否被允许使用该密钥，解密并返回瞬时明文与元数据。
-func (s *Service) ResolveForHand(name, handID string) (ResolvedSecret, error) {
+// ResolveForHand 核对已授权的密钥版本和 Hand 凭据主体，再解密并返回瞬时明文。
+func (s *Service) ResolveForHand(name, handID, principalID, expectedID string, expectedVersion int64) (ResolvedSecret, error) {
 	if err := ValidateName(name); err != nil {
 		return ResolvedSecret{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.key) != MasterKeySize {
+		return ResolvedSecret{}, fmt.Errorf("vault is closed")
 	}
 	rec, err := s.store.GetVaultSecretByName(name)
 	if err != nil {
@@ -277,36 +305,37 @@ func (s *Service) ResolveForHand(name, handID string) (ResolvedSecret, error) {
 		}
 		return ResolvedSecret{}, err
 	}
-	if !handAllowed(rec.AllowedHands, handID) {
+	if rec.ID != expectedID || rec.Version != expectedVersion {
+		return ResolvedSecret{}, fmt.Errorf("%w: %q", ErrSecretChanged, name)
+	}
+	meta := metaFromRecord(rec)
+	if !meta.AllowsHand(handID, principalID) {
 		return ResolvedSecret{}, fmt.Errorf("%w: secret %q is not allowed on hand %q", ErrHandNotAllowed, name, handID)
 	}
 
-	s.mu.Lock()
-	key := s.key
-	if len(key) != MasterKeySize {
-		s.mu.Unlock()
-		return ResolvedSecret{}, fmt.Errorf("vault is closed")
-	}
-	plaintext, err := Decrypt(key, rec.Ciphertext, rec.Nonce, rec.ID, rec.Name, rec.Version)
-	s.mu.Unlock()
+	plaintext, err := Decrypt(s.key, rec.Ciphertext, rec.Nonce, rec.ID, rec.Name, rec.Version)
 	if err != nil {
 		return ResolvedSecret{}, err
 	}
+	if err := validateSecretLength(len(plaintext)); err != nil {
+		ZeroBytes(plaintext)
+		return ResolvedSecret{}, fmt.Errorf("secret %q: %w", name, err)
+	}
 	return ResolvedSecret{
-		Meta:  metaFromRecord(rec),
+		Meta:  meta,
 		Value: plaintext,
 	}, nil
 }
 
 // ListForHand 返回指定 Hand 可访问的密钥元数据清单（供 <runtime_context> 注入）。
-func (s *Service) ListForHand(handID string) ([]SecretMeta, error) {
+func (s *Service) ListForHand(handID, principalID string) ([]SecretMeta, error) {
 	all, err := s.List()
 	if err != nil {
 		return nil, err
 	}
 	out := make([]SecretMeta, 0, len(all))
 	for _, meta := range all {
-		if handAllowed(meta.AllowedHands, handID) {
+		if meta.AllowsHand(handID, principalID) {
 			out = append(out, meta)
 		}
 	}
@@ -359,14 +388,11 @@ func (s *Service) DeleteAudited(name string, audit store.ManagementAudit) (Secre
 	return metaFromRecord(deleted), nil
 }
 
-func handAllowed(allowedHands []string, handID string) bool {
-	if len(allowedHands) == 0 {
-		return true
+func validateSecretLength(length int) error {
+	if length < security.MinRedactionSecretBytes {
+		return fmt.Errorf("%w: secret value must be at least %d bytes", ErrInvalidSecret, security.MinRedactionSecretBytes)
 	}
-	if handID == "" {
-		return false
-	}
-	return slices.Contains(allowedHands, handID)
+	return nil
 }
 
 func metaFromRecord(rec store.VaultSecretRecord) SecretMeta {
@@ -377,6 +403,7 @@ func metaFromRecord(rec store.VaultSecretRecord) SecretMeta {
 		Kind:           rec.Kind,
 		Version:        rec.Version,
 		AllowedHands:   rec.AllowedHands,
+		handPrincipals: rec.HandPrincipals,
 		AllowedHosts:   rec.AllowedHosts,
 		RequireConfirm: rec.RequireConfirm,
 		CreatedAt:      rec.CreatedAt,

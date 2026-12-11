@@ -7,12 +7,15 @@ import (
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
+// MaxSecretInputBytes 限制管理面接收的单个密钥值或候选值的明文字节数。
+const MaxSecretInputBytes = 1 << 20
+
 // SecretSetParams 描述通过管理面写入或轮换保险箱密钥的参数。
 type SecretSetParams struct {
 	Name           string   `json:"name"`
 	Description    string   `json:"description,omitempty"`
 	Kind           string   `json:"kind,omitempty"`
-	Value          string   `json:"value"`
+	Value          []byte   `json:"value_base64"`
 	AllowedHands   []string `json:"allowed_hands,omitempty"`
 	AllowedHosts   []string `json:"allowed_hosts,omitempty"`
 	RequireConfirm *bool    `json:"require_confirm,omitempty"`
@@ -21,7 +24,7 @@ type SecretSetParams struct {
 // SecretVerifyParams 描述通过管理面核验密钥候选值的参数。
 type SecretVerifyParams struct {
 	Name      string `json:"name"`
-	Candidate string `json:"candidate"`
+	Candidate []byte `json:"candidate_base64"`
 }
 
 // SecretVerifyResult 返回密钥核验结果，永不包含明文。
@@ -73,11 +76,11 @@ func (s *Service) activeVault() (*vault.Service, *Error) {
 
 // SetSecret 写入或轮换一条保险箱密钥，并记录无秘密管理审计。
 func (s *Service) SetSecret(meta RequestMeta, params SecretSetParams) (vault.SecretMeta, error) {
+	if len(params.Value) > MaxSecretInputBytes {
+		return vault.SecretMeta{}, errorf("invalid_argument", "secret value exceeds maximum size of %d bytes", MaxSecretInputBytes)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
-	valueBytes := []byte(params.Value)
-	defer vault.ZeroBytes(valueBytes)
 
 	kind := params.Kind
 	if kind == "" {
@@ -96,7 +99,7 @@ func (s *Service) SetSecret(meta RequestMeta, params SecretSetParams) (vault.Sec
 		Name:           params.Name,
 		Description:    params.Description,
 		Kind:           kind,
-		Value:          valueBytes,
+		Value:          params.Value,
 		AllowedHands:   params.AllowedHands,
 		AllowedHosts:   params.AllowedHosts,
 		RequireConfirm: params.RequireConfirm,
@@ -126,6 +129,9 @@ func (s *Service) ListSecrets() ([]vault.SecretMeta, error) {
 
 // VerifySecret 以恒定时间核验候选值是否匹配指定密钥，并写入无秘密审计。
 func (s *Service) VerifySecret(meta RequestMeta, name string, candidate []byte) (SecretVerifyResult, error) {
+	if len(candidate) > MaxSecretInputBytes {
+		return SecretVerifyResult{}, errorf("invalid_argument", "secret candidate exceeds maximum size of %d bytes", MaxSecretInputBytes)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 

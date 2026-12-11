@@ -22,6 +22,9 @@ func newManagementVaultService(t *testing.T) (*Service, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { db.Close() })
+	if _, err := db.AddHandCredential("hand-1"); err != nil {
+		t.Fatal(err)
+	}
 
 	key := make([]byte, vault.MasterKeySize)
 	if _, err := rand.Read(key); err != nil {
@@ -80,7 +83,7 @@ func TestManagementVaultLifecycleAndSecretFreeAudits(t *testing.T) {
 	saved, err := svc.SetSecret(meta, SecretSetParams{
 		Name:         "api_token",
 		Description:  "Internal API token",
-		Value:        secretVal,
+		Value:        []byte(secretVal),
 		AllowedHands: []string{"hand-1"},
 	})
 	if err != nil {
@@ -152,7 +155,7 @@ func TestManagementVaultFailClosedWhenUnavailable(t *testing.T) {
 	svc.SetVaultError(errors.New("corrupted master key"))
 
 	meta := RequestMeta{RequestID: "req-fail", Source: SourceOfflineCLI, Actor: "uid:tester"}
-	_, err = svc.SetSecret(meta, SecretSetParams{Name: "api_token", Value: "secret-should-not-leak"})
+	_, err = svc.SetSecret(meta, SecretSetParams{Name: "api_token", Value: []byte("secret-should-not-leak")})
 	var mgmtErr *Error
 	if !errors.As(err, &mgmtErr) || mgmtErr.Code != "vault_unavailable" {
 		t.Fatalf("expected vault_unavailable, got %#v", err)

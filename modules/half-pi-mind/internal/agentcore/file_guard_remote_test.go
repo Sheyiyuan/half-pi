@@ -209,6 +209,13 @@ func (f *fileGuardTransport) SendContext(ctx context.Context, env protocol.Envel
 		result := runtime.Execute(toolCtx, executor.Invocation{Tool: rpc.Tool, Args: raw})
 		wire := protocol.RPCResult{RunID: rpc.RunID, Success: result.ExecutionOutcome == executor.ExecutionSucceeded &&
 			result.DeliveryOutcome == corelifecycle.OutcomeSucceeded}
+		if session, ok := result.Data.(tools.ExecSessionResult); ok {
+			if session.Running {
+				wire.ExecSession = &protocol.ExecSessionResult{ID: session.SessionID}
+			} else if sid, _ := rpc.Args["session_id"].(string); sid != "" && session.ExitCode != nil {
+				wire.ExecSession = &protocol.ExecSessionResult{ID: sid, Exited: true}
+			}
+		}
 		if wire.Success {
 			wire.Output = result.Output
 			for _, block := range result.Blocks {

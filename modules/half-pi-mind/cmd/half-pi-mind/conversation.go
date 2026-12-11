@@ -85,10 +85,7 @@ func newConversationManager(env *setup.Env, cfg *config.Config, db *store.Store,
 	if err != nil {
 		return nil, fmt.Errorf("initialize conversation group: %w", err)
 	}
-	allowLocalTools := replMode
-	if cfg.Server.AllowLocalTools != nil {
-		allowLocalTools = *cfg.Server.AllowLocalTools
-	}
+	allowLocalTools := requestsLocalTools(cfg, replMode) && vaultSvc == nil
 	manager, err := conversation.NewManager(conversation.Config{
 		GroupID: group.ID, Models: models, ProviderID: model.Provider, ModelID: model.ID,
 		Reviewer: reviewer, Store: db, Bus: bus,

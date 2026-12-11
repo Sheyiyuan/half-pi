@@ -19,9 +19,9 @@ import (
 
 func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.RemoteBridge, vaultSvc *vault.Service, allowLocalFallback bool, workDir string) func(context.Context) agentcore.RuntimeContextSnapshot {
 	return func(ctx context.Context) agentcore.RuntimeContextSnapshot {
-		snapshot := runtimeHandContext(ctx, bridge, allowLocalFallback, workDir)
-		if vaultSvc != nil && snapshot.ActiveHandID != "" && snapshot.HandStatus != "local" {
-			if metas, err := vaultSvc.ListForHand(snapshot.ActiveHandID); err == nil && len(metas) > 0 {
+		snapshot, handPrincipalID := runtimeHandContext(ctx, bridge, allowLocalFallback, workDir)
+		if vaultSvc != nil && handPrincipalID != "" {
+			if metas, err := vaultSvc.ListForHand(snapshot.ActiveHandID, handPrincipalID); err == nil && len(metas) > 0 {
 				snapshot.AvailableSecrets = make([]agentcore.RuntimeSecret, 0, len(metas))
 				for _, m := range metas {
 					snapshot.AvailableSecrets = append(snapshot.AvailableSecrets, agentcore.RuntimeSecret{
@@ -64,11 +64,11 @@ func runtimeContextProvider(db *store.Store, sessionID string, bridge *local.Rem
 	}
 }
 
-func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLocalFallback bool, workDir string) agentcore.RuntimeContextSnapshot {
+func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLocalFallback bool, workDir string) (agentcore.RuntimeContextSnapshot, string) {
 	handID := bridge.ActiveHand()
 	if handID == "" {
 		if !allowLocalFallback || len(bridge.Hub.PeersByType(hub.PeerHand)) > 0 {
-			return agentcore.RuntimeContextSnapshot{HandStatus: "none"}
+			return agentcore.RuntimeContextSnapshot{HandStatus: "none"}, ""
 		}
 		snapshot := agentcore.RuntimeContextSnapshot{
 			ActiveHandID: "local", HandStatus: "local", OS: runtime.GOOS, Arch: runtime.GOARCH, WorkDir: workDir,
@@ -76,12 +76,12 @@ func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLo
 		if workDir != "" {
 			snapshot.WorkspaceInstructions = tools.ReadWorkspaceInstructions(workDir)
 		}
-		return snapshot
+		return snapshot, ""
 	}
 	snapshot := agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}
 	peer := bridge.Hub.PeerByType(hub.PeerHand, handID)
 	if peer == nil {
-		return snapshot
+		return snapshot, ""
 	}
 	snapshot.HandStatus = "online"
 	if peer.Info != nil {
@@ -110,9 +110,9 @@ func runtimeHandContext(ctx context.Context, bridge *local.RemoteBridge, allowLo
 	}
 	if bridge.Hub.PeerByType(hub.PeerHand, handID) != peer {
 		// 快照仅采纳同一认证连接返回的工作区和工具。
-		return agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}
+		return agentcore.RuntimeContextSnapshot{ActiveHandID: handID, HandStatus: "offline"}, ""
 	}
-	return snapshot
+	return snapshot, peer.PrincipalID
 }
 
 func advertisesWorkspaceInstructions(tools []protocol.ToolInfo) bool {

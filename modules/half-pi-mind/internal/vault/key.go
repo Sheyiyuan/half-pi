@@ -58,10 +58,7 @@ func ParseMasterKey(raw string) ([]byte, error) {
 	return nil, fmt.Errorf("vault master key must be 64-char hex or base64 decoding to %d bytes", MasterKeySize)
 }
 
-// LoadOrCreateMasterKey 加载保险箱主密钥：优先读取 HALF_PI_VAULT_KEY 环境变量，
-// 未设置时读取 keyPath，文件不存在则原子生成 32 字节 0600 密钥文件；
-// 环境变量无效或已有密钥文件权限/长度异常时严格 fail closed，绝不覆盖已有文件。
-func LoadOrCreateMasterKey(keyPath string) ([]byte, error) {
+func loadMasterKey(keyPath string, allowCreate bool) ([]byte, error) {
 	if raw, ok := os.LookupEnv(MasterKeyEnv); ok {
 		key, err := ParseMasterKey(raw)
 		if err != nil {
@@ -79,6 +76,9 @@ func LoadOrCreateMasterKey(keyPath string) ([]byte, error) {
 	}
 	if exists {
 		return key, nil
+	}
+	if !allowCreate {
+		return nil, fmt.Errorf("vault master key is missing for initialized vault")
 	}
 
 	generated := make([]byte, MasterKeySize)

@@ -63,12 +63,12 @@ func TestUseHandRemoteUnknownToolKeepsHandChecks(t *testing.T) {
 		case protocol.TypeRPCAccepted:
 			accepted, err := protocol.DecodePayload[protocol.RPCAccepted](&msg)
 			if err == nil {
-				_ = runs.ApplyAccepted(peer.ID, accepted)
+				_ = runs.ApplyAcceptedFrom(peer.ID, peer.SessionID(), accepted)
 			}
 		case protocol.TypeRPCResult:
 			result, err := protocol.DecodePayload[protocol.RPCResult](&msg)
 			if err == nil {
-				_ = runs.ApplyResult(peer.ID, result)
+				_ = runs.ApplyResultFrom(peer.ID, peer.SessionID(), result)
 			}
 		}
 	})

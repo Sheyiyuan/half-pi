@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/Sheyiyuan/half-pi/modules/gateway-core/hub"
+	"github.com/Sheyiyuan/half-pi/modules/gateway-core/protocol"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/executor"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-core/security"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/remoteexec"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
@@ -38,151 +39,109 @@ type RemoteBridge struct {
 
 	execSessionsMu sync.Mutex
 	execSessions   map[string]execSessionEntry
-	execSessionSeq []string
 }
 
 type execSessionEntry struct {
-	handID      string
 	peer        *hub.Peer
 	principalID string
 	connSession string
-	stale       bool
+	redactor    *security.SecretRedactor
 }
 
-// RecordExecSession 记录运行中 exec_command PTY/进程会话与目标 Hand 的归属映射。
-func (b *RemoteBridge) RecordExecSession(sessionID, handID string) {
-	if b == nil || sessionID == "" || handID == "" {
-		return
+func (e execSessionEntry) belongsTo(peer *hub.Peer) bool {
+	return peer != nil && peer == e.peer && peer.PrincipalID == e.principalID && peer.SessionID() == e.connSession
+}
+
+func (b *RemoteBridge) recordExecSession(sessionID string, peer *hub.Peer, redactor *security.SecretRedactor) error {
+	if sessionID == "" || peer == nil || peer.PrincipalID == "" || peer.SessionID() == "" {
+		return fmt.Errorf("exec session 缺少已认证的 Hand 连接归属")
 	}
-	b.recordExecSession(sessionID, execSessionEntry{handID: handID})
-}
-
-// RecordExecSessionForPeer 记录运行中 exec_command 会话与精确 Hand 连接实例的归属映射。
-func (b *RemoteBridge) RecordExecSessionForPeer(sessionID string, peer *hub.Peer) {
-	if b == nil || sessionID == "" || peer == nil || peer.ID == "" {
-		return
-	}
-	b.recordExecSession(sessionID, execSessionEntry{
-		handID:      peer.ID,
-		peer:        peer,
-		principalID: peer.PrincipalID,
-		connSession: peer.SessionID(),
-	})
-}
-
-func (b *RemoteBridge) recordExecSession(sessionID string, entry execSessionEntry) {
 	b.execSessionsMu.Lock()
 	defer b.execSessionsMu.Unlock()
+	if _, exists := b.execSessions[sessionID]; exists {
+		return fmt.Errorf("exec session %q 已绑定，拒绝覆盖", sessionID)
+	}
+	if len(b.execSessions) >= maxTrackedExecSessions {
+		for id, entry := range b.execSessions {
+			if !entry.belongsTo(b.Hub.PeerByType(hub.PeerHand, entry.peer.ID)) {
+				delete(b.execSessions, id)
+			}
+		}
+		if len(b.execSessions) >= maxTrackedExecSessions {
+			return fmt.Errorf("exec session 归属记录达到上限 %d", maxTrackedExecSessions)
+		}
+	}
 	if b.execSessions == nil {
 		b.execSessions = make(map[string]execSessionEntry)
 	}
-	if _, exists := b.execSessions[sessionID]; !exists {
-		for len(b.execSessionSeq) >= maxTrackedExecSessions {
-			evict := b.execSessionSeq[0]
-			b.execSessionSeq = b.execSessionSeq[1:]
-			delete(b.execSessions, evict)
-		}
-		b.execSessionSeq = append(b.execSessionSeq, sessionID)
+	b.execSessions[sessionID] = execSessionEntry{
+		peer: peer, principalID: peer.PrincipalID, connSession: peer.SessionID(), redactor: redactor,
 	}
-	b.execSessions[sessionID] = entry
+	return nil
 }
 
-// ResolveExecSession 校验并解析 exec_command 会话归属的目标 Hand 与连接实例。
-// 当显式指定的 hand_id 与会话归属冲突，或原连接已断开/替换时返回错误并拒绝转发输入。
+func (b *RemoteBridge) applyExecSessionResult(tool, requestedID string, peer *hub.Peer, redactor *security.SecretRedactor, result *protocol.RPCResult) error {
+	if result == nil || result.ExecSession == nil {
+		return nil
+	}
+	session := result.ExecSession
+	switch tool {
+	case "exec_command":
+		if result.Success && !session.Exited {
+			return b.recordExecSession(session.ID, peer, redactor)
+		}
+	case "write_stdin":
+		if session.Exited && session.ID == requestedID {
+			b.confirmExecSessionExit(requestedID, peer)
+		}
+	}
+	return nil
+}
+
+// ResolveExecSession 校验远程 exec 会话的目标 Hand 和原始连接。
 func (b *RemoteBridge) ResolveExecSession(sessionID, requestedHandID string) (string, *hub.Peer, bool, error) {
+	entry, err := b.resolveExecSession(sessionID, requestedHandID)
+	if entry.peer == nil {
+		return "", nil, false, err
+	}
+	return entry.peer.ID, entry.peer, true, nil
+}
+
+func (b *RemoteBridge) resolveExecSession(sessionID, requestedHandID string) (execSessionEntry, error) {
 	if b == nil || sessionID == "" {
-		return "", nil, false, nil
+		return execSessionEntry{}, nil
 	}
 	b.execSessionsMu.Lock()
 	defer b.execSessionsMu.Unlock()
 	entry, ok := b.execSessions[sessionID]
 	if !ok {
-		return "", nil, false, nil
+		return execSessionEntry{}, nil
 	}
-	if requestedHandID != "" && requestedHandID != entry.handID {
-		return "", nil, true, fmt.Errorf("exec session %q 绑定在 Hand %q，不能路由到 %q", sessionID, entry.handID, requestedHandID)
+	handID := entry.peer.ID
+	if requestedHandID != "" && requestedHandID != handID {
+		return execSessionEntry{}, fmt.Errorf("exec session %q 绑定在 Hand %q，不能路由到 %q", sessionID, handID, requestedHandID)
 	}
-	if entry.stale {
-		return "", nil, true, fmt.Errorf("exec session %q 所属 Hand %q 连接已失效，已拒绝发送输入", sessionID, entry.handID)
+	if b.Hub == nil || !entry.belongsTo(b.Hub.PeerByType(hub.PeerHand, handID)) {
+		// 保留原归属以拒绝替换连接，及时释放已断开连接持有的脱敏器。
+		entry.redactor = nil
+		b.execSessions[sessionID] = entry
+		return execSessionEntry{}, fmt.Errorf("exec session %q 所属 Hand %q 连接已变化或已断开，已拒绝发送输入", sessionID, handID)
 	}
-	if entry.peer != nil {
-		var live *hub.Peer
-		if b.Hub != nil {
-			live = b.Hub.PeerByType(hub.PeerHand, entry.handID)
-		}
-		if live == nil || live != entry.peer || live.PrincipalID != entry.principalID || live.SessionID() != entry.connSession {
-			entry.stale = true
-			entry.peer = nil
-			b.execSessions[sessionID] = entry
-			return "", nil, true, fmt.Errorf("exec session %q 所属 Hand %q 连接已变化或已断开，已拒绝发送输入", sessionID, entry.handID)
-		}
-		return entry.handID, live, true, nil
-	}
-	return entry.handID, nil, true, nil
+	return entry, nil
 }
 
-// InvalidateExecSessionsForPeer 将绑定到指定连接实例的 exec 会话全部标记为失效。
-func (b *RemoteBridge) InvalidateExecSessionsForPeer(peer *hub.Peer) {
-	if b == nil || peer == nil {
-		return
-	}
-	b.execSessionsMu.Lock()
-	defer b.execSessionsMu.Unlock()
-	for sid, entry := range b.execSessions {
-		if entry.peer == peer {
-			entry.stale = true
-			entry.peer = nil
-			b.execSessions[sid] = entry
-		}
-	}
-}
-
-// LookupExecSession 查询 exec_command 会话 ID 对应的目标 Hand ID。
+// LookupExecSession 查询有效的远程 exec 会话所绑定的 Hand ID。
 func (b *RemoteBridge) LookupExecSession(sessionID string) (string, bool) {
-	owner, _, bound, err := b.ResolveExecSession(sessionID, "")
-	if err != nil || !bound {
-		return "", false
-	}
-	return owner, true
+	owner, _, bound, _ := b.ResolveExecSession(sessionID, "")
+	return owner, bound
 }
 
-// ForgetExecSession 在会话退出或失效后移除其归属映射。
-func (b *RemoteBridge) ForgetExecSession(sessionID string) {
-	if b == nil || sessionID == "" {
-		return
-	}
+func (b *RemoteBridge) confirmExecSessionExit(sessionID string, peer *hub.Peer) {
 	b.execSessionsMu.Lock()
 	defer b.execSessionsMu.Unlock()
-	if _, exists := b.execSessions[sessionID]; !exists {
-		return
+	if entry, exists := b.execSessions[sessionID]; exists && entry.belongsTo(peer) {
+		delete(b.execSessions, sessionID)
 	}
-	delete(b.execSessions, sessionID)
-	for i, id := range b.execSessionSeq {
-		if id == sessionID {
-			b.execSessionSeq = append(b.execSessionSeq[:i], b.execSessionSeq[i+1:]...)
-			break
-		}
-	}
-}
-
-// extractRunningExecSessionID 从 exec_command 输出头解析运行中的 session_id。
-func extractRunningExecSessionID(output string) string {
-	const marker = "[session_id="
-	idx := strings.Index(output, marker)
-	if idx < 0 {
-		return ""
-	}
-	rest := output[idx+len(marker):]
-	end := strings.IndexByte(rest, ']')
-	if end < 0 {
-		return ""
-	}
-	header := rest[:end]
-	if !strings.Contains(header, " running=true") {
-		return ""
-	}
-	sid, _, _ := strings.Cut(header, " ")
-	return strings.TrimSpace(sid)
 }
 
 type remoteBridgeKey struct{}

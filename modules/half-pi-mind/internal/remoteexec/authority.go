@@ -208,18 +208,22 @@ func (a *Authority) HandleHandMessage(peer *hub.Peer, msg protocol.Envelope) {
 	switch msg.Type {
 	case protocol.TypeRPCAccepted:
 		accepted, err := protocol.DecodePayload[protocol.RPCAccepted](&msg)
-		if err == nil && protocol.ValidateRPCAccepted(accepted) == nil {
-			err = a.Registry.ApplyAcceptedFrom(peer.ID, peer.SessionID(), accepted)
+		if err != nil || protocol.ValidateRPCAccepted(accepted) != nil {
+			a.publishError(fmt.Errorf("invalid Hand acceptance message"))
+			return
 		}
+		err = a.Registry.ApplyAcceptedFrom(peer.ID, peer.SessionID(), accepted)
 		a.publishError(err)
 		if err == nil {
 			a.publishRun(accepted.RunID)
 		}
 	case protocol.TypeRPCRejected:
 		rejected, err := protocol.DecodePayload[protocol.RPCRejected](&msg)
-		if err == nil && protocol.ValidateRPCRejected(rejected) == nil {
-			err = a.Registry.ApplyRejectedFrom(peer.ID, peer.SessionID(), rejected)
+		if err != nil || protocol.ValidateRPCRejected(rejected) != nil {
+			a.publishError(fmt.Errorf("invalid Hand rejection message"))
+			return
 		}
+		err = a.Registry.ApplyRejectedFrom(peer.ID, peer.SessionID(), rejected)
 		if IsAuditFailure(err) {
 			a.Registry.FailClosed(rejected.RunID, fmt.Sprintf("记录 Hand 拒绝失败: %v", err))
 		}
@@ -229,26 +233,23 @@ func (a *Authority) HandleHandMessage(peer *hub.Peer, msg protocol.Envelope) {
 		}
 	case protocol.TypeRPCProgress:
 		progress, err := protocol.DecodePayload[protocol.RPCProgress](&msg)
-		var admission ProgressAdmission
-		if err == nil {
-			err = protocol.ValidateRPCProgress(progress)
+		if err != nil {
+			a.publishError(fmt.Errorf("invalid Hand progress message"))
+			return
 		}
-		if err == nil {
-			admission, err = a.Registry.ApplyProgressFrom(peer.ID, peer.SessionID(), progress)
-		}
+		admission, err := a.Registry.applyProgressFrom(peer.ID, peer.SessionID(), &progress)
 		a.publishError(err)
-		if err == nil && admission.Accepted {
+		if err == nil && admission.Accepted && progress.Data != "" {
 			a.publishProgress(progress, admission.Gap)
 		}
 	case protocol.TypeRPCResult:
 		result, err := protocol.DecodePayload[protocol.RPCResult](&msg)
-		if err == nil {
-			err = protocol.ValidateRPCResult(result)
+		if err != nil || protocol.ValidateRPCResult(result) != nil {
+			a.publishError(fmt.Errorf("invalid Hand result message"))
+			return
 		}
-		if err == nil {
-			a.verifyArtifactResult(peer, &result)
-			err = a.Registry.ApplyResultFrom(peer.ID, peer.SessionID(), result)
-		}
+		a.verifyArtifactResult(peer, &result)
+		err = a.Registry.ApplyResultFrom(peer.ID, peer.SessionID(), result)
 		if IsAuditFailure(err) {
 			a.Registry.FailClosed(result.RunID, fmt.Sprintf("记录 Hand 结果失败: %v", err))
 		}
@@ -258,9 +259,11 @@ func (a *Authority) HandleHandMessage(peer *hub.Peer, msg protocol.Envelope) {
 		}
 	case protocol.TypeRPCCancelResult:
 		result, err := protocol.DecodePayload[protocol.RPCCancelResult](&msg)
-		if err == nil && protocol.ValidateRPCCancelResult(result) == nil {
-			err = a.Registry.ApplyCancelResultFrom(peer.ID, peer.SessionID(), result)
+		if err != nil || protocol.ValidateRPCCancelResult(result) != nil {
+			a.publishError(fmt.Errorf("invalid Hand cancellation result message"))
+			return
 		}
+		err = a.Registry.ApplyCancelResultFrom(peer.ID, peer.SessionID(), result)
 		if IsAuditFailure(err) {
 			a.Registry.FailClosed(result.RunID, fmt.Sprintf("记录 Hand 取消结果失败: %v", err))
 		}

@@ -23,7 +23,7 @@ func TestWriteStdinRejectsStaleSessionAndConflictingHandWithoutTransmitting(t *t
 	const (
 		handLabel = "exec-hand"
 		otherHand = "other-hand"
-		sessionID = "sess-secret-42"
+		sessionID = "ab0123456789abcdab0123456789abcd"
 		token     = "11111111111111111111111111111111"
 		appKey    = "22222222222222222222222222222222"
 	)
@@ -120,7 +120,8 @@ func TestWriteStdinRejectsStaleSessionAndConflictingHandWithoutTransmitting(t *t
 	_ = hand1.Send(*ackEnv)
 	resEnv, _ := protocol.NewEnvelope("", protocol.TypeRPCResult, protocol.RPCResult{
 		RunID: rpc.RunID, Success: true,
-		Output: "[session_id=" + sessionID + " running=true duration_ms=5 truncated=false]\nready",
+		ExecSession: &protocol.ExecSessionResult{ID: sessionID},
+		Output:      "[session_id=" + sessionID + " running=true duration_ms=5 truncated=false]\nready",
 	})
 	_ = hand1.Send(*resEnv)
 

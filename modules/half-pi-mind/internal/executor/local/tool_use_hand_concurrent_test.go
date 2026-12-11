@@ -48,12 +48,12 @@ func TestUseHandConcurrentRunsDoNotCrossDeliver(t *testing.T) {
 		case protocol.TypeRPCAccepted:
 			accepted, decodeErr := protocol.DecodePayload[protocol.RPCAccepted](&msg)
 			if decodeErr == nil {
-				_ = runs.ApplyAccepted(peer.ID, accepted)
+				_ = runs.ApplyAcceptedFrom(peer.ID, peer.SessionID(), accepted)
 			}
 		case protocol.TypeRPCResult:
 			result, decodeErr := protocol.DecodePayload[protocol.RPCResult](&msg)
 			if decodeErr == nil {
-				_ = runs.ApplyResult(peer.ID, result)
+				_ = runs.ApplyResultFrom(peer.ID, peer.SessionID(), result)
 			}
 		}
 	})

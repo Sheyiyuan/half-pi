@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/management"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
 func TestDecodeRequestRejectsUnknownFieldsAndTrailingData(t *testing.T) {
@@ -93,6 +96,81 @@ func TestReadJSONLineRejectsOversizedMessage(t *testing.T) {
 	raw := strings.Repeat("x", MaxMessageSize) + "\n"
 	if _, err := readJSONLine(strings.NewReader(raw)); err == nil {
 		t.Fatal("oversized message accepted")
+	}
+}
+
+func TestCallRejectsOversizedEncodedSecretBeforeDial(t *testing.T) {
+	params, err := json.Marshal(management.SecretSetParams{
+		Name: "large_secret", Value: make([]byte, management.MaxSecretInputBytes),
+		Description: strings.Repeat("a", 16<<10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Call(t.Context(), "unused-endpoint", Request{
+		Version: Version, RequestID: uuid.NewString(), Operation: "secret.set", Params: params,
+	})
+	if !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("encoded oversized frame error = %v", err)
+	}
+}
+
+func TestBinarySecretRequestRoundTrip(t *testing.T) {
+	db, err := store.New(filepath.Join(t.TempDir(), "vault.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v, err := vault.New(db, bytes.Repeat([]byte{0x2a}, vault.MasterKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	svc := management.New(db, nil, management.Runtime{Mode: "test"})
+	svc.SetVault(v)
+	server := &Server{service: svc}
+	call := func(operation string, params any) any {
+		t.Helper()
+		encoded, err := json.Marshal(params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var frame bytes.Buffer
+		req := Request{Version: Version, RequestID: uuid.NewString(), Operation: operation, Params: encoded}
+		if err := json.NewEncoder(&frame).Encode(req); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := readJSONLine(&frame)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := decodeRequest(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := server.dispatch(decoded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	const name = "binary_key"
+	secret := bytes.Repeat([]byte{0xff, 0x80, 0x00, 0x01, 'a', '\r', '\n', 0xfe}, management.MaxSecretInputBytes/8)
+	call("secret.set", management.SecretSetParams{Name: name, Kind: vault.KindFile, Value: secret})
+	if matched, err := v.Verify(name, secret); err != nil || !matched {
+		t.Fatalf("stored secret differs from raw bytes: matched=%t, err=%v", matched, err)
+	}
+	wrong := bytes.Clone(secret)
+	wrong[0] = 0xfd
+	for _, tc := range []struct {
+		candidate []byte
+		matched   bool
+	}{{secret, true}, {wrong, false}} {
+		result := call("secret.verify", management.SecretVerifyParams{Name: name, Candidate: tc.candidate})
+		if got := result.(management.SecretVerifyResult); got.Matched != tc.matched {
+			t.Fatalf("verify matched=%t, want %t", got.Matched, tc.matched)
+		}
 	}
 }
 

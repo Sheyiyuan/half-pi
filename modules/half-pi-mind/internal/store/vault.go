@@ -16,16 +16,18 @@ var ErrVaultSecretConflict = errors.New("vault secret conflict")
 
 // VaultSecretRecord 是 vault_secrets 表中单条加密密钥记录。
 type VaultSecretRecord struct {
-	ID             string
-	Name           string
-	Description    string
-	Kind           string
-	Ciphertext     []byte
-	Nonce          []byte
-	VerifySalt     []byte
-	VerifyHash     []byte
-	Version        int64
-	AllowedHands   []string
+	ID           string
+	Name         string
+	Description  string
+	Kind         string
+	Ciphertext   []byte
+	Nonce        []byte
+	VerifySalt   []byte
+	VerifyHash   []byte
+	Version      int64
+	AllowedHands []string
+	// HandPrincipals 按 AllowedHands 的顺序保存绑定的 Hand 凭据主体 ID。
+	HandPrincipals []string
 	AllowedHosts   []string
 	RequireConfirm bool
 	CreatedAt      time.Time
@@ -44,6 +46,7 @@ func (s *Store) migrateVaultSecrets() error {
 		verify_hash     BLOB NOT NULL,
 		version         INTEGER NOT NULL DEFAULT 1,
 		allowed_hands   TEXT NOT NULL DEFAULT '[]',
+		hand_principals TEXT NOT NULL DEFAULT '[]',
 		allowed_hosts   TEXT NOT NULL DEFAULT '[]',
 		require_confirm INTEGER NOT NULL DEFAULT 1,
 		created_at      TEXT NOT NULL,
@@ -52,7 +55,10 @@ func (s *Store) migrateVaultSecrets() error {
 	if _, err := s.db.Exec(schema); err != nil {
 		return fmt.Errorf("migrate vault_secrets: %w", err)
 	}
-	return nil
+	if err := s.addColumnIfNotExists("vault_secrets", "hand_principals", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return fmt.Errorf("migrate vault Hand principals: %w", err)
+	}
+	return s.migrateVaultKeyCheck()
 }
 
 // UpsertVaultSecretAudited 在同一事务中写入或更新加密密钥记录，并追加无秘密管理审计。
@@ -69,6 +75,10 @@ func (s *Store) UpsertVaultSecretAudited(record VaultSecretRecord, audit Managem
 	handsJSON, err := encodeStringSliceJSON(record.AllowedHands)
 	if err != nil {
 		return VaultSecretRecord{}, fmt.Errorf("encode allowed_hands: %w", err)
+	}
+	principalsJSON, err := encodeStringSliceJSON(record.HandPrincipals)
+	if err != nil {
+		return VaultSecretRecord{}, fmt.Errorf("encode hand_principals: %w", err)
 	}
 	hostsJSON, err := encodeStringSliceJSON(record.AllowedHosts)
 	if err != nil {
@@ -108,11 +118,11 @@ func (s *Store) UpsertVaultSecretAudited(record VaultSecretRecord, audit Managem
 		res, err := tx.Exec(`UPDATE vault_secrets
 			SET description = ?, kind = ?, ciphertext = ?, nonce = ?,
 			    verify_salt = ?, verify_hash = ?, version = ?,
-			    allowed_hands = ?, allowed_hosts = ?, require_confirm = ?, updated_at = ?
+			    allowed_hands = ?, hand_principals = ?, allowed_hosts = ?, require_confirm = ?, updated_at = ?
 			WHERE id = ? AND name = ?`,
 			record.Description, record.Kind, record.Ciphertext, record.Nonce,
 			record.VerifySalt, record.VerifyHash, record.Version,
-			handsJSON, hostsJSON, requireConfirm, formatVaultTime(updatedAt),
+			handsJSON, principalsJSON, hostsJSON, requireConfirm, formatVaultTime(updatedAt),
 			record.ID, record.Name,
 		)
 		if err != nil {
@@ -137,11 +147,11 @@ func (s *Store) UpsertVaultSecretAudited(record VaultSecretRecord, audit Managem
 		}
 		if _, err := tx.Exec(`INSERT INTO vault_secrets (
 				id, name, description, kind, ciphertext, nonce,
-				verify_salt, verify_hash, version, allowed_hands, allowed_hosts,
+				verify_salt, verify_hash, version, allowed_hands, hand_principals, allowed_hosts,
 				require_confirm, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			record.ID, record.Name, record.Description, record.Kind, record.Ciphertext, record.Nonce,
-			record.VerifySalt, record.VerifyHash, record.Version, handsJSON, hostsJSON,
+			record.VerifySalt, record.VerifyHash, record.Version, handsJSON, principalsJSON, hostsJSON,
 			requireConfirm, formatVaultTime(createdAt), formatVaultTime(updatedAt),
 		); err != nil {
 			return VaultSecretRecord{}, fmt.Errorf("insert vault secret: %w", err)
@@ -168,7 +178,7 @@ func (s *Store) UpsertVaultSecretAudited(record VaultSecretRecord, audit Managem
 func (s *Store) GetVaultSecretByName(name string) (VaultSecretRecord, error) {
 	row := s.db.QueryRow(`SELECT
 		id, name, description, kind, ciphertext, nonce,
-		verify_salt, verify_hash, version, allowed_hands, allowed_hosts,
+		verify_salt, verify_hash, version, allowed_hands, hand_principals, allowed_hosts,
 		require_confirm, created_at, updated_at
 		FROM vault_secrets WHERE name = ?`, name)
 	record, err := scanVaultSecret(row)
@@ -185,7 +195,7 @@ func (s *Store) GetVaultSecretByName(name string) (VaultSecretRecord, error) {
 func (s *Store) ListVaultSecrets() ([]VaultSecretRecord, error) {
 	rows, err := s.db.Query(`SELECT
 		id, name, description, kind, ciphertext, nonce,
-		verify_salt, verify_hash, version, allowed_hands, allowed_hosts,
+		verify_salt, verify_hash, version, allowed_hands, hand_principals, allowed_hosts,
 		require_confirm, created_at, updated_at
 		FROM vault_secrets ORDER BY name ASC`)
 	if err != nil {
@@ -217,7 +227,7 @@ func (s *Store) DeleteVaultSecretAudited(name string, audit ManagementAudit) (Va
 
 	row := tx.QueryRow(`SELECT
 		id, name, description, kind, ciphertext, nonce,
-		verify_salt, verify_hash, version, allowed_hands, allowed_hosts,
+		verify_salt, verify_hash, version, allowed_hands, hand_principals, allowed_hosts,
 		require_confirm, created_at, updated_at
 		FROM vault_secrets WHERE name = ?`, name)
 	existing, err := scanVaultSecret(row)
@@ -260,6 +270,7 @@ func scanVaultSecret(scanner vaultSecretScanner) (VaultSecretRecord, error) {
 	var (
 		record         VaultSecretRecord
 		handsJSON      string
+		principalsJSON string
 		hostsJSON      string
 		requireConfirm int
 		createdAt      string
@@ -268,7 +279,7 @@ func scanVaultSecret(scanner vaultSecretScanner) (VaultSecretRecord, error) {
 	if err := scanner.Scan(
 		&record.ID, &record.Name, &record.Description, &record.Kind,
 		&record.Ciphertext, &record.Nonce, &record.VerifySalt, &record.VerifyHash,
-		&record.Version, &handsJSON, &hostsJSON, &requireConfirm,
+		&record.Version, &handsJSON, &principalsJSON, &hostsJSON, &requireConfirm,
 		&createdAt, &updatedAt,
 	); err != nil {
 		return VaultSecretRecord{}, err
@@ -276,6 +287,9 @@ func scanVaultSecret(scanner vaultSecretScanner) (VaultSecretRecord, error) {
 	var err error
 	if record.AllowedHands, err = decodeStringSliceJSON(handsJSON); err != nil {
 		return VaultSecretRecord{}, fmt.Errorf("decode allowed_hands: %w", err)
+	}
+	if record.HandPrincipals, err = decodeStringSliceJSON(principalsJSON); err != nil {
+		return VaultSecretRecord{}, fmt.Errorf("decode hand_principals: %w", err)
 	}
 	if record.AllowedHosts, err = decodeStringSliceJSON(hostsJSON); err != nil {
 		return VaultSecretRecord{}, fmt.Errorf("decode allowed_hosts: %w", err)

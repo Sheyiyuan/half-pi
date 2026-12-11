@@ -145,7 +145,22 @@ func run(args []string, output, logs io.Writer) (runErr error) {
 	}()
 	var vaultSvc *vault.Service
 	var vaultInitErr error
-	if v, err := vault.NewFromKeyPath(db, vault.DefaultKeyPath(env.RunDir)); err != nil {
+	keyPath := vault.DefaultKeyPath(env.RunDir)
+	allowLocalTools := requestsLocalTools(cfg, replMode)
+	if allowLocalTools {
+		// 持有 Mind 状态锁，离线管理无法在本机工具开启时创建保险箱。
+		allowLocalTools, err = canEnableUnisolatedLocalTools(db, keyPath)
+		if err != nil {
+			return fmt.Errorf("check Mind-local tool isolation: %w", err)
+		}
+		if !allowLocalTools {
+			fmt.Fprintln(logs, "warning: unisolated Mind-local tools are disabled because this Mind has a configured secret vault")
+		}
+	}
+	cfg.Server.AllowLocalTools = &allowLocalTools
+	if allowLocalTools {
+		vaultInitErr = errVaultDisabledForLocalTools
+	} else if v, err := vault.NewFromKeyPath(db, keyPath); err != nil {
 		vaultInitErr = err
 		fmt.Fprintf(logs, "warning: initialize secret vault: %v (vault operations will fail closed)\n", err)
 	} else {

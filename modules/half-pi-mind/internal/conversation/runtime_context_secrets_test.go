@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +18,13 @@ func TestRuntimeContextProjectsAvailableSecrets(t *testing.T) {
 	const handID = "secret-ctx-hand"
 	const plaintext = "ghp_super_secret_plaintext_value_12345"
 	m, db := newTestManager(t)
+	credential, err := db.AddHandCredential(handID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.AddHandCredential("other-hand"); err != nil {
+		t.Fatal(err)
+	}
 	v, err := vault.NewFromKeyPath(db, filepath.Join(t.TempDir(), "vault.key"))
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +66,7 @@ func TestRuntimeContextProjectsAvailableSecrets(t *testing.T) {
 	const key = "22222222222222222222222222222222"
 	authority := m.config.Authority
 	authority.Hub.OnHandshake(func(keyInfo hub.PeerKey) (hub.Authentication, error) {
-		return hub.Authentication{Token: token, ApplicationKey: key, PrincipalID: keyInfo.Label}, nil
+		return hub.Authentication{Token: token, ApplicationKey: key, PrincipalID: strconv.FormatInt(credential.ID, 10)}, nil
 	})
 	authority.Hub.OnMessage(authority.HandleHandMessage)
 	online := make(chan struct{})

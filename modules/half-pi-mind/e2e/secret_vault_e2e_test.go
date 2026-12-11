@@ -45,6 +45,9 @@ func TestSecretVaultRealProcessesE2E(t *testing.T) {
 	if err == nil {
 		err = db.SetSessionMode(conversationID, "yolo")
 	}
+	if err == nil {
+		_, err = db.AddHandCredential("other-hand")
+	}
 	if err != nil {
 		_ = db.Close()
 		t.Fatalf("prepare conversation: %v", err)
@@ -134,7 +137,7 @@ func TestSecretVaultRealProcessesE2E(t *testing.T) {
 	subscribe(t, face, "subscribe-vault-progress", conversationID, nil, protocol.FaceTransientRunProgress)
 	subscribe(t, approver, "subscribe-vault-approval", conversationID, []protocol.FaceEventType{protocol.FaceEventApprovalRequested})
 
-	// 4. Trigger chat turn and handle forced human approval for confirm_secret.
+	// 4. Trigger chat turn and approve each intentional credential disclosure.
 	const requestID = "secret-vault-chat"
 	face.send(t, protocol.TypeFaceChat, protocol.FaceChat{
 		RequestID:      requestID,
@@ -143,14 +146,21 @@ func TestSecretVaultRealProcessesE2E(t *testing.T) {
 	})
 	awaitAccepted(t, face, requestID, protocol.FaceOperationChat)
 
-	pending := awaitApproval(t, approver, requestID, "exec_command")
-	if pending.TargetNode != handID || !strings.Contains(pending.Reason, "vault:confirm_secret") {
-		t.Fatalf("unexpected forced approval request: %+v", pending)
+	for _, handle := range []string{"test_env_secret", "test_file_secret", "confirm_secret"} {
+		pending := awaitApproval(t, approver, requestID, "exec_command")
+		if pending.TargetNode != handID || !strings.Contains(pending.Reason, "may disclose") {
+			t.Fatalf("unexpected forced approval request for %s: %+v", handle, pending)
+		}
+		if handle == "confirm_secret" && !strings.Contains(pending.Reason, "vault:confirm_secret") {
+			t.Fatalf("approval lacks the configured confirmation reason: %+v", pending)
+		}
+		for _, value := range plaintexts {
+			if strings.Contains(pending.Reason, value) {
+				t.Fatalf("approval reason leaked plaintext secret: %q", pending.Reason)
+			}
+		}
+		resolveApproval(t, approver, "allow-"+handle, pending.ApprovalID)
 	}
-	if strings.Contains(pending.Reason, confirmSecretVal) {
-		t.Fatalf("approval reason leaked plaintext secret: %q", pending.Reason)
-	}
-	resolveApproval(t, approver, "allow-confirm-secret", pending.ApprovalID)
 
 	requireChatResult(t, awaitResult(t, face, requestID), "secret vault e2e completed")
 

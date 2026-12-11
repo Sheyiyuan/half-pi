@@ -493,6 +493,7 @@ func callManaged(operation string, params any, offline func(*management.Service,
 			return nil, cliWrap("internal", 1, "encode params", err)
 		}
 		req.Params = raw
+		defer clear(raw)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -502,6 +503,9 @@ func callManaged(operation string, params any, offline func(*management.Service,
 			return nil, cliIPCError(resp.Error)
 		}
 		return resp.Result, nil
+	}
+	if errors.Is(ipcErr, adminipc.ErrRequestTooLarge) {
+		return nil, &cliError{code: "invalid_argument", exit: 3, msg: ipcErr.Error()}
 	}
 	var unavailable *adminipc.UnavailableError
 	if !errors.As(ipcErr, &unavailable) {
@@ -513,10 +517,10 @@ func callManaged(operation string, params any, offline func(*management.Service,
 	if !unavailable.Fallback {
 		return nil, &cliError{code: "control_unavailable", exit: 5, msg: fmt.Sprintf("management IPC is unavailable: %v", unavailable)}
 	}
-	return callOffline(env, req.RequestID, offline)
+	return callOffline(env, req.RequestID, operation, offline)
 }
 
-func callOffline(env *setup.Env, requestID string, fn func(*management.Service, management.RequestMeta) (any, error)) (any, error) {
+func callOffline(env *setup.Env, requestID, operation string, fn func(*management.Service, management.RequestMeta) (any, error)) (any, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	lock, err := statelock.Acquire(ctx, env.LockPath, statelock.Info{Mode: "offline_cli"})
@@ -534,11 +538,13 @@ func callOffline(env *setup.Env, requestID string, fn func(*management.Service, 
 	}
 	defer db.Close()
 	service := management.New(db, nil, management.Runtime{Mode: "offline_cli", HubEnabled: false})
-	if v, vaultErr := vault.NewFromKeyPath(db, vault.DefaultKeyPath(initialized.RunDir)); vaultErr != nil {
-		service.SetVaultError(vaultErr)
-	} else {
-		defer v.Close()
-		service.SetVault(v)
+	if strings.HasPrefix(operation, "secret.") {
+		if v, vaultErr := vault.NewFromKeyPath(db, vault.DefaultKeyPath(initialized.RunDir)); vaultErr != nil {
+			service.SetVaultError(vaultErr)
+		} else {
+			defer v.Close()
+			service.SetVault(v)
+		}
 	}
 	result, err := fn(service, management.RequestMeta{RequestID: requestID, Source: management.SourceOfflineCLI})
 	if err != nil {

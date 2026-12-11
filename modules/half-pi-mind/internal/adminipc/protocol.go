@@ -19,10 +19,15 @@ import (
 )
 
 const (
-	Version        = 1
-	MaxMessageSize = 1 << 20
+	// Version 是本地管理 IPC 的协议版本。
+	Version = 1
+	// MaxMessageSize 限制完整 IPC 帧，包含 1 MiB 密钥的 Base64 编码及 JSON 开销。
+	MaxMessageSize = ((management.MaxSecretInputBytes+2)/3)*4 + (16 << 10)
 	ioTimeout      = 5 * time.Second
 )
+
+// ErrRequestTooLarge 表示请求编码后的帧超过 IPC 大小上限，未发送。
+var ErrRequestTooLarge = errors.New("IPC request too large")
 
 // Request 是管理 IPC v1 请求。
 type Request struct {
@@ -98,6 +103,14 @@ func Call(ctx context.Context, endpoint string, req Request) (Response, error) {
 	if err := validateRequest(req); err != nil {
 		return Response{}, fmt.Errorf("validate IPC request: %w", err)
 	}
+	var frame bytes.Buffer
+	if err := json.NewEncoder(&frame).Encode(req); err != nil {
+		return Response{}, fmt.Errorf("encode IPC request: %w", err)
+	}
+	defer clear(frame.Bytes())
+	if frame.Len() > MaxMessageSize {
+		return Response{}, ErrRequestTooLarge
+	}
 	conn, err := dial(ctx, endpoint)
 	if err != nil {
 		return Response{}, err
@@ -108,7 +121,7 @@ func Call(ctx context.Context, endpoint string, req Request) (Response, error) {
 		deadline = contextDeadline
 	}
 	_ = conn.SetDeadline(deadline)
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
+	if _, err := conn.Write(frame.Bytes()); err != nil {
 		return Response{}, fmt.Errorf("write IPC request: %w", err)
 	}
 	raw, err := readJSONLine(conn)
@@ -185,7 +198,9 @@ func (s *Server) handle(conn net.Conn) {
 		writeResponse(conn, Response{Version: Version, OK: false, Error: errorResponse("invalid_request", err.Error())})
 		return
 	}
+	defer clear(raw)
 	req, err := decodeRequest(raw)
+	defer clear(req.Params)
 	if err != nil {
 		writeResponse(conn, Response{Version: Version, RequestID: req.RequestID, OK: false, Error: errorResponse("invalid_request", err.Error())})
 		return

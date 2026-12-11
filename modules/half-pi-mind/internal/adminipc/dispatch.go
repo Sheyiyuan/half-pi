@@ -110,6 +110,7 @@ func (s *Server) dispatch(req Request) (any, error) {
 		return s.service.RemoveFace(meta, selector, value)
 	case "secret.set":
 		params, err := decodeParams[management.SecretSetParams](req.Params)
+		defer clear(params.Value)
 		if err != nil {
 			return nil, err
 		}
@@ -121,10 +122,11 @@ func (s *Server) dispatch(req Request) (any, error) {
 		return s.service.ListSecrets()
 	case "secret.verify":
 		params, err := decodeParams[management.SecretVerifyParams](req.Params)
+		defer clear(params.Candidate)
 		if err != nil {
 			return nil, err
 		}
-		return s.service.VerifySecret(meta, params.Name, []byte(params.Candidate))
+		return s.service.VerifySecret(meta, params.Name, params.Candidate)
 	case "secret.remove":
 		params, err := decodeParams[management.SecretRemoveParams](req.Params)
 		if err != nil {

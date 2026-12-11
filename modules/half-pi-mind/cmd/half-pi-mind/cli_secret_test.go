@@ -6,19 +6,29 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
 
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/adminipc"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/management"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/setup"
+	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/store"
 	"github.com/Sheyiyuan/half-pi/modules/half-pi-mind/internal/vault"
 )
 
+func useSecretCLIFixtureHome(t *testing.T) {
+	t.Helper()
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", ".") // 使用较短的 Unix socket 路径。
+	t.Setenv("APPDATA", dir)
+}
+
 func TestCLISecretLifecycle(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	useSecretCLIFixtureHome(t)
+	t.Setenv(vault.MasterKeyEnv, "")
 	if err := os.Unsetenv(vault.MasterKeyEnv); err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +37,12 @@ func TestCLISecretLifecycle(t *testing.T) {
 	const wrongValue = "ghp_cli_wrong_candidate_999999"
 
 	var out, logs bytes.Buffer
+	for _, label := range []string{"hand-a", "hand-b"} {
+		if err := run([]string{"hand", "add", label}, &out, &logs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out.Reset()
 
 	// 1. secret set (reads from stdin, never via CLI flag).
 	err := runSecretCLIWithInput(
@@ -139,8 +155,11 @@ func TestCLISecretLifecycle(t *testing.T) {
 	}
 
 	// 6. Verify management_audits in SQLite contains zero plaintext.
-	dbPath := filepath.Join(home, ".half-pi", "db", "half-pi.db")
-	rawDB, err := sql.Open("sqlite", dbPath)
+	env, err := setup.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDB, err := sql.Open("sqlite", env.DBPath)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,9 +188,74 @@ func TestCLISecretLifecycle(t *testing.T) {
 	}
 }
 
+func TestCLISecretBinaryIPC(t *testing.T) {
+	useSecretCLIFixtureHome(t)
+	env, err := setup.Init()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.New(env.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	v, err := vault.New(db, bytes.Repeat([]byte{0x2a}, vault.MasterKeySize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	managementService := management.New(db, nil, management.Runtime{Mode: "test"})
+	managementService.SetVault(v)
+	server, err := adminipc.Start(env.ControlEndpoint, managementService)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+
+	secret := bytes.Repeat([]byte{0xff, 0x80, 0x00, 0x01, 'a', '\r', '\n', 0xfe}, management.MaxSecretInputBytes/8)
+	different := bytes.Clone(secret)
+	different[0] = 0xfd // 原有 JSON 字符串路径将这两个字节转换成相同的替换字符。
+	var out, logs bytes.Buffer
+	if err := runSecretCLIWithInput([]string{"set", "binary_key", "--kind", "file"}, &out, bytes.NewReader(secret), &logs, false); err != nil {
+		t.Fatalf("set binary secret over IPC: %v", err)
+	}
+	meta, err := v.GetMeta("binary_key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := v.ResolveForHand(meta.Name, "fixture-hand", "1", meta.ID, meta.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resolved.Zero()
+	if !bytes.Equal(resolved.Value, secret) {
+		t.Fatal("stored plaintext differed from raw binary input")
+	}
+	for _, tc := range []struct {
+		value []byte
+		want  string
+	}{{secret, "matched"}, {different, "unmatched"}} {
+		out.Reset()
+		if err := runSecretCLIWithInput([]string{"verify", "binary_key"}, &out, bytes.NewReader(tc.value), &logs, false); err != nil {
+			t.Fatalf("verify binary secret over IPC: %v", err)
+		}
+		if strings.TrimSpace(out.String()) != tc.want {
+			t.Fatalf("verify output = %q, want %q", out.String(), tc.want)
+		}
+	}
+	out.Reset()
+	oversized := append(bytes.Clone(secret), 0)
+	for _, operation := range []string{"set", "verify"} {
+		err := runSecretCLIWithInput([]string{operation, "binary_key"}, &out, bytes.NewReader(oversized), &logs, false)
+		var cliErr *cliError
+		if !errors.As(err, &cliErr) || cliErr.code != "invalid_argument" {
+			t.Fatalf("%s oversized secret error = %v", operation, err)
+		}
+	}
+}
+
 func TestCLISecretFailClosedInvalidKey(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	useSecretCLIFixtureHome(t)
 	t.Setenv(vault.MasterKeyEnv, "invalid-vault-key")
 
 	var out, logs bytes.Buffer
