@@ -267,6 +267,25 @@ const validModelLabel = (value: string) =>
 const validOptionalLabel = (value?: string) => !value || validModelLabel(value);
 const validOptionalWorkspaceDir = (value?: string) =>
   !value || (nonWhitespace.test(value) && utf8Bytes(value) <= 1024 && !controlRune.test(value));
+const secretNamePattern = /^[a-z][a-z0-9_-]{1,63}$/;
+const validSecretName = (value: string) => secretNamePattern.test(value);
+const maxSecretBase64Chars = Math.ceil(p.MAX_FACE_SECRET_VALUE_BYTES / 3) * 4;
+
+function decodedBase64Bytes(value: string): number | undefined {
+  if (!value || value.length % 4 !== 0 || value.length > maxSecretBase64Chars) return undefined;
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return undefined;
+  return value.length / 4 * 3 - (value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0);
+}
+
+function validSecretAllowedHands(hands?: string[]): boolean {
+  if (!hands) return true;
+  return hands.length <= 64 && hands.every(h => nonWhitespace.test(h) && !controlRune.test(h) && utf8Bytes(h) <= 256);
+}
+
+function validSecretMeta(v: p.FaceSecretMeta): boolean {
+  return hasID(v.id) && validSecretName(v.name) && utf8Bytes(v.description) <= 4096 &&
+    !controlRune.test(v.description) && validSecretAllowedHands(v.allowed_hands);
+}
 
 function validProviderBaseURL(value: string): boolean {
   if (utf8Bytes(value) > 2048 || /[\u0000-\u001f\u007f?#]/.test(value) || /%(?![0-9a-f]{2})/i.test(value)) return false;
@@ -357,6 +376,24 @@ const commandChecks: CommandChecks = {
   "face.hand.add": v => nonWhitespace.test(v.label) && !controlRune.test(v.label) && utf8Bytes(v.label) <= 256,
   "face.hand.remove": v => ((v.id ?? 0) > 0 || (v.label !== undefined && nonWhitespace.test(v.label))) &&
     (!v.label || (!controlRune.test(v.label) && utf8Bytes(v.label) <= 256)),
+  "face.secret.upsert": v => {
+    if (!validSecretName(v.name) || utf8Bytes(v.description ?? "") > 1024 ||
+      controlRune.test(v.description ?? "") || !validSecretAllowedHands(v.allowed_hands)) return false;
+    const hasValue = (v.value ?? "") !== "";
+    const hasBase64 = (v.value_base64 ?? "") !== "";
+    if (hasValue === hasBase64) return false;
+    const bytes = hasValue ? utf8Bytes(v.value!) : decodedBase64Bytes(v.value_base64!);
+    return bytes !== undefined && bytes >= p.MIN_FACE_SECRET_VALUE_BYTES && bytes <= p.MAX_FACE_SECRET_VALUE_BYTES;
+  },
+  "face.secret.verify": v => {
+    if (!validSecretName(v.name)) return false;
+    const hasCandidate = (v.candidate ?? "") !== "";
+    const hasBase64 = (v.candidate_base64 ?? "") !== "";
+    if (hasCandidate === hasBase64) return false;
+    const bytes = hasCandidate ? utf8Bytes(v.candidate!) : decodedBase64Bytes(v.candidate_base64!);
+    return bytes !== undefined && bytes >= 1 && bytes <= p.MAX_FACE_SECRET_VALUE_BYTES;
+  },
+  "face.secret.delete": v => validSecretName(v.name),
   "face.settings.set": v =>
     (v.default_mode !== undefined || v.review_model_id !== undefined) && validOptionalLabel(v.review_model_id),
   "face.conversation.create": v => validOptionalLabel(v.project_id),
@@ -453,6 +490,11 @@ const checks: Checks = {
     v.credentials.every(c => nonWhitespace.test(c.label) && !controlRune.test(c.label)),
   "hand.add": v => nonWhitespace.test(v.label) && !controlRune.test(v.label),
   "hand.remove": v => nonWhitespace.test(v.label) && !controlRune.test(v.label),
+  "secret.list": v => unique(v.secrets.map(s => s.id)) && unique(v.secrets.map(s => s.name)) &&
+    v.secrets.every(validSecretMeta),
+  "secret.upsert": v => validSecretMeta(v.secret),
+  "secret.verify": v => validSecretName(v.name),
+  "secret.delete": v => validSecretName(v.name),
   "run.get": v => validRun(v.run),
   "task.get": v => validTask(v.task),
   "task.list": v => v.tasks.length <= 200 && v.tasks.every(validTask) &&

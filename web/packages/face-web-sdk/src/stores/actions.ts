@@ -3,7 +3,9 @@ import type { DomainEvent } from "../protocol/validators.js";
 import {
   FaceFeature as F, type FaceConversationSettingsSet, type FaceHandAddResult, type FaceHandCredentialListResult,
   type FaceHandRemoveResult, type FaceModelUpsert, type FaceProviderUpsert,
-  type FaceProjectUpsert, type FaceReportList, type FaceSecurityMode, type FaceSettingsResult,
+  type FaceProjectUpsert, type FaceReportList, type FaceSecretDeleteResult, type FaceSecretListResult,
+  type FaceSecretUpsertInput, type FaceSecretUpsertResult, type FaceSecretVerifyInput, type FaceSecretVerifyResult,
+  type FaceSecurityMode, type FaceSettingsResult,
   type FaceTaskList, type FaceWork, type WorkControlState,
 } from "../protocol/wire.js";
 import { SDKError, errorCode } from "../transport/transport.js";
@@ -211,6 +213,45 @@ export class DomainActions {
       if (result.disconnected && this.engine.state().hands[result.label]) {
         this.engine.patch({ hands: put(this.engine.state().hands, result.label, undefined) });
       }
+      return result;
+    },
+  };
+
+  readonly secrets = {
+    list: async (): Promise<FaceSecretListResult> => {
+      this.engine.ready("face:secrets:manage", F.Secrets);
+      return this.engine.data("secret.list", {});
+    },
+    upsert: async (input: FaceSecretUpsertInput): Promise<FaceSecretUpsertResult> => {
+      this.engine.ready("face:secrets:manage", F.Secrets);
+      const payload: FaceSecretUpsertInput = {
+        name: input.name,
+        kind: input.kind,
+        ...(input.description !== undefined && { description: input.description }),
+        ...(input.value !== undefined && { value: input.value }),
+        ...(input.value_base64 !== undefined && { value_base64: input.value_base64 }),
+        ...(input.allowed_hands !== undefined && { allowed_hands: [...input.allowed_hands] }),
+        ...(input.require_confirm !== undefined && { require_confirm: input.require_confirm }),
+      };
+      const result = await this.engine.data("secret.upsert", payload);
+      if (result.secret.name !== input.name) throw new SDKError("invalid_response");
+      return result;
+    },
+    verify: async (input: FaceSecretVerifyInput): Promise<FaceSecretVerifyResult> => {
+      this.engine.ready("face:secrets:manage", F.Secrets);
+      const payload: FaceSecretVerifyInput = {
+        name: input.name,
+        ...(input.candidate !== undefined && { candidate: input.candidate }),
+        ...(input.candidate_base64 !== undefined && { candidate_base64: input.candidate_base64 }),
+      };
+      const result = await this.engine.data("secret.verify", payload);
+      if (result.name !== input.name) throw new SDKError("invalid_response");
+      return result;
+    },
+    delete: async (name: string): Promise<FaceSecretDeleteResult> => {
+      this.engine.ready("face:secrets:manage", F.Secrets);
+      const result = await this.engine.data("secret.delete", { name });
+      if (result.name !== name) throw new SDKError("invalid_response");
       return result;
     },
   };

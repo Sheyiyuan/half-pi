@@ -7,6 +7,8 @@ export const MAX_REASONING_BYTES = 128 * 1024;
 export const MAX_THINKING_STREAM_BYTES = 512 * 1024;
 export const MAX_THINKING_STREAM_CHUNKS = 4096;
 export const MAX_CHAT_ARTIFACT_IDS = 16;
+export const MIN_FACE_SECRET_VALUE_BYTES = 6;
+export const MAX_FACE_SECRET_VALUE_BYTES = 2 ** 20;
 
 export const FaceFeature = {
   Models: 'models.v1',
@@ -36,6 +38,7 @@ export const FaceFeature = {
   ToolOutput: 'tool_output.v1',
   Artifacts: 'artifacts.v1',
   HandsManage: 'hands_manage.v1',
+  Secrets: 'secrets.v1',
   Delegations: 'delegations.v1',
   DelegationApprovals: 'delegation_approvals.v1',
   DelegationApprovalState: 'delegation_approval_state.v1',
@@ -54,6 +57,10 @@ export const FaceCommand = {
   HandCredentialList: 'face.hand.credentials.list',
   HandAdd: 'face.hand.add',
   HandRemove: 'face.hand.remove',
+  SecretList: 'face.secret.list',
+  SecretUpsert: 'face.secret.upsert',
+  SecretVerify: 'face.secret.verify',
+  SecretDelete: 'face.secret.delete',
 } as const;
 
 export const FaceEventType = enumOf('chat.started', 'chat.steered', 'chat.usage', 'chat.tool_called', 'chat.tool_completed', 'chat.completed', 'chat.failed', 'chat.cancelled', 'approval.requested', 'approval.resolved', 'remote_run.changed', 'hand.connected', 'hand.disconnected', 'conversation.changed', 'task.changed', 'compact.requested', 'compact.started', 'compact.completed', 'compact.failed', 'report.changed', 'delegation.changed', 'artifact.ready');
@@ -504,6 +511,77 @@ export const FaceHandRemove = object({
 });
 export type FaceHandRemove = Infer<typeof FaceHandRemove>;
 
+export const FaceSecretKind = enumOf('env', 'file');
+export type FaceSecretKind = Infer<typeof FaceSecretKind>;
+
+export const FaceSecretMeta = object({
+  id: nonempty,
+  name: nonempty,
+  description: str,
+  kind: FaceSecretKind,
+  version: positive,
+  allowed_hands: array(str),
+  require_confirm: bool,
+  created_at: timestamp,
+  updated_at: timestamp,
+});
+export type FaceSecretMeta = Infer<typeof FaceSecretMeta>;
+
+export const FaceSecretList = object({
+  request_id: nonempty,
+});
+export type FaceSecretList = Infer<typeof FaceSecretList>;
+
+export const FaceSecretListResult = object({
+  secrets: array(FaceSecretMeta),
+});
+export type FaceSecretListResult = Infer<typeof FaceSecretListResult>;
+
+export const FaceSecretUpsert = object({
+  request_id: nonempty,
+  name: nonempty,
+  description: optional(str),
+  kind: FaceSecretKind,
+  value: optional(str),
+  value_base64: optional(str),
+  allowed_hands: optional(array(str)),
+  require_confirm: optional(bool),
+});
+export type FaceSecretUpsert = Infer<typeof FaceSecretUpsert>;
+export type FaceSecretUpsertInput = Omit<FaceSecretUpsert, 'request_id'>;
+
+export const FaceSecretUpsertResult = object({
+  secret: FaceSecretMeta,
+});
+export type FaceSecretUpsertResult = Infer<typeof FaceSecretUpsertResult>;
+
+export const FaceSecretVerify = object({
+  request_id: nonempty,
+  name: nonempty,
+  candidate: optional(str),
+  candidate_base64: optional(str),
+});
+export type FaceSecretVerify = Infer<typeof FaceSecretVerify>;
+export type FaceSecretVerifyInput = Omit<FaceSecretVerify, 'request_id'>;
+
+export const FaceSecretVerifyResult = object({
+  name: nonempty,
+  matched: bool,
+});
+export type FaceSecretVerifyResult = Infer<typeof FaceSecretVerifyResult>;
+
+export const FaceSecretDelete = object({
+  request_id: nonempty,
+  name: nonempty,
+});
+export type FaceSecretDelete = Infer<typeof FaceSecretDelete>;
+
+export const FaceSecretDeleteResult = object({
+  name: nonempty,
+  deleted: bool,
+});
+export type FaceSecretDeleteResult = Infer<typeof FaceSecretDeleteResult>;
+
 export const FacePathComplete = object({
   request_id: nonempty,
   conversation_id: optional(str),
@@ -682,7 +760,7 @@ export const FaceWorkList = object({
 });
 export type FaceWorkList = Infer<typeof FaceWorkList>;
 
-export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.steer', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'hand.credentials.list', 'hand.add', 'hand.remove', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set', 'artifact.list', 'artifact.get', 'artifact.delete');
+export const FaceOperation = enumOf('chat', 'chat.cancel', 'chat.steer', 'chat.stream.get', 'chat.receipt.get', 'capabilities.get', 'conversation.list', 'conversation.create', 'conversation.snapshot', 'conversation.rename', 'conversation.messages', 'subscribe', 'approval.resolve', 'run.get', 'run.cancel', 'hand.list', 'hand.get', 'hand.select', 'hand.credentials.list', 'hand.add', 'hand.remove', 'secret.list', 'secret.upsert', 'secret.verify', 'secret.delete', 'path.complete', 'skill.list', 'task.list', 'task.get', 'task.log', 'task.cancel', 'task.result', 'conversation.compact', 'conversation.compact.status', 'conversation.tool_history', 'report.list', 'tool_output.read', 'tool_output.list', 'delegation.list', 'delegation.get', 'delegation.cancel', 'work.create', 'work.get', 'work.takeover', 'work.resume', 'work.cancel', 'work.list', 'rule.analysis.set', 'model.list', 'provider.upsert', 'provider.delete', 'provider.test', 'provider.models', 'model.upsert', 'model.delete', 'model.default.set', 'conversation.settings.set', 'project.list', 'project.upsert', 'project.delete', 'settings.get', 'settings.set', 'artifact.list', 'artifact.get', 'artifact.delete');
 export type FaceOperation = Infer<typeof FaceOperation>;
 
 export const FaceAccepted = object({
@@ -697,7 +775,7 @@ export type FaceAccepted = Infer<typeof FaceAccepted>;
 export const FaceResultStatus = enumOf('succeeded', 'failed', 'cancelled', 'timed_out');
 export type FaceResultStatus = Infer<typeof FaceResultStatus>;
 
-export const FaceErrorCode = enumOf('invalid_request', 'unauthorized', 'forbidden', 'conversation_not_found', 'conflict', 'request_conflict', 'request_in_progress', 'approval_not_found', 'approval_expired', 'run_not_found', 'hand_not_found', 'task_failed', 'task_cancelled', 'task_timed_out', 'task_lost', 'task_stale', 'task_not_found', 'hand_offline', 'log_unavailable', 'busy', 'cancelled', 'timeout', 'internal_error', 'compact_unavailable', 'nothing_to_compact', 'compact_target_unreachable', 'compact_increment_too_large', 'compact_rebase_too_large', 'compact_timeout', 'compact_rate_limited', 'compact_provider_error', 'compact_invalid_response', 'compact_conflict', 'context_limit', 'compact_repair_required', 'compact_integrity_error', 'compact_unsupported_version', 'tool_output_not_found', 'delegation_not_found', 'artifact_not_found');
+export const FaceErrorCode = enumOf('invalid_request', 'unauthorized', 'forbidden', 'conversation_not_found', 'conflict', 'request_conflict', 'request_in_progress', 'approval_not_found', 'approval_expired', 'run_not_found', 'hand_not_found', 'task_failed', 'task_cancelled', 'task_timed_out', 'task_lost', 'task_stale', 'task_not_found', 'hand_offline', 'log_unavailable', 'busy', 'rate_limited', 'cancelled', 'timeout', 'internal_error', 'compact_unavailable', 'nothing_to_compact', 'compact_target_unreachable', 'compact_increment_too_large', 'compact_rebase_too_large', 'compact_timeout', 'compact_rate_limited', 'compact_provider_error', 'compact_invalid_response', 'compact_conflict', 'context_limit', 'compact_repair_required', 'compact_integrity_error', 'compact_unsupported_version', 'tool_output_not_found', 'delegation_not_found', 'artifact_not_found');
 export type FaceErrorCode = Infer<typeof FaceErrorCode>;
 
 export const FaceResult = object({
@@ -1069,7 +1147,7 @@ export const ConversationRenameResult = object({
 });
 export type ConversationRenameResult = Infer<typeof ConversationRenameResult>;
 
-export const FaceScope = enumOf('face:chat', 'face:sessions:read', 'face:sessions:write', 'face:runs:read', 'face:runs:cancel', 'face:runs:output', 'face:approve', 'face:hands:read', 'face:hands:manage', 'face:tasks:read', 'face:tasks:cancel', 'face:paths:complete', 'face:skills:use', 'face:rules:manage', 'face:models:manage');
+export const FaceScope = enumOf('face:chat', 'face:sessions:read', 'face:sessions:write', 'face:runs:read', 'face:runs:cancel', 'face:runs:output', 'face:approve', 'face:hands:read', 'face:hands:manage', 'face:secrets:manage', 'face:tasks:read', 'face:tasks:cancel', 'face:paths:complete', 'face:skills:use', 'face:rules:manage', 'face:models:manage');
 export type FaceScope = Infer<typeof FaceScope>;
 
 export const FaceProfile = enumOf('observer', 'operator');
@@ -1700,6 +1778,10 @@ export const commandSchemas = {
   'face.hand.credentials.list': FaceHandCredentialList,
   'face.hand.add': FaceHandAdd,
   'face.hand.remove': FaceHandRemove,
+  'face.secret.list': FaceSecretList,
+  'face.secret.upsert': FaceSecretUpsert,
+  'face.secret.verify': FaceSecretVerify,
+  'face.secret.delete': FaceSecretDelete,
   'face.model.default.set': FaceModelDefaultSet,
   'face.model.delete': FaceModelDelete,
   'face.model.list': FaceModelList,
@@ -1772,6 +1854,10 @@ export const resultSchemas = {
   'hand.credentials.list': FaceHandCredentialListResult,
   'hand.add': FaceHandAddResult,
   'hand.remove': FaceHandRemoveResult,
+  'secret.list': FaceSecretListResult,
+  'secret.upsert': FaceSecretUpsertResult,
+  'secret.verify': FaceSecretVerifyResult,
+  'secret.delete': FaceSecretDeleteResult,
   'model.default.set': FaceModelView,
   'model.delete': object({}),
   'model.list': FaceModelListResult,

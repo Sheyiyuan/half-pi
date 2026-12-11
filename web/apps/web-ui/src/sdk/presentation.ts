@@ -36,6 +36,7 @@ const errors = new Map([
   ["invalid_request", "Mind 拒绝了提交的设置，请检查填写内容。"],
   ["hand_not_found", "未找到指定的 Hand 设备凭据，可能已被移除。"],
   ["busy", "对话正在运行，请在回复结束后重试。"],
+  ["rate_limited", "核验过于频繁，请稍后再试。"],
   ["chat_outcome_unconfirmed", "发送结果待确认。重连后将自动查询回执。"],
   ["chat_receipt_interrupted", "上一次对话已中断。请检查历史和草稿，再决定是否发送。"],
   ["invalid_command", "提交内容无效或超过 Mind 的限制。"],

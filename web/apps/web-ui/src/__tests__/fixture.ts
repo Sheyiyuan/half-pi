@@ -1,4 +1,4 @@
-import { createFaceWebSDK, FaceFeature, type FaceHandCredentialSummary, type FaceModelListResult, type FaceProject, type FaceSessionUsage, type FaceScope, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
+import { createFaceWebSDK, FaceFeature, type FaceHandCredentialSummary, type FaceModelListResult, type FaceProject, type FaceSecretMeta, type FaceSessionUsage, type FaceScope, type FaceSDKState, type FaceWebSDK } from "@half-pi/face-web-sdk";
 import { vi } from "vitest";
 
 export const access = (scopes: FaceScope[] = ["face:chat", "face:sessions:read", "face:sessions:write"], features: string[] = []) => ({
@@ -146,6 +146,43 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
       return { id, label, disconnected: wasConnected };
     }),
   };
+  let nextSecret = 0;
+  let storedSecrets: FaceSecretMeta[] = [];
+  const secretValues = new Map<string, string>();
+  const secrets: FaceWebSDK["secrets"] = {
+    list: vi.fn<FaceWebSDK["secrets"]["list"]>(async () => ({
+      secrets: storedSecrets.map(item => ({ ...item, allowed_hands: [...item.allowed_hands] })),
+    })),
+    upsert: vi.fn<FaceWebSDK["secrets"]["upsert"]>(async input => {
+      const existing = storedSecrets.find(item => item.name === input.name);
+      const saved: FaceSecretMeta = {
+        id: existing?.id ?? `sec_fixture_${++nextSecret}`,
+        name: input.name,
+        description: input.description?.trim() ?? "",
+        kind: input.kind,
+        version: existing ? existing.version + 1 : 1,
+        allowed_hands: [...(input.allowed_hands ?? [])],
+        require_confirm: input.require_confirm ?? true,
+        created_at: existing?.created_at ?? phaseNow,
+        updated_at: phaseNow,
+      };
+      storedSecrets = existing
+        ? storedSecrets.map(item => item.name === input.name ? saved : item)
+        : [...storedSecrets, saved];
+      secretValues.set(input.name, input.value ?? input.value_base64 ?? "");
+      return { secret: saved };
+    }),
+    verify: vi.fn<FaceWebSDK["secrets"]["verify"]>(async input => ({
+      name: input.name,
+      matched: secretValues.get(input.name) === (input.candidate ?? input.candidate_base64 ?? ""),
+    })),
+    delete: vi.fn<FaceWebSDK["secrets"]["delete"]>(async name => {
+      const existed = storedSecrets.some(item => item.name === name);
+      storedSecrets = storedSecrets.filter(item => item.name !== name);
+      secretValues.delete(name);
+      return { name, deleted: existed };
+    }),
+  };
   const sdk: FaceWebSDK = {
     ...idle, connect,
     getState: () => state,
@@ -155,7 +192,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
     },
     disconnect: vi.fn(async () => { patch({ authenticated: false }); }),
     conversations: { ...idle.conversations, create, select, startNewDraft },
-    projects, settings, hands,
+    projects, settings, hands, secrets,
     models: { ...idle.models, setConversationSettings },
     chat: { ...idle.chat, steer: vi.fn(async (_text, id = state.selection.id) => ({
       conversation_id: id, target_request_id: state.timelines[id]?.stream?.requestId ?? "chat", steer_id: "steer", accepted: true,
@@ -163,7 +200,7 @@ export function sdkFixture(initial: Partial<FaceSDKState> = {}) {
       patch({ drafts: { ...state.drafts, [id]: { ...state.drafts[id], text } } });
     }, saveScrollAnchor: vi.fn() },
   };
-  return { sdk, patch, connect, select, projects, settings, hands, startNewDraft, setConversationSettings };
+  return { sdk, patch, connect, select, projects, settings, hands, secrets, startNewDraft, setConversationSettings };
 }
 
 export const phaseConversation = {

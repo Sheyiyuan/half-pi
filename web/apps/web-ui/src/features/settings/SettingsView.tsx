@@ -1,5 +1,5 @@
 import { useState, type CSSProperties } from "react";
-import { Box, ChartNoAxesCombined, Cpu, Folder, Monitor, Settings, Shield, X } from "lucide-react";
+import { Box, ChartNoAxesCombined, Cpu, Folder, KeyRound, Monitor, Settings, Shield, X } from "lucide-react";
 import { FaceFeature } from "@half-pi/face-web-sdk";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,6 +12,7 @@ import { ModelsSettingsPanel } from "../models/ModelSettingsView";
 import { GeneralSettingsSection } from "./GeneralSettingsSection";
 import { HandsSettingsSection } from "./HandsSettingsSection";
 import { ProjectsSettingsSection } from "./ProjectsSettingsSection";
+import { SecretsSettingsSection } from "./SecretsSettingsSection";
 import { SecuritySettingsSection } from "./SecuritySettingsSection";
 import { UsageSettingsSection } from "./UsageSettingsSection";
 
@@ -21,6 +22,7 @@ const sections = {
   projects: { label: "项目管理", Icon: Folder },
   hands: { label: "设备管理", Icon: Monitor },
   security: { label: "安全与默认权限", Icon: Shield },
+  secrets: { label: "密钥保险箱", Icon: KeyRound },
   roles: { label: "角色 Role", Icon: Box },
   usage: { label: "用量与缓存", Icon: ChartNoAxesCombined },
 } as const;
@@ -51,6 +53,7 @@ export function SettingsView({ onClose, initialSection = "general", initialEditM
     projects: <ProjectsSettingsSection />,
     hands: <HandsSettingsSection />,
     security: <SecuritySettingsSection />,
+    secrets: <SecretsSettingsSection />,
     roles: <RolesPreview />,
     usage: <UsageSettingsSection />,
   };

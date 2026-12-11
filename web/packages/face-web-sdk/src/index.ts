@@ -9,7 +9,10 @@ import type { SessionInfo } from "./engine/session.js";
 
 export type * from "./protocol/wire.js";
 export type { CommandType, CommandPayload, Operation, ResultOperation, ResultData, DomainEvent, DomainEventType, ServerMessageType, ServerMessage, ServerPayload } from "./protocol/validators.js";
-export { FaceCommand, FaceFeature, FaceSecurityMode, MAX_CHAT_ARTIFACT_IDS } from "./protocol/wire.js";
+export {
+  FaceCommand, FaceFeature, FaceSecretKind, FaceSecurityMode,
+  MAX_CHAT_ARTIFACT_IDS, MAX_FACE_SECRET_VALUE_BYTES, MIN_FACE_SECRET_VALUE_BYTES,
+} from "./protocol/wire.js";
 export { commandPath, validateCommand, validateResultData, validateServerMessage, serverMessageTypes } from "./protocol/validators.js";
 export { sanitizeControlChars } from "./protocol/schema.js";
 export { isArtifactPreviewMediaType, parseArtifactRef, validArtifactFilename, validChatArtifactIDs } from "./protocol/artifacts.js";
@@ -28,6 +31,7 @@ export { MIND_ALWAYS_ON_FEATURES, WEB_OPT_IN_FEATURES } from "./engine/capabilit
 export type ConversationActions = DomainActions["conversations"];
 export type ApprovalActions = DomainActions["approvals"];
 export type HandActions = DomainActions["hands"];
+export type SecretActions = DomainActions["secrets"];
 export type ExecutionActions = DomainActions["executions"];
 export type WorkActions = DomainActions["work"];
 export type ModelsActions = Pick<EngineModelsActions, "refresh" | "upsertProvider" | "deleteProvider" |
@@ -51,6 +55,7 @@ export interface FaceWebSDK {
   readonly chat: Pick<ChatActions, "send" | "steer" | "cancel" | "updateDraft" | "saveScrollAnchor">;
   readonly approvals: ApprovalActions;
   readonly hands: HandActions;
+  readonly secrets: SecretActions;
   readonly executions: ExecutionActions;
   readonly work: WorkActions;
   readonly reports: ReportActions;
@@ -80,6 +85,7 @@ export function createFaceWebSDK(options: FaceWebSDKOptions = {}): FaceWebSDK {
       fetchBlob: artifacts.fetchBlob, download: artifacts.download, upload: artifacts.upload,
     },
     chat: { send: chats.send, steer: chats.steer, cancel: chats.cancel, updateDraft: chats.updateDraft, saveScrollAnchor: chats.saveScrollAnchor },
-    approvals: domains.approvals, hands: domains.hands, executions: domains.executions, work: domains.work, reports: domains.reports,
+    approvals: domains.approvals, hands: domains.hands, secrets: domains.secrets,
+    executions: domains.executions, work: domains.work, reports: domains.reports,
   };
 }
